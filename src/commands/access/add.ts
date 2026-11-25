@@ -1,7 +1,9 @@
 import {Command, flags} from '@heroku-cli/command'
-import * as Heroku from '@heroku-cli/schema'
 import * as color from '@heroku/heroku-cli-util/color'
+import {appCollaboratorExtensions, isTeamOwned} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
+
+import {createSDK} from '../../lib/sdk.js'
 
 export default class AccessAdd extends Command {
   static args = {
@@ -22,27 +24,22 @@ export default class AccessAdd extends Command {
     const {args, flags} = await this.parse(AccessAdd)
     const {email} = args
     const {app: appName, permissions} = flags
-    const {body: appInfo} = await this.heroku.get<Heroku.App>(`/apps/${appName}`)
-    let output = `Adding ${color.user(email)} access to the app ${color.app(appName)}`
-    if (appInfo?.team) {
-      const body: {permissions?: string[], user: string} = {user: email}
-      if (permissions) {
-        const permissionsArray = permissions.split(',').map((permission: string) => permission.trim()).filter(Boolean)
-        permissionsArray.push('view')
-        const normalizedPermissions: string[] = [...new Set<string>(permissionsArray)].sort()
-        body.permissions = normalizedPermissions
-        output += ` with ${color.green(normalizedPermissions.join(', '))} permissions`
-      }
+    const {platform} = createSDK(this.heroku, {extensions: [appCollaboratorExtensions]})
 
-      ux.action.start(output)
-      await this.heroku.post<Heroku.TeamAppCollaborator[]>(`/teams/apps/${appName}/collaborators`, {
-        body,
-      })
-      ux.action.stop()
-    } else {
-      ux.action.start(output)
-      await this.heroku.post<Heroku.Collaborator[]>(`/apps/${appName}/collaborators`, {body: {user: email}})
-      ux.action.stop()
+    let output = `Adding ${color.user(email)} access to the app ${color.app(appName)}`
+
+    const app = await platform.app.info(appName)
+    const permissionsArray = permissions
+      ? permissions.split(',').map((permission: string) => permission.trim()).filter(Boolean)
+      : undefined
+
+    if (isTeamOwned(app) && permissionsArray) {
+      const normalizedPermissions = [...new Set(['view', ...permissionsArray])].sort()
+      output += ` with ${color.green(normalizedPermissions.join(', '))} permissions`
     }
+
+    ux.action.start(output)
+    await platform.appCollaborator.add(appName, email, {permissions: permissionsArray})
+    ux.action.stop()
   }
 }
