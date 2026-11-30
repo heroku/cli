@@ -1,14 +1,17 @@
+import type {HerokuSDK} from '@heroku/sdk'
+import type {PipelineCouplingCreateOpts} from '@heroku/types/3.sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import {StageCompletion} from '@heroku-cli/command/lib/completions.js'
-import * as Heroku from '@heroku-cli/schema'
 import * as color from '@heroku/heroku-cli-util/color'
+import {pipelineExtensions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
-import {createCoupling} from '../../lib/api.js'
 import {lazyModuleLoader} from '../../lib/lazy-module-loader.js'
 import disambiguate from '../../lib/pipelines/disambiguate.js'
 import infer from '../../lib/pipelines/infer.js'
 import {inferrableStageNames as stageNames} from '../../lib/pipelines/stages.js'
+import {createSDK} from '../../lib/sdk.js'
 
 export default class PipelinesAdd extends Command {
   static args = {
@@ -33,17 +36,18 @@ The stage of the app will be guessed based on its name if not specified.`
     }),
   }
 
-  async run() {
+  async run(): Promise<Awaited<ReturnType<HerokuSDK['platform']['pipelineCoupling']['create']>>> {
     const inquirer = await lazyModuleLoader.loadInquirer()
 
     const {args, flags} = await this.parse(PipelinesAdd)
     const {app} = flags
+    const {platform} = createSDK(this.heroku, {extensions: [pipelineExtensions]})
 
     let stage
     const guesses = infer(app)
     const questions = []
 
-    const pipeline: Heroku.Pipeline = await disambiguate(this.heroku, args.pipeline)
+    const pipeline = await disambiguate(this.heroku, args.pipeline, platform)
 
     if (flags.stage) {
       stage = flags.stage
@@ -61,7 +65,8 @@ The stage of the app will be guessed based on its name if not specified.`
     if (answers.stage) stage = answers.stage
 
     ux.action.start(`Adding ${color.app(app)} to ${color.pipeline(pipeline.name || '')} pipeline as ${stage}`)
-    await createCoupling(this.heroku, pipeline, app, stage)
+    const coupling = await platform.pipelineCoupling.create({app, pipeline: pipeline.id!, stage: stage as PipelineCouplingCreateOpts['stage']})
     ux.action.stop()
+    return coupling
   }
 }

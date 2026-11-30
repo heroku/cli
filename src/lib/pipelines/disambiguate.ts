@@ -1,50 +1,73 @@
+import type {HerokuSDK} from '@heroku/sdk'
+import type {pipelineExtensions} from '@heroku/sdk/extensions/platform'
+import type {Pipeline} from '@heroku/types/3.sdk'
+
 import {APIClient} from '@heroku-cli/command'
 import * as Heroku from '@heroku-cli/schema'
+import {PipelineAmbiguousError, PipelineNotFoundError} from '@heroku/sdk/resources/platform/pipeline'
 import {Errors} from '@oclif/core'
 import inquirer from 'inquirer'
 
-import {findPipelineByName} from '../api.js'
 import {createSDK} from '../sdk.js'
 import {uuidValidate} from '../utils/uuid-validate.js'
 
-export default async function disambiguate(heroku: APIClient, pipelineIDOrName: string): Promise<Heroku.Pipeline> {
-  let pipeline: Heroku.Pipeline
+export type ResolverPlatform = HerokuSDK<readonly [typeof pipelineExtensions]>['platform']
 
+async function choosePipeline<T extends Heroku.Pipeline | Pipeline>(pipelineIDOrName: string, pipelines: T[]): Promise<T> {
+  const choices = pipelines.map(x => ({
+    name: new Date(x.created_at!).toString(),
+    value: x,
+  }))
+
+  const questions = [{
+    choices,
+    message: `Which ${pipelineIDOrName} pipeline?`,
+    name: 'pipeline',
+    type: 'list',
+  }]
+
+  const answers = await inquirer.prompt<{pipeline?: T}>(questions)
+  if (!answers.pipeline) {
+    throw new Errors.CLIError('Must pick a pipeline')
+  }
+
+  return answers.pipeline
+}
+
+export default function disambiguate(heroku: APIClient, pipelineIDOrName: string): Promise<Heroku.Pipeline>
+export default function disambiguate(heroku: APIClient, pipelineIDOrName: string, platform: ResolverPlatform): Promise<Pipeline>
+export default async function disambiguate(heroku: APIClient, pipelineIDOrName: string, platform?: ResolverPlatform): Promise<Heroku.Pipeline | Pipeline> {
   if (uuidValidate(pipelineIDOrName)) {
-    const {platform} = createSDK(heroku)
-    pipeline = await platform.pipeline.info(pipelineIDOrName)
-  } else {
-    const {body: pipelines} = await findPipelineByName(heroku, pipelineIDOrName)
+    return (platform ?? createSDK(heroku).platform).pipeline.info(pipelineIDOrName)
+  }
 
-    if (pipelines.length === 0) {
-      throw new Error('Pipeline not found')
-    } else if (pipelines.length === 1) {
-      pipeline = pipelines[0]
-    } else {
-      // Disambiguate
-      const choices = pipelines.map(x => ({
-        name: new Date(x.created_at!).toString(),
-        value: x,
-      }))
-
-      const questions = [{
-        choices,
-        message: `Which ${pipelineIDOrName} pipeline?`,
-        name: 'pipeline',
-        type: 'list',
-      }]
-
-      // eslint-disable-next-line no-async-promise-executor
-      pipeline = await new Promise(async (resolve, reject) => {
-        const answers: any = await inquirer.prompt(questions)
-        if (answers.pipeline) {
-          resolve(answers.pipeline)
-        } else {
-          reject(new Errors.CLIError('Must pick a pipeline'))
-        }
+  if (platform) {
+    try {
+      return await platform.pipeline.resolve(pipelineIDOrName, {
+        clientOptions: {defaultAccept: 'application/vnd.heroku+json; version=3.pipelines'},
       })
+    } catch (error) {
+      if (error instanceof PipelineNotFoundError) {
+        // eslint-disable-next-line unicorn/prefer-type-error -- preserve the legacy CLI error class and message.
+        throw new Error('Pipeline not found')
+      }
+
+      if (error instanceof PipelineAmbiguousError) {
+        return choosePipeline(pipelineIDOrName, error.matches)
+      }
+
+      throw error
     }
   }
 
-  return pipeline
+  const {body: pipelines} = await heroku.request<Heroku.Pipeline[]>(`/pipelines?eq[name]=${pipelineIDOrName}`, {
+    headers: {Accept: 'application/vnd.heroku+json; version=3.pipelines'},
+    method: 'GET',
+  })
+
+  if (pipelines.length === 0) {
+    throw new Error('Pipeline not found')
+  }
+
+  return pipelines.length === 1 ? pipelines[0] : choosePipeline(pipelineIDOrName, pipelines)
 }

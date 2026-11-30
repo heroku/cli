@@ -1,9 +1,12 @@
+import type {HerokuSDK} from '@heroku/sdk'
+
 import {Command} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
+import {pipelineExtensions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
-import {updatePipeline} from '../../lib/api.js'
 import disambiguate from '../../lib/pipelines/disambiguate.js'
+import {createSDK} from '../../lib/sdk.js'
 
 export default class PipelinesRename extends Command {
   /* eslint-disable perfectionist/sort-objects */
@@ -25,17 +28,19 @@ export default class PipelinesRename extends Command {
     color.command('heroku pipelines:rename my-pipeline new-pipeline-name'),
   ]
 
-  async run() {
+  async run(): Promise<Awaited<ReturnType<HerokuSDK['platform']['pipeline']['update']>>> {
     const {args} = await this.parse(PipelinesRename)
+    const {platform} = createSDK(this.heroku, {extensions: [pipelineExtensions]})
 
-    const pipeline = await disambiguate(this.heroku, args.pipeline)
+    const pipeline = await disambiguate(this.heroku, args.pipeline, platform)
 
     ux.action.start(`Renaming ${color.pipeline(pipeline.name!)} pipeline to ${color.info(args.name)}`)
 
-    await updatePipeline(this.heroku, pipeline.id!, {
+    const renamedPipeline = await platform.pipeline.update(pipeline.id!, {
       name: args.name,
     })
 
     ux.action.stop()
+    return renamedPipeline
   }
 }
