@@ -7,7 +7,6 @@ import {Errors, ux} from '@oclif/core'
 import {expect} from 'chai'
 import child from 'node:child_process'
 import {
-  match,
   restore,
   SinonStub,
   stub,
@@ -378,18 +377,23 @@ describe('HerokuExec', function () {
         }),
       })
 
-      const childExecSyncStub = stub(child, 'execSync')
+      const childExecFileSyncStub = stub(child, 'execFileSync')
 
       try {
         await herokuExec.initFeature(context, platform, callback)
         expect.fail('should have thrown')
       } catch (error) {
         const {oclif} = error as Errors.ExitError
-        expect(uxActionStartStub.calledWith('Initializing feature')).to.be.true
-        expect(uxStdoutStub.called).to.be.true
-        expect(childExecSyncStub.calledWith(match(/heroku buildpacks:add/))).to.be.true
         expect(oclif.exit).to.equal(0)
       }
+
+      expect(uxActionStartStub.calledWith('Initializing feature')).to.be.true
+      expect(uxStdoutStub.called).to.be.true
+      expect(childExecFileSyncStub.calledWith(
+        'heroku',
+        ['buildpacks:add', '-i', '1', 'heroku/exec', '-a', context.app],
+        {stdio: 'inherit'},
+      )).to.be.true
     })
 
     it('warns to remove exec buildpack when app is NOT in a space but already has the exec buildpack installed', async function () {
