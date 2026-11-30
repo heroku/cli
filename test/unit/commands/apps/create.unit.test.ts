@@ -278,20 +278,17 @@ run:
       // readManifest reads heroku.yml from the current working directory.
       process.chdir(tempDir)
       readManifestSpy = spy(CreateCommand.prototype, 'readManifest')
+      fakePlatform.app.createAndSetup.resolves({
+        name: appName,
+        stack: {name: 'container'},
+        web_url: 'https://foobar.com',
+      })
     })
 
     afterEach(function () {
       readManifestSpy.restore()
       process.chdir(originalCwd)
       fs.rmSync(tempDir, {force: true, recursive: true})
-    })
-
-    beforeEach(function () {
-      fakePlatform.app.createAndSetup.resolves({
-        name: appName,
-        stack: {name: 'container'},
-        web_url: 'https://foobar.com',
-      })
     })
 
     it('parses heroku.yml into the manifest object', async function () {
