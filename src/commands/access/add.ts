@@ -1,6 +1,6 @@
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
-import {appCollaboratorExtensions, isTeamOwned} from '@heroku/sdk/extensions/platform'
+import {appCollaboratorExtensions, isTeamOwned, normalizePermissions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
 import {createSDK} from '../../lib/sdk.js'
@@ -34,12 +34,12 @@ export default class AccessAdd extends Command {
       : undefined
 
     if (isTeamOwned(app) && permissionsArray) {
-      const normalizedPermissions = [...new Set(['view', ...permissionsArray])].sort()
+      const normalizedPermissions = normalizePermissions(permissionsArray)
       output += ` with ${color.green(normalizedPermissions.join(', '))} permissions`
     }
 
     ux.action.start(output)
-    await platform.appCollaborator.add(appName, email, {permissions: permissionsArray})
+    await platform.appCollaborator.add(appName, email, {permissions: permissionsArray, app})
     ux.action.stop()
   }
 }

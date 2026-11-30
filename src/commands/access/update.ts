@@ -1,6 +1,6 @@
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
-import {appCollaboratorExtensions, NotATeamAppError} from '@heroku/sdk/extensions/platform'
+import {appCollaboratorExtensions, NotATeamAppError, normalizePermissions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
 import {createSDK} from '../../lib/sdk.js'
@@ -26,11 +26,9 @@ export default class Update extends Command {
     const appName = flags.app
     const {platform} = createSDK(this.heroku, {extensions: [appCollaboratorExtensions]})
 
-    let permissions = flags.permissions.split(',')
-    permissions.push('view')
-    permissions = [...new Set(permissions.sort())]
+    const permissions = flags.permissions.split(',')
 
-    ux.action.start(`Updating ${color.user(args.email)} in application ${color.app(appName)} with ${permissions} permissions`)
+    ux.action.start(`Updating ${color.user(args.email)} in application ${color.app(appName)} with ${normalizePermissions(permissions)} permissions`)
     try {
       await platform.appCollaborator.update(appName, args.email, {permissions})
     } catch (error) {

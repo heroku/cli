@@ -45,7 +45,7 @@ describe('heroku access:add', function () {
       ])
       expect(stdout).to.eq('')
       expect(stderr).to.equal('Adding gandalf@heroku.com access to the app ⬢ myapp with deploy, view permissions... done\n')
-      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy', 'view']})).to.equal(true)
+      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: {name: 'myteam'}}, permissions: ['deploy', 'view']})).to.equal(true)
     })
 
     it('adds user to the app with permissions, and view is implicit', async function () {
@@ -58,7 +58,7 @@ describe('heroku access:add', function () {
       ])
       expect(stdout).to.eq('')
       expect(stderr).to.equal('Adding gandalf@heroku.com access to the app ⬢ myapp with deploy, view permissions... done\n')
-      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy']})).to.equal(true)
+      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: {name: 'myteam'}}, permissions: ['deploy']})).to.equal(true)
     })
 
     it('adds user to the app without permissions', async function () {
@@ -69,7 +69,7 @@ describe('heroku access:add', function () {
       ])
       expect(stdout).to.eq('')
       expect(stderr).to.equal('Adding gandalf@heroku.com access to the app ⬢ myapp... done\n')
-      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: undefined})).to.equal(true)
+      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: {name: 'myteam'}}, permissions: undefined})).to.equal(true)
     })
   })
 
@@ -86,7 +86,7 @@ describe('heroku access:add', function () {
       ])
       expect(stdout).to.eq('')
       expect(stderr).to.equal('Adding gandalf@heroku.com access to the app ⬢ myapp... done\n')
-      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: undefined})).to.equal(true)
+      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: null}, permissions: undefined})).to.equal(true)
     })
 
     it('does not mention permissions even when permissions are passed', async function () {
@@ -99,7 +99,7 @@ describe('heroku access:add', function () {
       ])
       expect(stdout).to.eq('')
       expect(stderr).to.equal('Adding gandalf@heroku.com access to the app ⬢ myapp... done\n')
-      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy']})).to.equal(true)
+      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: null}, permissions: ['deploy']})).to.equal(true)
     })
   })
 })

@@ -46,7 +46,7 @@ describe('heroku access:update', function () {
       ])
       expect(stdout).to.eq('')
       expect(stderr).to.equal('Updating gandalf@heroku.com in application ⬢ myapp with deploy,view permissions... done\n')
-      expect(fakePlatform.appCollaborator.update.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy', 'view']})).to.equal(true)
+      expect(fakePlatform.appCollaborator.update.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy']})).to.equal(true)
     })
 
     it('updates the app permissions, even specifying view as a permission', async function () {
