@@ -6,6 +6,7 @@ import * as Heroku from '@heroku-cli/schema'
 import {
   color, hux, utils,
 } from '@heroku/heroku-cli-util'
+import {NotFoundError} from '@heroku/heroku-fetch'
 import {
   type Migration, type MigrationSource, type MigrationTarget, postgresMigrationExtensions,
 } from '@heroku/sdk/extensions/data'
@@ -681,10 +682,8 @@ export default class DataPgMigrate extends BaseCommand {
     ])
 
     // A 404 means the destination database is gone, or no longer has a migration.
-    // Match on the status code: the SDK throws errors from its own nested copy of
-    // @heroku/heroku-fetch, so `instanceof NotFoundError` against ours wouldn't match.
     const unexpectedError = [migrationResult, infoResult]
-      .find(result => result.status === 'rejected' && (result.reason as {statusCode?: number})?.statusCode !== 404)
+      .find(result => result.status === 'rejected' && !(result.reason instanceof NotFoundError))
     if (unexpectedError) {
       throw (unexpectedError as PromiseRejectedResult).reason
     }
