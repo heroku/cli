@@ -5,8 +5,13 @@ import {appExtensions} from '@heroku/sdk/extensions/platform'
 import {expect} from 'chai'
 import nock from 'nock'
 import {execSync} from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import * as sinon from 'sinon'
-import {SinonStub, stub} from 'sinon'
+import {
+  SinonSpy, SinonStub, spy, stub,
+} from 'sinon'
 
 import CreateCommand from '../../../../src/commands/apps/create.js'
 import Git from '../../../../src/lib/git/git.js'
@@ -227,6 +232,134 @@ describe('apps:create', function () {
       }))).to.equal(true)
 
       delete process.env.HEROKU_UPDATE_CHANNEL
+    })
+  })
+
+  describe('with a real heroku.yml manifest', function () {
+    const appName = 'foo'
+    const herokuYml = `setup:
+  addons:
+    - plan: heroku-postgresql
+      as: DATABASE
+    - plan: heroku-redis
+  config:
+    S3_BUCKET: my-example-bucket
+build:
+  docker:
+    web: Dockerfile
+    worker: worker/Dockerfile
+  config:
+    RAILS_ENV: development
+    FOO: bar
+release:
+  command:
+    - ./deployment-tasks.sh
+  image: worker
+run:
+  web: bundle exec puma -C config/puma.rb
+  worker: python myworker.py
+  asset-syncer:
+    command:
+      - python asset-syncer.py
+    image: worker
+`
+
+    let originalCwd: string
+    let tempDir: string
+    let readManifestSpy: SinonSpy
+
+    const writeManifest = (contents: string) => {
+      fs.writeFileSync(path.join(tempDir, 'heroku.yml'), contents)
+    }
+
+    beforeEach(function () {
+      originalCwd = process.cwd()
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heroku-apps-create-manifest-'))
+      // readManifest reads heroku.yml from the current working directory.
+      process.chdir(tempDir)
+      readManifestSpy = spy(CreateCommand.prototype, 'readManifest')
+    })
+
+    afterEach(function () {
+      readManifestSpy.restore()
+      process.chdir(originalCwd)
+      fs.rmSync(tempDir, {force: true, recursive: true})
+    })
+
+    beforeEach(function () {
+      fakePlatform.app.createAndSetup.resolves({
+        name: appName,
+        stack: {name: 'container'},
+        web_url: 'https://foobar.com',
+      })
+    })
+
+    it('parses heroku.yml into the manifest object', async function () {
+      writeManifest(herokuYml)
+
+      await runCommand(CreateCommand, ['--app', appName, '--manifest'])
+
+      expect(readManifestSpy.calledOnce).to.be.true
+      expect(await readManifestSpy.firstCall.returnValue).to.deep.equal({
+        build: {
+          config: {FOO: 'bar', RAILS_ENV: 'development'},
+          docker: {web: 'Dockerfile', worker: 'worker/Dockerfile'},
+        },
+        release: {command: ['./deployment-tasks.sh'], image: 'worker'},
+        run: {
+          'asset-syncer': {command: ['python asset-syncer.py'], image: 'worker'},
+          web: 'bundle exec puma -C config/puma.rb',
+          worker: 'python myworker.py',
+        },
+        setup: {
+          addons: [{as: 'DATABASE', plan: 'heroku-postgresql'}, {plan: 'heroku-redis'}],
+          config: {S3_BUCKET: 'my-example-bucket'},
+        },
+      })
+    })
+
+    it('creates a container app with the add-ons and config vars from heroku.yml', async function () {
+      writeManifest(herokuYml)
+
+      const {stderr, stdout} = await runCommand(CreateCommand, ['--app', appName, '--manifest'])
+
+      expect(stderr).to.contain('Reading heroku.yml manifest... done')
+      expect(stderr).to.contain('Creating ⬢ foo... done')
+      expect(stdout).to.equal('https://foobar.com | https://git.heroku.com/foo.git\n')
+      expect(fakePlatform.app.createAndSetup.calledOnce).to.equal(true)
+      expect(fakePlatform.app.createAndSetup.calledWith(sinon.match({
+        addons: sinon.match.array.deepEquals([{as: 'DATABASE', plan: 'heroku-postgresql'}, {plan: 'heroku-redis'}]),
+        configVars: sinon.match({S3_BUCKET: 'my-example-bucket'}),
+        name: appName,
+        stack: 'container',
+      }))).to.equal(true)
+    })
+
+    it('skips add-ons and config vars when heroku.yml has no setup section', async function () {
+      writeManifest(`build:
+  docker:
+    web: Dockerfile
+`)
+
+      const {stderr, stdout} = await runCommand(CreateCommand, ['--app', appName, '--manifest'])
+
+      expect(stderr).to.contain('Creating ⬢ foo... done')
+      expect(stdout).to.equal('https://foobar.com | https://git.heroku.com/foo.git\n')
+      const input = fakePlatform.app.createAndSetup.firstCall.args[0]
+      expect(input.addons).to.deep.equal([])
+      expect(input.configVars).to.deep.equal({})
+    })
+
+    it('fails before creating an app when heroku.yml is not valid YAML', async function () {
+      writeManifest(`setup:
+  config: [unclosed
+`)
+
+      const {error} = await runCommand(CreateCommand, ['--app', appName, '--manifest'])
+
+      expect(error?.name).to.equal('YAMLParseError')
+      expect(error?.message).to.contain('Flow sequence in block collection')
+      expect(fakePlatform.app.createAndSetup.called).to.equal(false)
     })
   })
 
