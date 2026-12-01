@@ -3,6 +3,7 @@ import type {Migration, MigrationSource, MigrationTarget} from '@heroku/sdk/exte
 
 import * as Heroku from '@heroku-cli/schema'
 import {runCommand} from '@heroku-cli/test-utils'
+import {NotFoundError} from '@heroku/heroku-fetch'
 import {HerokuSDK} from '@heroku/sdk'
 import ansis from 'ansis'
 import {expect} from 'chai'
@@ -13,7 +14,7 @@ import sinon from 'sinon'
 
 import DataPgMigrate from '../../../../../src/commands/data/pg/migrate.js'
 import PoolConfig from '../../../../../src/lib/data/pool-config.js'
-import {DatabaseStatus, MigrationStatus} from '../../../../../src/lib/data/types.js'
+import {DatabaseStatus, MigrationResponse, MigrationStatus} from '../../../../../src/lib/data/types.js'
 import {clearLevelsAndPricingCache} from '../../../../../src/lib/data/utils.js'
 import {
   createdMigrationResponse,
@@ -34,14 +35,15 @@ import {
 
 const {prompt} = inquirer
 
-// Keystroke that selects the main menu's "Exit" option. inquirer's list prompt
-// re-indexes only the *enabled, non-separator* choices (`realChoices`) starting
-// at 0, and arrow keys wrap around that list. "Exit" is always the last choice,
-// so a single Up press from the initial cursor lands on it no matter how many
-// options are enabled. A bare Enter would select whatever option is first
-// (never Exit), re-entering the menu and hanging on empty stdin — so every
-// test's final keystroke uses EXIT, not '\n'.
+// Keystroke that selects the last enabled option of a list prompt: "Exit" on the
+// main menu and "Go back" on the migration details menu. inquirer's list prompt
+// re-indexes only the *enabled, non-separator* choices starting at 0, and arrow
+// keys wrap around that list, so a single Up press from the initial cursor lands
+// on the last option no matter how many options are enabled. A bare Enter would
+// select whatever option is first, re-entering the menu and hanging on empty
+// stdin — so every test's final keystroke uses EXIT, not '\n'.
 const EXIT = '\u001B[A\n'
+const GO_BACK = EXIT
 
 type MigrationContext = {
   migrations: Migration[]
@@ -49,7 +51,7 @@ type MigrationContext = {
   targets: MigrationTarget[]
 }
 
-// The command no longer fetches addon-attachments or per-database migration/info
+// The command doesn't fetch addon-attachments or per-database migration/info
 // itself — data.postgresMigration.listMigrationContext resolves the already
 // classified sources (classic, owned, non-Essential), targets (Advanced, each
 // with its availability `info` and any migration targeting it), and the flat
@@ -65,7 +67,7 @@ const toTarget = (attachment: Attachment, info?: unknown, migration?: Migration)
     ...(attachment.addon as object), attachmentNames: [attachment.name], info, migration,
   }) as unknown as MigrationTarget
 
-const asMigration = (migration: unknown): Migration => migration as unknown as Migration
+const asMigration = (migration: Partial<MigrationResponse>): Migration => migration as unknown as Migration
 
 const migrationContext = (overrides: Partial<MigrationContext> = {}): MigrationContext => ({
   migrations: [],
@@ -74,12 +76,37 @@ const migrationContext = (overrides: Partial<MigrationContext> = {}): MigrationC
   ...overrides,
 })
 
+const readyMigration: Partial<MigrationResponse> = {
+  can_start: true,
+  start_disabled_reason: null,
+  status: MigrationStatus.READY,
+  status_description: 'Ready to promote',
+}
+
+const cancellingMigration: Partial<MigrationResponse> = {
+  can_cancel: false,
+  can_start: false,
+  cancel_disabled_reason: 'migration is canceling',
+  start_disabled_reason: 'migration is canceling',
+  status: MigrationStatus.CANCELLING,
+  status_description: 'Canceling migration. Wait for the cancellation to finish before starting a new migration.',
+}
+
+// The standard database migrating to the target Advanced database
+const targetMigration = (migration: Partial<MigrationResponse> = {}): Migration => asMigration({...existentMigrationResponse, ...migration})
+
+const targetMigrationContext = (migration: Partial<MigrationResponse> = {}): MigrationContext => migrationContext({
+  migrations: [targetMigration(migration)],
+  sources: [toSource(standardDbAttachment)],
+  targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
+})
+
 // Classic sources (premium enabled, standard already a source via the existing
 // migration), Advanced targets (nonTarget available, targetAdvanced already a
 // destination, unavailable not available), and the one existing migration
 // (source standard, target targetAdvanced).
 const existingCandidateContext = (): MigrationContext => migrationContext({
-  migrations: [asMigration(existentMigrationResponse)],
+  migrations: [targetMigration()],
   sources: [toSource(premiumDbAttachment), toSource(standardDbAttachment)],
   targets: [
     toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo),
@@ -88,9 +115,18 @@ const existingCandidateContext = (): MigrationContext => migrationContext({
   ],
 })
 
+const notFoundError = () => new NotFoundError(new Response(null, {status: 404}), {id: 'not_found', message: 'Add-on not found'})
+
 interface FakeData {
+  database: {
+    info: sinon.SinonStub
+  }
+  postgres: {
+    info: sinon.SinonStub
+  }
   postgresMigration: {
-    abortBeforeRun: sinon.SinonStub
+    cancel: sinon.SinonStub
+    find: sinon.SinonStub
     listMigrationContext: sinon.SinonStub
     prepare: sinon.SinonStub
     startWhenReady: sinon.SinonStub
@@ -98,21 +134,58 @@ interface FakeData {
 }
 
 describe('data:pg:migrate', function () {
+  // What the API currently returns. The SDK stubs read from it, and the stubs of
+  // the actions that change it (configuring, starting, and canceling migrations,
+  // and creating databases) update it.
+  let context: MigrationContext
   let createAddonStub: sinon.SinonStub
   let fakeData: FakeData
   let mockedStdinInput: string[] = []
   let poolConfigLeaderInteractiveConfigStub: sinon.SinonStub
   let stdin: mockStdin.MockSTDIN
 
+  // Replaces the migration of the target Advanced database
+  const updateTargetMigration = (migration: Partial<MigrationResponse>) => {
+    context.migrations = context.migrations.map(m => (m.target_id === targetAdvancedDbAttachment.addon.id ? ({...m, ...migration} as unknown as Migration) : m))
+  }
+
   beforeEach(function () {
+    context = migrationContext()
     createAddonStub = sinon.stub(DataPgMigrate.prototype, 'createAddon')
     poolConfigLeaderInteractiveConfigStub = sinon.stub(PoolConfig.prototype, 'leaderInteractiveConfig')
     fakeData = {
+      database: {
+        // The source database version and status are optional
+        info: sinon.stub().resolves({}),
+      },
+      postgres: {
+        info: sinon.stub().callsFake(async (id: string) => {
+          const info = context.targets.find(target => target.id === id)?.info
+          if (!info) throw notFoundError()
+          return structuredClone(info)
+        }),
+      },
       postgresMigration: {
-        abortBeforeRun: sinon.stub().resolves(asMigration(existentMigrationResponse)),
-        listMigrationContext: sinon.stub().resolves(migrationContext()),
-        prepare: sinon.stub().resolves(asMigration(createdMigrationResponse)),
-        startWhenReady: sinon.stub().resolves(asMigration(existentMigrationResponse)),
+        cancel: sinon.stub().callsFake(async (targetId: string) => {
+          updateTargetMigration(cancellingMigration)
+          return context.migrations.find(m => m.target_id === targetId)
+        }),
+        find: sinon.stub().callsFake(async (targetId: string) => structuredClone(context.migrations.find(m => m.target_id === targetId))),
+        listMigrationContext: sinon.stub().callsFake(async () => structuredClone(context)),
+        prepare: sinon.stub().callsFake(async (targetId: string, {source_id: sourceId}: {source_id: string}) => {
+          const migration = asMigration({...createdMigrationResponse, source_id: sourceId, target_id: targetId})
+          context.migrations = [...context.migrations.filter(m => m.target_id !== targetId), migration]
+          return migration
+        }),
+        startWhenReady: sinon.stub().callsFake(async (targetId: string) => {
+          updateTargetMigration({
+            can_start: false,
+            start_disabled_reason: 'migration is running',
+            status: MigrationStatus.MIGRATING,
+            status_description: 'Migrating data',
+          })
+          return context.migrations.find(m => m.target_id === targetId)
+        }),
       },
     }
     sinon.stub(HerokuSDK.prototype, 'data').get(() => fakeData)
@@ -139,236 +212,451 @@ describe('data:pg:migrate', function () {
 
   describe('main menu loop, without configured migrations', function () {
     it('hides the table output and shows the no migrations message', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext())
-
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).not.to.match(/Source Database\s+Destination Database\s+Status/)
+      expect(stdout).not.to.match(/Source Database\s+Destination Database\s+Method\s+Status/)
       expect(stdout).to.contain('You haven\'t configured any migrations for ⬢ myapp yet.')
     })
 
     it('enables configuring a new migration option when there are classic databases owned by the app', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        sources: [toSource(standardDbAttachment)],
-      }))
+      context = migrationContext({sources: [toSource(standardDbAttachment)]})
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.contain('Configure a database migration')
-      expect(stdout).not.to.contain('no classic Postgres databases pending migration on ⬢ myapp')
+      expect(stdout).to.contain('Configure a new database migration')
+      expect(stdout).not.to.contain('- Configure a new database migration (')
     })
 
     it('disables configuring a new migration option when there are no classic databases owned by the app', async function () {
       // The SDK filters out foreign classic databases, so none reach the command.
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext())
-
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.contain('- Configure a database migration (no classic Postgres databases pending migration on ⬢ myapp)')
+      expect(stdout).to.contain('- Configure a new database migration (no classic Postgres databases on ⬢ myapp)')
     })
 
-    it('disables the start and cancel migration options', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
+    it('doesn\'t show any migrations to manage', async function () {
+      context = migrationContext({
         sources: [toSource(standardDbAttachment)],
         targets: [toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo)],
-      }))
+      })
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.contain('- Start a migration (no ready migrations on ⬢ myapp)')
-      expect(stdout).to.contain('- Cancel a migration (no ready migrations on ⬢ myapp)')
+      expect(stdout).not.to.contain('Manage migration')
     })
   })
 
   describe('main menu loop, with configured migrations', function () {
     it('shows the configured migrations table', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+      context = targetMigrationContext()
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.match(/Source Database\s+Destination Database\s+Status/)
-      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Preparing databases/)
+      expect(stdout).not.to.contain('You haven\'t configured any migrations for ⬢ myapp yet.')
+      expect(stdout).to.match(/Source Database\s+Destination Database\s+Method\s+Status/)
+      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Streaming\s+Preparing databases/)
+    })
+
+    it('shows an option to manage each configured migration', async function () {
+      context = migrationContext({
+        migrations: [targetMigration(), asMigration(createdMigrationResponse)],
+        sources: [toSource(premiumDbAttachment), toSource(standardDbAttachment)],
+        targets: [
+          toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo),
+          toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo),
+        ],
+      })
+
+      mockedStdinInput = [EXIT]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.match(/⛁ postgresql-convex-12345\s+⛁ postgresql-obscured-12345\s+Snapshot\s+Preparing databases/)
+      expect(stdout).to.contain('Manage migration from ⛁ postgresql-convex-12345 to ⛁ postgresql-obscured-12345')
+      expect(stdout).to.contain('Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345')
+    })
+
+    it('shows a migration whose source database is no longer on the app', async function () {
+      context = migrationContext({
+        migrations: [targetMigration(readyMigration)],
+        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
+      })
+
+      mockedStdinInput = [
+        '\n',    // Main menu: > Manage migration from ⛁ unknown to ⛁ postgresql-lively-12345
+        GO_BACK, // Manage migration: > Go back
+        EXIT,    // Main menu: > Exit
+      ]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.match(/⛁ unknown\s+⛁ postgresql-lively-12345\s+Streaming\s+Ready to promote/)
+      expect(stdout).to.contain('Manage migration from ⛁ unknown to ⛁ postgresql-lively-12345')
+      expect(stdout).to.match(/^Source:\s+⛁ unknown$/m)
+      expect(stdout).to.match(/^ {2}Start *$/m)
+      expect(stdout).to.match(/^ {2}Cancel *$/m)
     })
 
     it('accepts the --no-wrap flag and renders the migrations table', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+      context = targetMigrationContext()
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--no-wrap'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--no-wrap'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Preparing databases/)
+      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Streaming\s+Preparing databases/)
     })
 
     it('shows the status description in place of the status when present', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration({
-          ...existentMigrationResponse,
-          status: MigrationStatus.MIGRATING,
-          status_description: 'syncing',
-        })],
-        sources: [toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+      context = targetMigrationContext({status: MigrationStatus.MIGRATING, status_description: 'syncing'})
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+syncing/)
+      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Streaming\s+syncing/)
+      expect(stdout).not.to.contain('Migrating')
     })
 
     it('re-fetches and re-renders the view when Refresh is selected', async function () {
+      context = targetMigrationContext({status: MigrationStatus.PREPARING})
       fakeData.postgresMigration.listMigrationContext
-        .onFirstCall().resolves(migrationContext({
-          migrations: [asMigration({...existentMigrationResponse, status: MigrationStatus.PREPARING})],
-          sources: [toSource(standardDbAttachment)],
-          targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-        }))
-        .resolves(migrationContext({
-          migrations: [asMigration({
-            ...existentMigrationResponse,
-            status: MigrationStatus.MIGRATING,
-            status_description: 'Migrating data',
-          })],
-          sources: [toSource(standardDbAttachment)],
-          targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-        }))
+        .onSecondCall()
+        .resolves(targetMigrationContext({status: MigrationStatus.MIGRATING, status_description: 'Migrating data'}))
 
       // First input selects Refresh (Up/Up/Enter wraps back onto Refresh), second exits.
       mockedStdinInput = ['\u001B[A\u001B[A\n', EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Preparing databases/)
-      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Migrating data/)
+      expect(fakeData.postgresMigration.listMigrationContext.calledTwice).to.be.true
+      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Streaming\s+Preparing databases/)
+      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Streaming\s+Migrating data/)
     })
 
     it('disables configuring a new migration option when there are no additional classic databases pending migration', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+      context = targetMigrationContext()
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.contain('- Configure a database migration (no classic Postgres databases pending migration on ⬢ myapp)')
+      expect(stdout).to.contain('- Configure a new database migration (all classic Postgres databases on ⬢ myapp have an active migration)')
+    })
+
+    it('keeps the databases of a migration that is being canceled from new migrations', async function () {
+      context = targetMigrationContext({status: MigrationStatus.CANCELLING})
+
+      mockedStdinInput = [EXIT]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.contain('- Configure a new database migration (all classic Postgres databases on ⬢ myapp have an active migration)')
     })
 
     it('enables configuring a new migration option when there are additional classic databases pending migration', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(standardDbAttachment), toSource(premiumDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+      context = targetMigrationContext()
+      context.sources.push(toSource(premiumDbAttachment))
 
       mockedStdinInput = [EXIT]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.contain('Configure a database migration')
-      expect(stdout).not.to.contain('no classic Postgres databases pending migration on ⬢ myapp')
+      expect(stdout).to.contain('Configure a new database migration')
+      expect(stdout).not.to.contain('- Configure a new database migration (')
+    })
+  })
+
+  describe('manage a migration', function () {
+    // Each test opens the migration details, goes back, and exits, unless it says otherwise
+    const openAndCloseDetails = [
+      '\n',    // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+      GO_BACK, // Manage migration: > Go back
+      EXIT,    // Main menu: > Exit
+    ]
+
+    it('shows the migration details', async function () {
+      context = targetMigrationContext()
+      fakeData.database.info
+        .withArgs(standardDbAttachment.addon.id)
+        .resolves({info: [{name: 'Status', values: ['Available']}], postgres_version: '16.4'})
+
+      mockedStdinInput = [...openAndCloseDetails]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.contain('=== Migration Details')
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-cubic-12345 \(STANDARD_DB\) - Postgres 16\.4 - Available/)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-lively-12345 \(ADVANCED_DB\) - Postgres 17\.5 - Migrating/)
+      expect(stdout).to.match(/Method:\s+Streaming/)
+      expect(stdout).to.match(/Configured at:\s+2026-10-21 16:00 UTC/)
+      expect(stdout).to.match(/Status:\s+Preparing databases/)
     })
 
-    it('disables the start and cancel migration options if there are no ready migrations', async function () {
-      const nonReadyStatuses = Object.values(MigrationStatus).filter(status => status !== MigrationStatus.READY)
-      mockedStdinInput = Array.from({length: nonReadyStatuses.length}, () => EXIT)
+    it('enables starting and canceling a ready migration', async function () {
+      context = targetMigrationContext(readyMigration)
 
-      for (const status of nonReadyStatuses) {
-        fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-          migrations: [asMigration({...existentMigrationResponse, status})],
-          sources: [toSource(standardDbAttachment)],
-          targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-        }))
+      mockedStdinInput = [...openAndCloseDetails]
 
-        // eslint-disable-next-line no-await-in-loop
-        const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-        expect(stderr).to.equal('')
-        expect(stdout).to.contain('- Start a migration (no ready migrations on ⬢ myapp)')
-        expect(stdout).to.contain('- Cancel a migration (no ready migrations on ⬢ myapp)')
-      }
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.match(/^ {2}Start *$/m)
+      expect(stdout).to.match(/^ {2}Cancel *$/m)
+      expect(stdout).not.to.contain('- Start (')
+      expect(stdout).not.to.contain('- Cancel (')
     })
 
-    it('enables the start and cancel migration options if there are ready migrations', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration({
-          ...existentMigrationResponse,
-          status: MigrationStatus.READY,
-          status_description: 'Ready to promote',
-        })],
+    it('shows why the API doesn\'t allow starting a migration', async function () {
+      context = targetMigrationContext({
+        can_start: false,
+        start_disabled_reason: 'migration is running',
+        status: MigrationStatus.MIGRATING,
+      })
+
+      mockedStdinInput = [...openAndCloseDetails]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.contain('- Start (migration is running)')
+    })
+
+    it('disables starting a migration when the API doesn\'t allow it or explain why', async function () {
+      context = targetMigrationContext({...readyMigration, can_start: false})
+
+      mockedStdinInput = [...openAndCloseDetails]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.contain('- Start (Disabled)')
+    })
+
+    it('shows why the API doesn\'t allow canceling a migration', async function () {
+      context = targetMigrationContext({
+        can_cancel: false,
+        cancel_disabled_reason: 'migration is promoting',
+        status: MigrationStatus.PROMOTING,
+      })
+
+      mockedStdinInput = [...openAndCloseDetails]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.contain('- Cancel (migration is promoting)')
+    })
+
+    it('disables canceling a migration when the API doesn\'t allow it or explain why', async function () {
+      context = targetMigrationContext({can_cancel: false, status: MigrationStatus.MIGRATING})
+
+      mockedStdinInput = [...openAndCloseDetails]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout).to.contain('- Cancel (Disabled)')
+    })
+
+    it('refreshes the migration details when Refresh is selected', async function () {
+      context = targetMigrationContext()
+      fakeData.postgresMigration.find.resolves(targetMigration(readyMigration))
+
+      mockedStdinInput = [
+        '\n',    // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n',    // Manage migration: > Refresh
+        GO_BACK, // Manage migration: > Go back
+        EXIT,    // Main menu: > Exit
+      ]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout.match(/=== Migration Details/g)?.length).to.equal(2)
+      expect(stdout).to.match(/Status:\s+Preparing databases/)
+      expect(stdout).to.match(/Status:\s+Ready to promote/)
+    })
+
+    it('goes back to the main menu when a newer migration replaces the migration', async function () {
+      context = targetMigrationContext()
+      fakeData.postgresMigration.find.callsFake(async () => {
+        context = targetMigrationContext({id: 'a6d41b1c-3d3e-4ad5-a7a1-ef2d0ad09d6f'})
+        return targetMigration({id: 'a6d41b1c-3d3e-4ad5-a7a1-ef2d0ad09d6f'})
+      })
+
+      mockedStdinInput = [
+        '\n', // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n', // Manage migration: > Refresh
+        EXIT, // Main menu: > Exit
+      ]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout.match(/=== Migration Details/g)?.length).to.equal(1)
+      expect(stdout).to.contain('The migration is no longer available. Either a newer migration replaced it or its destination database no longer exists.')
+    })
+
+    it('goes back to the main menu when the destination database of the migration is removed', async function () {
+      context = targetMigrationContext()
+      // The SDK resolves `undefined` when the destination database is gone
+      fakeData.postgresMigration.find.callsFake(async () => {
+        context = migrationContext({sources: [toSource(standardDbAttachment)]})
+      })
+
+      mockedStdinInput = [
+        '\n', // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n', // Manage migration: > Refresh
+        EXIT, // Main menu: > Exit
+      ]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(fakeData.postgres.info.calledOnce).to.be.true
+      expect(stdout.match(/=== Migration Details/g)?.length).to.equal(1)
+      expect(stdout).to.contain('The migration is no longer available. Either a newer migration replaced it or its destination database no longer exists.')
+    })
+
+    it('surfaces unexpected errors when refreshing the migration details', async function () {
+      context = targetMigrationContext()
+      fakeData.postgres.info.rejects(new Error('info boom'))
+
+      mockedStdinInput = [
+        '\n', // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n', // Manage migration: > Refresh (postgres.info rejects, command throws)
+      ]
+
+      const {error} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect((error as Error)?.message).to.equal('info boom')
+    })
+
+    it('surfaces a 404 that isn\'t a NotFoundError when refreshing the migration details', async function () {
+      context = targetMigrationContext()
+      fakeData.postgres.info.rejects(Object.assign(new Error('gone'), {statusCode: 404}))
+
+      mockedStdinInput = [
+        '\n', // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n', // Manage migration: > Refresh (postgres.info rejects, command throws)
+      ]
+
+      const {error} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect((error as Error)?.message).to.equal('gone')
+    })
+
+    it('omits the migration details that aren\'t available', async function () {
+      context = migrationContext({
+        migrations: [targetMigration({migration_strategy: null})],
         sources: [toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+        targets: [toTarget(targetAdvancedDbAttachment)],
+      })
 
-      mockedStdinInput = [EXIT]
+      mockedStdinInput = [...openAndCloseDetails]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.match(/⛁ postgresql-cubic-12345\s+⛁ postgresql-lively-12345\s+Ready to promote/)
-      expect(stdout).to.contain('Start a migration')
-      expect(stdout).to.contain('Cancel a migration')
-      expect(stdout).not.to.contain('no ready migrations on ⬢ myapp')
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-lively-12345 \(ADVANCED_DB\)$/m)
+      expect(stdout).not.to.contain('Method:')
+      expect(stdout).to.match(/Status:\s+Preparing databases/)
+    })
+  })
+
+  describe('refresh the migration details on an app with other databases', function () {
+    it('only reloads the migration and its databases', async function () {
+      context = migrationContext({
+        migrations: [targetMigration()],
+        sources: [toSource(standardDbAttachment), toSource(premiumDbAttachment)],
+        targets: [
+          toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo),
+          toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo),
+        ],
+      })
+
+      mockedStdinInput = [
+        '\n',    // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n',    // Manage migration: > Refresh
+        GO_BACK, // Manage migration: > Go back
+        EXIT,    // Main menu: > Exit
+      ]
+
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(stdout.match(/=== Migration Details/g)?.length).to.equal(2)
+      // Only the main menu, which loads twice, reloads all the app's databases
+      expect(fakeData.postgresMigration.listMigrationContext.calledTwice).to.be.true
+      expect(fakeData.postgresMigration.find.calledOnceWithExactly(targetAdvancedDbAttachment.addon.id)).to.be.true
+      expect(fakeData.postgres.info.calledOnceWithExactly(targetAdvancedDbAttachment.addon.id)).to.be.true
+      expect(fakeData.database.info.withArgs(standardDbAttachment.addon.id).callCount).to.equal(3)
+      expect(fakeData.database.info.withArgs(premiumDbAttachment.addon.id).callCount).to.equal(2)
     })
   })
 
   describe('configure a database migration with an existing candidate target database for the migration', function () {
     beforeEach(function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(existingCandidateContext())
+      context = existingCandidateContext()
     })
 
     it('creates a new migration configuration when confirmed', async function () {
-      // After the migration is created, the next menu refresh shows it in the table.
-      fakeData.postgresMigration.listMigrationContext
-        .onFirstCall().resolves(existingCandidateContext())
-        .resolves(migrationContext({
-          migrations: [asMigration(existentMigrationResponse), asMigration(createdMigrationResponse)],
-          sources: [toSource(premiumDbAttachment), toSource(standardDbAttachment)],
-          targets: [
-            toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo),
-            toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo),
-            toTarget(unavailableAdvancedDbAttachment, unavailableAdvancedDbInfo),
-          ],
-        }))
-
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\n',         // Select source database: > Premium database
+        '\n',         // Select target database: > Non-target Advanced database
+        '\n',         // Confirm migration configuration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
+        EXIT,         // Main menu: > Exit
       ]
 
       const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
@@ -379,35 +667,26 @@ describe('data:pg:migrate', function () {
         method: 'full-load',
         source_id: premiumDbAttachment.addon.id,
       })
+      // The confirmation message is shown
+      expect(stdout).to.contain('By continuing, we prepare the necessary steps for the migration.')
+      expect(stdout).to.contain('Preparing the migration deletes all the data on the destination database ⛁ postgresql-obscured-12345.')
       expect(stderr).to.equal('Configuring migration... done\n')
-      // The new migration is shown in the refreshed configured migrations table.
-      expect(stdout).to.match(/⛁ postgresql-convex-12345\s+⛁ postgresql-obscured-12345\s+Preparing databases/)
-    })
-
-    it('warns that preparing the migration deletes all data on the destination database before confirming', async function () {
-      mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
-      ]
-
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
-
-      expect(stderr).to.equal('Configuring migration... done\n')
-      // The destructive-prepare warning names the chosen destination database.
-      expect(stdout).to.contain(`Preparing the migration deletes all the data on the destination database ⛁ ${nonTargetAdvancedDbAttachment.addon.name}`)
+      // The details of the new migration are shown
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-convex-12345 \(PREMIUM_DB\)/)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-obscured-12345 \(OTHER_ADVANCED_DB\) - Postgres 17\.5 - Available/)
+      expect(stdout).to.match(/Configured at:\s+2026-10-21 17:30 UTC/)
+      // The new migration is shown on the configured migrations table
+      expect(stdout).to.match(/⛁ postgresql-convex-12345\s+⛁ postgresql-obscured-12345\s+Snapshot\s+Preparing databases/)
     })
 
     it('surfaces the error and marks the spinner failed when preparing the migration fails', async function () {
       fakeData.postgresMigration.prepare.rejects(new Error('prepare boom'))
 
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm (prepare rejects, command throws)
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\n',         // Select source database: > Premium database
+        '\n',         // Select target database: > Non-target Advanced database
+        '\n',         // Confirm migration configuration: > Confirm (prepare rejects, command throws)
       ]
 
       const {error, stderr} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
@@ -421,11 +700,12 @@ describe('data:pg:migrate', function () {
 
     it('shows the expected list of source databases', async function () {
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\n',         // Select source database: > Premium database
+        '\n',         // Select target database: > Non-target Advanced database
+        '\n',         // Confirm migration configuration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
+        EXIT,         // Main menu: > Exit
       ]
 
       const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
@@ -441,11 +721,12 @@ describe('data:pg:migrate', function () {
 
     it('shows the expected list of target databases', async function () {
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\n',         // Select source database: > Premium database
+        '\n',         // Select target database: > Non-target Advanced database
+        '\n',         // Confirm migration configuration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
+        EXIT,         // Main menu: > Exit
       ]
 
       const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
@@ -453,17 +734,17 @@ describe('data:pg:migrate', function () {
       const targetDatabaseList = stdout.match(/(?<=Select the destination database: \(Use arrow keys\)\n)(.*?)(?=Go back)/s)?.[1]
       expect(stderr).to.equal('Configuring migration... done\n')
       // The database that is already a migration destination should be disabled.
-      expect(targetDatabaseList).to.contain(`⛁ ${targetAdvancedDbAttachment.addon.name} as ADVANCED_DB (already a destination database for an active migration)`)
+      expect(targetDatabaseList).to.contain(`⛁ ${targetAdvancedDbAttachment.addon.name} v17.5 as ADVANCED_DB (already a destination database for an active migration)`)
       // The non-target Advanced database should be enabled.
-      expect(targetDatabaseList).to.contain(`⛁ ${nonTargetAdvancedDbAttachment.addon.name} as OTHER_ADVANCED_DB`)
-      expect(targetDatabaseList).not.to.contain(`⛁ ${nonTargetAdvancedDbAttachment.addon.name} as OTHER_ADVANCED_DB (already a destination database for an active migration)`)
+      expect(targetDatabaseList).to.contain(`⛁ ${nonTargetAdvancedDbAttachment.addon.name} v17.5 as OTHER_ADVANCED_DB`)
+      expect(targetDatabaseList).not.to.contain(`⛁ ${nonTargetAdvancedDbAttachment.addon.name} v17.5 as OTHER_ADVANCED_DB (already a destination database for an active migration)`)
       // The unavailable database should be disabled.
-      expect(targetDatabaseList).to.contain(`⛁ ${unavailableAdvancedDbAttachment.addon.name} as UNAVAILABLE_DB (database isn't available)`)
+      expect(targetDatabaseList).to.contain(`⛁ ${unavailableAdvancedDbAttachment.addon.name} v17.5 as UNAVAILABLE_DB (database isn't available)`)
     })
 
     it('allows the user to navigate back on every step', async function () {
       mockedStdinInput = [
-        '\n',         // Main menu: > Configure a database migration
+        '\u001B[B\n', // Main menu: > Configure a new database migration
         '\n',         // Select source database: > Premium database
         '\n',         // Select target database: > Non-target Advanced database
         '\u001B[A\n', // Confirm migration configuration: > Go back
@@ -471,6 +752,7 @@ describe('data:pg:migrate', function () {
         '\n',         // Select source database: > Premium database
         '\n',         // Select target database: > Non-target Advanced database
         '\n',         // Confirm migration configuration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
         EXIT,         // Main menu: > Exit
       ]
 
@@ -483,34 +765,34 @@ describe('data:pg:migrate', function () {
     })
   })
 
-  describe('configure a database migration with the hidden --method flag', function () {
-    it('sends method=cdc when --method=streaming', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
+  describe('configure a database migration with a provisioning target database', function () {
+    it('allows selecting a target database that is still provisioning', async function () {
+      context = migrationContext({
         sources: [toSource(premiumDbAttachment)],
-        targets: [toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo)],
-      }))
+        targets: [toTarget(nonTargetAdvancedDbAttachment, {...nonTargetAdvancedDbInfo, status: DatabaseStatus.PROVISIONING})],
+      })
 
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
+        '\n',    // Main menu: > Configure a new database migration
+        '\n',    // Select source database: > Premium database
+        '\n',    // Select target database: > Provisioning Advanced database
+        '\n',    // Confirm migration configuration: > Confirm
+        GO_BACK, // Manage migration: > Go back
+        EXIT,    // Main menu: > Exit
       ]
 
-      const {stderr} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=streaming'])
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
 
       expect(fakeData.postgresMigration.prepare.firstCall.args[0]).to.equal(nonTargetAdvancedDbAttachment.addon.id)
-      expect(fakeData.postgresMigration.prepare.firstCall.args[1]).to.deep.equal({
-        method: 'cdc',
-        source_id: premiumDbAttachment.addon.id,
-      })
       expect(stderr).to.equal('Configuring migration... done\n')
+      expect(stdout).not.to.contain('database isn\'t available')
     })
+  })
 
+  describe('configure a database migration with the hidden --method flag', function () {
     it('rejects unsupported method values', async function () {
-      const {error} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=bogus'])
-      expect(error?.message).to.match(/Expected --method=bogus to be one of: snapshot, streaming/)
+      const {error} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=streaming'])
+      expect(error?.message).to.match(/Expected --method=streaming to be one of: snapshot/)
     })
   })
 
@@ -521,7 +803,10 @@ describe('data:pg:migrate', function () {
         highAvailability: true,
         level: '4G-Performance',
       })
-      createAddonStub.resolves(nonTargetAdvancedDbAttachment.addon as unknown as Heroku.AddOn)
+      createAddonStub.callsFake(async () => {
+        context.targets.push(toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo))
+        return nonTargetAdvancedDbAttachment.addon as unknown as Heroku.AddOn
+      })
       // Creating the new target database still fetches levels/pricing over the
       // data API (not migrated). These endpoints are fixed regardless of tier.
       nock('https://api.data.heroku.com')
@@ -532,162 +817,81 @@ describe('data:pg:migrate', function () {
         .reply(200, pricingResponse)
     })
 
-    it('creates a database without private or shield networking for a non-Private/Shield source database', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(premiumDbAttachment), toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
+    for (const {attachment, description, plan} of [
+      {attachment: premiumDbAttachment, description: 'without private or shield networking for a non-Private/Shield', plan: 'heroku-postgresql:advanced'},
+      {attachment: privateDbAttachment, description: 'with private networking for a Private', plan: 'heroku-postgresql:advanced-private'},
+      {attachment: shieldDbAttachment, description: 'with shield networking for a Shield', plan: 'heroku-postgresql:advanced-shield'},
+    ]) {
+      it(`creates a database ${description} source database`, async function () {
+        context = migrationContext({
+          migrations: [targetMigration()],
+          sources: [toSource(attachment), toSource(standardDbAttachment)],
+          targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
+        })
 
-      mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Create a new Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
-      ]
+        mockedStdinInput = [
+          '\u001B[B\n', // Main menu: > Configure a new database migration
+          '\n',         // Select source database: > Premium, Private, or Shield database
+          '\n',         // Select target database: > Create a new Advanced database
+          '\n',         // Confirm migration configuration: > Confirm
+          GO_BACK,      // Manage migration: > Go back
+          EXIT,         // Main menu: > Exit
+        ]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
+        const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
 
-      expect(stderr).to.equal('Configuring migration... done\n')
-      expect(stdout).to.contain('→ Configure Leader Pool')
-      expect(createAddonStub.calledOnce).to.be.true
-      expect(createAddonStub.args[0][0]).to.equal(premiumDbAttachment.addon.app.name)
-      // No private or shield networking.
-      expect(createAddonStub.args[0][1]).to.equal('heroku-postgresql:advanced')
-      expect(createAddonStub.args[0][4]).to.deep.include({
-        config: {
-          from: premiumDbAttachment.addon.id,
-          'high-availability': true,
-          level: '4G-Performance',
-        },
+        expect(stderr).to.equal('Configuring migration... done\n')
+        expect(stdout).to.contain('→ Configure Leader Pool')
+        expect(createAddonStub.calledOnce).to.be.true
+        expect(createAddonStub.args[0][0]).to.equal(attachment.addon.app.name)
+        expect(createAddonStub.args[0][1]).to.equal(plan)
+        expect(createAddonStub.args[0][4]).to.deep.include({
+          config: {
+            'high-availability': true,
+            level: '4G-Performance',
+          },
+        })
+        // The migration is created against the newly provisioned target database.
+        expect(fakeData.postgresMigration.prepare.firstCall.args[0]).to.equal(nonTargetAdvancedDbAttachment.addon.id)
+        expect(fakeData.postgresMigration.prepare.firstCall.args[1]).to.deep.equal({
+          method: 'full-load',
+          source_id: attachment.addon.id,
+        })
       })
-      // The migration is created against the newly provisioned target database.
-      expect(fakeData.postgresMigration.prepare.firstCall.args[0]).to.equal(nonTargetAdvancedDbAttachment.addon.id)
-      expect(fakeData.postgresMigration.prepare.firstCall.args[1]).to.deep.equal({
-        method: 'full-load',
-        source_id: premiumDbAttachment.addon.id,
-      })
-    })
-
-    it('creates a database with private networking for a Private source database', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(privateDbAttachment), toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
-
-      mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Private database
-        '\n', // Select target database: > Create a new Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
-      ]
-
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
-
-      expect(stderr).to.equal('Configuring migration... done\n')
-      expect(stdout).to.contain('→ Configure Leader Pool')
-      expect(createAddonStub.calledOnce).to.be.true
-      expect(createAddonStub.args[0][0]).to.equal(privateDbAttachment.addon.app.name)
-      expect(createAddonStub.args[0][1]).to.equal('heroku-postgresql:advanced-private')
-      expect(createAddonStub.args[0][4]).to.deep.include({
-        config: {
-          from: privateDbAttachment.addon.id,
-          'high-availability': true,
-          level: '4G-Performance',
-        },
-      })
-    })
-
-    it('creates a database with shield networking for a Shield source database', async function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [asMigration(existentMigrationResponse)],
-        sources: [toSource(shieldDbAttachment), toSource(standardDbAttachment)],
-        targets: [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)],
-      }))
-
-      mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Shield database
-        '\n', // Select target database: > Create a new Advanced database
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
-      ]
-
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
-
-      expect(stderr).to.equal('Configuring migration... done\n')
-      expect(stdout).to.contain('→ Configure Leader Pool')
-      expect(createAddonStub.calledOnce).to.be.true
-      expect(createAddonStub.args[0][0]).to.equal(shieldDbAttachment.addon.app.name)
-      expect(createAddonStub.args[0][1]).to.equal('heroku-postgresql:advanced-shield')
-      expect(createAddonStub.args[0][4]).to.deep.include({
-        config: {
-          from: shieldDbAttachment.addon.id,
-          'high-availability': true,
-          level: '4G-Performance',
-        },
-      })
-    })
+    }
   })
 
   describe('start a migration', function () {
-    beforeEach(function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [
-          asMigration({
-            ...existentMigrationResponse,
-            status: MigrationStatus.READY,
-            status_description: 'Ready to promote',
-          }),
-          asMigration(createdMigrationResponse),
-        ],
-        sources: [toSource(standardDbAttachment), toSource(premiumDbAttachment)],
-        targets: [
-          toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo),
-          toTarget(nonTargetAdvancedDbAttachment, {...nonTargetAdvancedDbInfo, status: DatabaseStatus.MIGRATING}),
-        ],
-      }))
-    })
-
     it('starts the migration', async function () {
+      context = targetMigrationContext(readyMigration)
+
       mockedStdinInput = [
-        '\n', // Main menu: > Start a migration
-        '\n', // Select the migration to start: > first ready migration
-        '\n', // Confirm to start migration: > Confirm
-        EXIT, // Main menu: > Exit
+        '\n',         // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\n', // Manage migration: > Start
+        '\n',         // Confirm to start migration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
+        EXIT,         // Main menu: > Exit
       ]
 
-      const {stderr} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-      expect(fakeData.postgresMigration.startWhenReady.calledOnce).to.be.true
-      expect(fakeData.postgresMigration.startWhenReady.firstCall.args[0]).to.equal(targetAdvancedDbAttachment.addon.id)
+      expect(fakeData.postgresMigration.startWhenReady.calledOnceWithExactly(targetAdvancedDbAttachment.addon.id)).to.be.true
+      // The confirmation message is displayed
+      expect(stdout).to.contain('Your database ⛁ postgresql-cubic-12345 will be unavailable after starting the migration until the migration is complete.')
       expect(stderr).to.equal('Starting migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... done\n')
-    })
-
-    it('warns that the source database is unavailable during the migration before confirming', async function () {
-      mockedStdinInput = [
-        '\n', // Main menu: > Start a migration
-        '\n', // Select the migration to start: > first ready migration
-        '\n', // Confirm to start migration: > Confirm
-        EXIT, // Main menu: > Exit
-      ]
-
-      const {stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
-
-      // The source-unavailability warning is surfaced before the start is confirmed.
-      expect(stdout).to.contain('will be unavailable after starting the migration until the migration is complete.')
+      // The migration details are refreshed after starting the migration
+      expect(stdout).to.match(/Status:\s+Migrating data/)
+      expect(stdout).to.contain('- Start (migration is running)')
     })
 
     it('surfaces the error and marks the spinner failed when starting the migration fails', async function () {
+      context = targetMigrationContext(readyMigration)
       fakeData.postgresMigration.startWhenReady.rejects(new Error('start boom'))
 
       mockedStdinInput = [
-        '\n', // Main menu: > Start a migration
-        '\n', // Select the migration to start: > first ready migration
-        '\n', // Confirm to start migration: > Confirm (startWhenReady rejects, command throws)
+        '\n',         // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\n', // Manage migration: > Start
+        '\n',         // Confirm to start migration: > Confirm (startWhenReady rejects, command throws)
       ]
 
       const {error, stderr} = await runCommand(DataPgMigrate, ['--app=myapp'])
@@ -698,138 +902,150 @@ describe('data:pg:migrate', function () {
       expect(stderr).to.not.contain('done')
     })
 
-    it('shows the expected list of migrations to choose from', async function () {
+    it('goes back to the migration details without starting the migration', async function () {
+      context = targetMigrationContext(readyMigration)
+
       mockedStdinInput = [
-        '\n', // Main menu: > Start a migration
-        '\n', // Select the migration to start: > first ready migration
-        '\n', // Confirm to start migration: > Confirm
-        EXIT, // Main menu: > Exit
-      ]
-
-      const {stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
-
-      const migrationList = stdout.match(/(?<=Select the migration to start: \(Use arrow keys\)\n)(.*?)(?=Go back)/s)?.[1]
-      // Only the ready migration is offered.
-      expect(migrationList).to.contain('From ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345')
-      expect(migrationList).not.to.contain('From ⛁ postgresql-convex-12345 to ⛁ postgresql-obscured-12345')
-    })
-
-    it('allows the user to navigate back on every step', async function () {
-      mockedStdinInput = [
-        '\n',         // Main menu: > Start a migration
-        '\n',         // Select the migration to start: > first ready migration
+        '\n',         // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\n', // Manage migration: > Start
         '\u001B[A\n', // Confirm to start migration: > Go back
-        '\n',         // Select the migration to start: > first ready migration
-        '\n',         // Confirm to start migration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
         EXIT,         // Main menu: > Exit
       ]
 
-      const {stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-      expect(stdout.match(/Select the migration to start: \(Use arrow keys\)/g)?.length).to.equal(2)
-      expect(stdout.match(/Confirm to start migration: \(Use arrow keys\)/g)?.length).to.equal(2)
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(fakeData.postgresMigration.startWhenReady.called).to.be.false
+      // Going back from the confirmation changes nothing, so the details aren't refreshed
+      expect(fakeData.postgresMigration.find.called).to.be.false
+      expect(stdout.match(/Confirm to start migration: \(Use arrow keys\)/g)?.length).to.equal(1)
+      expect(stdout.match(/=== Migration Details/g)?.length).to.equal(2)
     })
   })
 
   describe('cancel a migration', function () {
-    beforeEach(function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
-        migrations: [
-          asMigration({
-            ...existentMigrationResponse,
-            status: MigrationStatus.READY,
-            status_description: 'Ready to promote',
-          }),
-          asMigration(createdMigrationResponse),
-        ],
-        sources: [toSource(standardDbAttachment), toSource(premiumDbAttachment)],
-        targets: [
-          toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo),
-          toTarget(nonTargetAdvancedDbAttachment, {...nonTargetAdvancedDbInfo, status: DatabaseStatus.MIGRATING}),
-        ],
-      }))
+    it('cancels a ready migration', async function () {
+      context = targetMigrationContext(readyMigration)
+
+      mockedStdinInput = [
+        '\n',                 // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\u001B[B\n', // Manage migration: > Cancel
+        '\n',                 // Confirm to cancel migration: > Confirm
+        GO_BACK,              // Manage migration: > Go back
+        EXIT,                 // Main menu: > Exit
+      ]
+
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(fakeData.postgresMigration.cancel.calledOnceWithExactly(targetAdvancedDbAttachment.addon.id)).to.be.true
+      // The confirmation message is displayed
+      expect(stdout).to.contain('After canceling, you must create a new migration configuration')
+      expect(stdout).not.to.contain('Canceling stops the running migration')
+      expect(stderr).to.equal('Canceling migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... done\n')
+      // The migration details are refreshed after canceling the migration
+      expect(stdout).to.match(/Status:\s+Canceling migration\. Wait for the cancellation to finish before starting a new migration\./)
+      expect(stdout).to.contain('- Start (migration is canceling)')
+      expect(stdout).to.contain('- Cancel (migration is canceling)')
     })
 
-    it('cancels the migration', async function () {
+    it('cancels a running migration', async function () {
+      context = targetMigrationContext({status: MigrationStatus.MIGRATING, status_description: 'Migrating data'})
+
       mockedStdinInput = [
-        '\u001B[B\n', // Main menu: > Cancel a migration (down from Start)
-        '\n',         // Select the migration to cancel: > first ready migration
+        '\n',         // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\n', // Manage migration: > Cancel
         '\n',         // Confirm to cancel migration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
+        EXIT,         // Main menu: > Exit
+      ]
+
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(fakeData.postgresMigration.cancel.calledOnceWithExactly(targetAdvancedDbAttachment.addon.id)).to.be.true
+      // The running migration confirmation message is displayed
+      expect(stdout).to.contain('Canceling stops the running migration and makes ⛁ postgresql-cubic-12345 available again.')
+      expect(stdout).to.contain('You\'ll receive an email when ⛁ postgresql-cubic-12345 is available.')
+      expect(stdout).to.contain('After canceling, you must create a new migration configuration')
+      expect(stderr).to.equal('Canceling migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... done\n')
+      expect(stdout).to.match(/Status:\s+Canceling migration\. Wait for the cancellation to finish before starting a new migration\./)
+    })
+
+    it('cancels a migration that is being prepared', async function () {
+      context = targetMigrationContext({status: MigrationStatus.PREPARING})
+
+      mockedStdinInput = [
+        '\n',         // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\n', // Manage migration: > Cancel
+        '\n',         // Confirm to cancel migration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
         EXIT,         // Main menu: > Exit
       ]
 
       const {stderr} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-      expect(fakeData.postgresMigration.abortBeforeRun.calledOnce).to.be.true
-      expect(fakeData.postgresMigration.abortBeforeRun.firstCall.args[0]).to.equal(targetAdvancedDbAttachment.addon.id)
+      expect(fakeData.postgresMigration.cancel.calledOnceWithExactly(targetAdvancedDbAttachment.addon.id)).to.be.true
       expect(stderr).to.equal('Canceling migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... done\n')
     })
 
     it('surfaces the error and marks the spinner failed when canceling the migration fails', async function () {
-      fakeData.postgresMigration.abortBeforeRun.rejects(new Error('cancel boom'))
+      context = targetMigrationContext(readyMigration)
+      fakeData.postgresMigration.cancel.rejects(new Error('Cannot cancel migration in current state'))
 
       mockedStdinInput = [
-        '\u001B[B\n', // Main menu: > Cancel a migration (down from Start)
-        '\n',         // Select the migration to cancel: > first ready migration
-        '\n',         // Confirm to cancel migration: > Confirm (abortBeforeRun rejects, command throws)
+        '\n',                 // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\u001B[B\n', // Manage migration: > Cancel
+        '\n',                 // Confirm to cancel migration: > Confirm (cancel rejects, command throws)
       ]
 
       const {error, stderr} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-      expect(fakeData.postgresMigration.abortBeforeRun.calledOnce).to.be.true
-      expect((error as Error)?.message).to.equal('cancel boom')
+      expect(fakeData.postgresMigration.cancel.calledOnce).to.be.true
+      expect((error as Error)?.message).to.contain('Cannot cancel migration in current state')
       expect(ansis.strip(stderr)).to.contain('Canceling migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... !')
       expect(stderr).to.not.contain('done')
     })
 
-    it('shows the expected list of migrations to choose from', async function () {
+    it('goes back to the migration details without canceling the migration', async function () {
+      context = targetMigrationContext(readyMigration)
+
       mockedStdinInput = [
-        '\u001B[B\n', // Main menu: > Cancel a migration (down from Start)
-        '\n',         // Select the migration to cancel: > first ready migration
-        '\n',         // Confirm to cancel migration: > Confirm
-        EXIT,         // Main menu: > Exit
+        '\n',                 // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\u001B[B\n', // Manage migration: > Cancel
+        '\u001B[A\n',         // Confirm to cancel migration: > Go back
+        GO_BACK,              // Manage migration: > Go back
+        EXIT,                 // Main menu: > Exit
       ]
 
-      const {stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-      const migrationList = stdout.match(/(?<=Select the migration to cancel: \(Use arrow keys\)\n)(.*?)(?=Go back)/s)?.[1]
-      expect(migrationList).to.contain('From ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345')
-      expect(migrationList).not.to.contain('From ⛁ postgresql-convex-12345 to ⛁ postgresql-obscured-12345')
-    })
-
-    it('allows the user to navigate back on every step', async function () {
-      mockedStdinInput = [
-        '\u001B[B\n', // Main menu: > Cancel a migration (down from Start)
-        '\n',         // Select the migration to cancel: > first ready migration
-        '\u001B[A\n', // Confirm to cancel migration: > Go back
-        '\n',         // Select the migration to cancel: > first ready migration
-        '\n',         // Confirm to cancel migration: > Confirm
-        EXIT,         // Main menu: > Exit
-      ]
-
-      const {stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
-
-      expect(stdout.match(/Select the migration to cancel: \(Use arrow keys\)/g)?.length).to.equal(2)
-      expect(stdout.match(/Confirm to cancel migration: \(Use arrow keys\)/g)?.length).to.equal(2)
+      expect(error).to.be.undefined
+      expect(stderr).to.equal('')
+      expect(fakeData.postgresMigration.cancel.called).to.be.false
+      expect(fakeData.postgresMigration.find.called).to.be.false
+      expect(stdout.match(/Confirm to cancel migration: \(Use arrow keys\)/g)?.length).to.equal(1)
+      expect(stdout.match(/=== Migration Details/g)?.length).to.equal(2)
     })
   })
 
   describe('interactive migration method selection', function () {
     beforeEach(function () {
-      fakeData.postgresMigration.listMigrationContext.resolves(migrationContext({
+      context = migrationContext({
         sources: [toSource(premiumDbAttachment)],
         targets: [toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo)],
-      }))
+      })
     })
 
     it('allows the user to select the snapshot migration method', async function () {
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Select the migration method: > Snapshot (first option)
-        '\n', // Confirm migration configuration: > Confirm
-        EXIT, // Main menu: > Exit
+        '\n',    // Main menu: > Configure a new database migration
+        '\n',    // Select source database: > Premium database
+        '\n',    // Select target database: > Non-target Advanced database
+        '\n',    // Select the migration method: > Snapshot (first option)
+        '\n',    // Confirm migration configuration: > Confirm
+        GO_BACK, // Manage migration: > Go back
+        EXIT,    // Main menu: > Exit
       ]
 
       const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
@@ -842,29 +1058,9 @@ describe('data:pg:migrate', function () {
       expect(stdout).to.match(/Select the migration method: Snapshot/)
     })
 
-    it('allows the user to select the cdc streaming migration method', async function () {
-      mockedStdinInput = [
-        '\n',         // Main menu: > Configure a database migration
-        '\n',         // Select source database: > Premium database
-        '\n',         // Select target database: > Non-target Advanced database
-        '\u001B[B\n', // Select the migration method: > Streaming (down from Snapshot)
-        '\n',         // Confirm migration configuration: > Confirm
-        EXIT,         // Main menu: > Exit
-      ]
-
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
-
-      expect(fakeData.postgresMigration.prepare.firstCall.args[1]).to.deep.equal({
-        method: 'cdc',
-        source_id: premiumDbAttachment.addon.id,
-      })
-      expect(stderr).to.equal('Configuring migration... done\n')
-      expect(stdout).to.match(/Select the migration method: Streaming/)
-    })
-
     it('allows the user to go back from method selection to target selection', async function () {
       mockedStdinInput = [
-        '\n',         // Main menu: > Configure a database migration
+        '\n',         // Main menu: > Configure a new database migration
         '\n',         // Select source database: > Premium database
         '\n',         // Select target database: > Non-target Advanced database
         '\u001B[A\n', // Select the migration method: > Go back
@@ -873,8 +1069,9 @@ describe('data:pg:migrate', function () {
         EXIT,         // Main menu: > Exit
       ]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+      const {error, stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
+      expect(error).to.be.undefined
       expect(fakeData.postgresMigration.prepare.called).to.be.false
       expect(stderr).to.equal('')
       expect(stdout).to.match(/Select the migration method: Go back/)
@@ -882,13 +1079,14 @@ describe('data:pg:migrate', function () {
 
     it('prompts for the migration method again after going back from confirmation', async function () {
       mockedStdinInput = [
-        '\n',         // Main menu: > Configure a database migration
+        '\n',         // Main menu: > Configure a new database migration
         '\n',         // Select source database: > Premium database
         '\n',         // Select target database: > Non-target Advanced database
-        '\u001B[B\n', // Select the migration method: > Streaming (first pass)
+        '\n',         // Select the migration method: > Snapshot (first pass)
         '\u001B[A\n', // Confirm migration configuration: > Go back
         '\n',         // Select the migration method: > Snapshot (second pass)
         '\n',         // Confirm migration configuration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
         EXIT,         // Main menu: > Exit
       ]
 
@@ -899,7 +1097,6 @@ describe('data:pg:migrate', function () {
       // time. The "(Use arrow keys)" hint renders only on a prompt's first paint,
       // so counting it yields one match per distinct method prompt.
       expect(stdout.match(/Select the migration method: \(Use arrow keys\)/g)?.length).to.equal(2)
-      // The second selection (snapshot -> full-load) is what gets submitted.
       expect(fakeData.postgresMigration.prepare.firstCall.args[1]).to.deep.equal({
         method: 'full-load',
         source_id: premiumDbAttachment.addon.id,
@@ -908,11 +1105,12 @@ describe('data:pg:migrate', function () {
 
     it('skips the method selection prompt when --method=snapshot is provided', async function () {
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm (no method prompt)
-        EXIT, // Main menu: > Exit
+        '\n',    // Main menu: > Configure a new database migration
+        '\n',    // Select source database: > Premium database
+        '\n',    // Select target database: > Non-target Advanced database
+        '\n',    // Confirm migration configuration: > Confirm (no method prompt)
+        GO_BACK, // Manage migration: > Go back
+        EXIT,    // Main menu: > Exit
       ]
 
       const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
@@ -924,24 +1122,110 @@ describe('data:pg:migrate', function () {
       expect(stderr).to.equal('Configuring migration... done\n')
       expect(stdout).not.to.contain('Select the migration method')
     })
+  })
 
-    it('skips the method selection prompt when --method=streaming is provided', async function () {
+  describe('Postgres versions', function () {
+    const configureMigration = [
+      '\n',    // Main menu: > Configure a new database migration
+      '\n',    // Select source database: > Premium database
+      '\n',    // Select target database: > Non-target Advanced database, or Create a new Advanced database
+      '\n',    // Confirm migration configuration: > Confirm
+      GO_BACK, // Manage migration: > Go back
+      EXIT,    // Main menu: > Exit
+    ]
+
+    it('shows the database versions and warns about a major version change when configuring a migration', async function () {
+      context = migrationContext({
+        sources: [toSource(premiumDbAttachment)],
+        targets: [toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo)],
+      })
+      fakeData.database.info.withArgs(premiumDbAttachment.addon.id).resolves({postgres_version: '16.4'})
+
+      mockedStdinInput = [...configureMigration]
+
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
+
+      expect(stderr).to.equal('Configuring migration... done\n')
+      expect(stdout).to.contain(`⛁ ${premiumDbAttachment.addon.name} v16.4 as PREMIUM_DB`)
+      expect(stdout).to.contain(`⛁ ${nonTargetAdvancedDbAttachment.addon.name} v17.5 as OTHER_ADVANCED_DB`)
+      expect(stdout).to.contain('Warning: The destination database runs Postgres 17.5, but the source database runs Postgres 16.4. Migrating the database also upgrades the Postgres version.')
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-convex-12345 \(PREMIUM_DB\) - Postgres 16\.4$/m)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-obscured-12345 \(OTHER_ADVANCED_DB\) - Postgres 17\.5 - Available/)
+    })
+
+    // The destination runs Postgres 17.5. The API rejects migrations to an older major version, so there's nothing to warn about.
+    for (const {description, sourceVersion} of [
+      {description: 'the major versions match', sourceVersion: '17.2'},
+      {description: 'the destination runs an older major version', sourceVersion: '18.1'},
+    ]) {
+      it(`does not warn about a version change when ${description}`, async function () {
+        context = migrationContext({
+          sources: [toSource(premiumDbAttachment)],
+          targets: [toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo)],
+        })
+        fakeData.database.info.withArgs(premiumDbAttachment.addon.id).resolves({postgres_version: sourceVersion})
+
+        mockedStdinInput = [...configureMigration]
+
+        const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
+
+        expect(stderr).to.equal('Configuring migration... done\n')
+        expect(stdout).to.contain(`⛁ ${premiumDbAttachment.addon.name} v${sourceVersion} as PREMIUM_DB`)
+        expect(stdout).not.to.contain('The destination database runs Postgres')
+      })
+    }
+
+    it('provisions a new destination database on the source database major version', async function () {
+      poolConfigLeaderInteractiveConfigStub.resolves({
+        action: '__confirm',
+        highAvailability: true,
+        level: '4G-Performance',
+      })
+      createAddonStub.callsFake(async () => {
+        context.targets.push(toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo))
+        return nonTargetAdvancedDbAttachment.addon as unknown as Heroku.AddOn
+      })
+      nock('https://api.data.heroku.com')
+        .get('/data/postgres/v1/levels/advanced')
+        .reply(200, levelsResponse)
+        .get('/data/postgres/v1/pricing')
+        .reply(200, pricingResponse)
+      context = migrationContext({sources: [toSource(premiumDbAttachment)]})
+      fakeData.database.info.withArgs(premiumDbAttachment.addon.id).resolves({postgres_version: '16.4'})
+
+      mockedStdinInput = [...configureMigration]
+
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=snapshot'])
+
+      expect(stderr).to.equal('Configuring migration... done\n')
+      expect(createAddonStub.calledOnce).to.be.true
+      expect(createAddonStub.args[0][4]).to.deep.include({
+        config: {
+          'high-availability': true,
+          level: '4G-Performance',
+          version: '16',
+        },
+      })
+      expect(stdout).not.to.contain('The destination database runs Postgres')
+    })
+
+    it('warns about a major version change when starting a migration', async function () {
+      context = targetMigrationContext(readyMigration)
+      fakeData.database.info.withArgs(standardDbAttachment.addon.id).resolves({postgres_version: '16.4'})
+
       mockedStdinInput = [
-        '\n', // Main menu: > Configure a database migration
-        '\n', // Select source database: > Premium database
-        '\n', // Select target database: > Non-target Advanced database
-        '\n', // Confirm migration configuration: > Confirm (no method prompt)
-        EXIT, // Main menu: > Exit
+        '\n',         // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\u001B[B\n', // Manage migration: > Start
+        '\n',         // Confirm to start migration: > Confirm
+        GO_BACK,      // Manage migration: > Go back
+        EXIT,         // Main menu: > Exit
       ]
 
-      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp', '--method=streaming'])
+      const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
-      expect(fakeData.postgresMigration.prepare.firstCall.args[1]).to.deep.equal({
-        method: 'cdc',
-        source_id: premiumDbAttachment.addon.id,
-      })
-      expect(stderr).to.equal('Configuring migration... done\n')
-      expect(stdout).not.to.contain('Select the migration method')
+      expect(stderr).to.equal('Starting migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... done\n')
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-cubic-12345 \(STANDARD_DB\) - Postgres 16\.4$/m)
+      expect(stdout).to.contain('Warning: The destination database runs Postgres 17.5, but the source database runs Postgres 16.4. Migrating the database also upgrades the Postgres version.')
     })
   })
 })

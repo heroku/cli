@@ -128,10 +128,23 @@ describe('lib/sdk', function () {
       expect(clientOptions).to.have.property('warn', undefined)
     })
 
-    it('sets baseUrl on the platform service only, never on common clientOptions', function () {
+    it('sets baseUrl on the platform-host services only, never on common clientOptions', function () {
       const opts = sdkOptions(fakeHeroku('tok'))
       expect(opts.clientOptionsByService?.platform?.baseUrl).to.equal(vars.apiUrl)
+      expect(opts.clientOptionsByService?.repositoriesApi?.baseUrl).to.equal(vars.apiUrl)
       expect(opts.clientOptions).to.not.have.property('baseUrl')
+    })
+
+    it('does not apply the platform reauthorize default to repositoriesApi', function () {
+      const opts = sdkOptions(fakeHeroku('tok'))
+      expect(opts.clientOptionsByService?.repositoriesApi).to.not.have.property('reauthorize')
+    })
+
+    it('lets a caller-supplied repositoriesApi override merge over baseUrl', function () {
+      const opts = sdkOptions(fakeHeroku('tok'), {
+        clientOptionsByService: {repositoriesApi: {baseUrl: 'https://example.test'}},
+      })
+      expect(opts.clientOptionsByService?.repositoriesApi?.baseUrl).to.equal('https://example.test')
     })
 
     it('lets a caller-supplied token win', function () {

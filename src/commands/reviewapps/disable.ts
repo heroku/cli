@@ -1,4 +1,4 @@
-import {Command, flags, vars} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {reviewAppConfigExtensions} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
@@ -81,12 +81,7 @@ export default class ReviewappsDisable extends Command {
       settings.wait_for_ci = false
     }
 
-    const sdk = createSDK(this.heroku, {
-      clientOptionsByService: {
-        repositoriesApi: {baseUrl: vars.apiUrl},
-      },
-      extensions: [reviewAppConfigExtensions],
-    })
+    const sdk = createSDK(this.heroku, {extensions: [reviewAppConfigExtensions]})
 
     ux.action.start('Configuring pipeline')
 
