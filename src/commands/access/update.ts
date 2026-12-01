@@ -1,6 +1,6 @@
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
-import {appCollaboratorExtensions, NotATeamAppError, normalizePermissions} from '@heroku/sdk/extensions/platform'
+import {appCollaboratorExtensions, normalizePermissions, NotATeamAppError} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
 import {createSDK} from '../../lib/sdk.js'

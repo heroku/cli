@@ -39,7 +39,7 @@ export default class AccessAdd extends Command {
     }
 
     ux.action.start(output)
-    await platform.appCollaborator.add(appName, email, {permissions: permissionsArray, app})
+    await platform.appCollaborator.add(appName, email, {app, permissions: permissionsArray})
     ux.action.stop()
   }
 }
