@@ -227,6 +227,18 @@ describe('The addons:open command', function () {
     expect(error?.oclif?.exit).to.equal(1)
   })
 
+  it('errors when the add-on has no web dashboard', async function () {
+    attachmentResolveStub.rejects(new AddonAttachmentNotFoundError())
+    resolveStub.resolves({id: 'db2', name: 'db2', web_url: null})
+
+    const {error, stdout} = await runCommand(Cmd, ['--app', 'myApp', '--show-url', 'db2'])
+
+    expect(error?.message).to.contain('db2')
+    expect(error?.message).to.contain('doesn\'t have a web dashboard.')
+    expect(stdout).to.equal('')
+    expect(urlOpenerStub.called).to.be.false
+  })
+
   describe('--json', function () {
     afterEach(function () {
       delete process.env.HEROKU_SUDO
@@ -236,6 +248,14 @@ describe('The addons:open command', function () {
       attachmentResolveStub.resolves(sdkFixtures.attachment)
 
       await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'postgresql-curved-12345'])
+      expect(urlOpenerStub.called).to.be.false
+    })
+
+    it('fails when the add-on has no web dashboard', async function () {
+      attachmentResolveStub.rejects(new AddonAttachmentNotFoundError())
+      resolveStub.resolves({id: 'db2', name: 'db2', web_url: null})
+
+      await expectJsonError(Cmd, ['--app', 'example', 'db2'], 'db2 doesn\'t have a web dashboard.')
       expect(urlOpenerStub.called).to.be.false
     })
 

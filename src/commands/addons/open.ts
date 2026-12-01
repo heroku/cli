@@ -1,5 +1,6 @@
 import {Command, flags} from '@heroku-cli/command'
 import {hux} from '@heroku/heroku-cli-util'
+import * as color from '@heroku/heroku-cli-util/color'
 import {HTTP} from '@heroku/http-call'
 import {addOnAttachmentExtensions, addOnExtensions} from '@heroku/sdk/extensions/platform'
 import {AddonAttachmentAmbiguousError, AddonAttachmentNotFoundError, type ResolvedAddOnAttachment} from '@heroku/sdk/resources/platform/add-on-attachment'
@@ -126,7 +127,12 @@ export default class Open extends Command {
       // add-on with no web dashboard: fall back to resolving the add-on for
       // its own (billing-app) web_url.
       const resolvedAddon = await platform.addOn.resolve(addon, {appIdentity: app})
-      webUrl = resolvedAddon.web_url as string
+      // `web_url` is nullable: not every add-on provides a dashboard.
+      if (!resolvedAddon.web_url) {
+        throw new Error(`${color.addon(resolvedAddon.name ?? addon)} doesn't have a web dashboard.`)
+      }
+
+      webUrl = resolvedAddon.web_url
     }
 
     if (this.jsonEnabled()) return {url: webUrl}
