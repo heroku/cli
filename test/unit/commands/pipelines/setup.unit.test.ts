@@ -27,6 +27,7 @@ describe('pipelines:setup', function () {
     account: {infoByUser: sinon.SinonStub};
     pipeline: {create: sinon.SinonStub};
     team: {info: sinon.SinonStub};
+    withOptions: sinon.SinonStub;
   }
   let fakeRepositories: {
     account: {infoWithToken: sinon.SinonStub};
@@ -46,7 +47,9 @@ describe('pipelines:setup', function () {
       account: {infoByUser: sinon.stub().resolves({id: '1234-567'})},
       pipeline: {create: sinon.stub().resolves(pipeline)},
       team: {info: sinon.stub().resolves({id: '89-0123-456'})},
+      withOptions: sinon.stub(),
     }
+    fakePlatform.withOptions.returns(fakePlatform)
     fakeRepositories = {
       account: {infoWithToken: sinon.stub().resolves({github: {token: '123-abc'}})},
       appLink: {update: sinon.stub().resolves(appLink)},
@@ -84,6 +87,7 @@ describe('pipelines:setup', function () {
     expect(fakeRepositories.account.infoWithToken.calledOnceWithExactly()).to.be.true
     expect(githubGetRepo.calledOnceWithExactly(repo.name)).to.be.true
     expect(githubGetRepo.firstCall.thisValue.token).to.equal('123-abc')
+    expect(fakePlatform.withOptions.calledOnceWithExactly({headers: {Accept: 'application/vnd.heroku+json; version=3.pipelines'}})).to.be.true
     expect(fakePlatform.pipeline.create.calledOnceWithExactly({
       generation: {name: 'cedar'},
       name: pipeline.name,

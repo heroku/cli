@@ -75,7 +75,8 @@ export default class Setup extends Command {
 
     ux.action.start('Creating pipeline')
     const pipelineOptions = {generation: {name: 'cedar'}, name: pipelineName, owner}
-    const pipeline = await platform.pipeline.create(pipelineOptions)
+    const pipeline = await platform.withOptions({headers: {Accept: 'application/vnd.heroku+json; version=3.pipelines'}})
+      .pipeline.create(pipelineOptions)
     ux.action.stop()
 
     ux.action.start('Linking to repo')
