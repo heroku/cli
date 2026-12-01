@@ -1,3 +1,4 @@
+import type {HerokuSDK} from '@heroku/sdk'
 import type {AppWithPipelineCoupling} from '@heroku/sdk/resources/platform/pipeline/coupling'
 
 import {APIClient} from '@heroku-cli/command'
@@ -5,14 +6,12 @@ import * as Heroku from '@heroku-cli/schema'
 import * as color from '@heroku/heroku-cli-util/color'
 import {ux} from '@oclif/core/ux'
 
-import {getTeam} from '../api.js'
-
-export function getOwner(heroku: APIClient, apps: Array<AppWithPipelineCoupling>, pipeline: Heroku.Pipeline) {
+export function getOwner(heroku: APIClient, apps: Array<AppWithPipelineCoupling>, pipeline: Heroku.Pipeline, platform?: HerokuSDK['platform']) {
   let owner
   let ownerPromise
 
   if (pipeline.owner.type === 'team') {
-    ownerPromise = getTeam(heroku, pipeline.owner.id).then(response => response.body)
+    ownerPromise = platform ? platform.team.info(pipeline.owner.id) : heroku.get<Heroku.Team>(`/teams/${pipeline.owner.id}`).then(response => response.body)
   } else {
     const app = apps.find(app => (app.owner ? app.owner.id === pipeline.owner.id : false))
 

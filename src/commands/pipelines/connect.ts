@@ -1,14 +1,15 @@
+import type {HerokuSDK} from '@heroku/sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {Args, ux} from '@oclif/core'
 
-import {getPipeline} from '../../lib/api.js'
 import GitHubAPI from '../../lib/pipelines/github-api.js'
-import KolkrabbiAPI from '../../lib/pipelines/kolkrabbi-api.js'
 import getGitHubToken from '../../lib/pipelines/setup/get-github-token.js'
 import getNameAndRepo from '../../lib/pipelines/setup/get-name-and-repo.js'
 import getRepo from '../../lib/pipelines/setup/get-repo.js'
 import {nameAndRepo} from '../../lib/pipelines/setup/validate.js'
+import {createSDK} from '../../lib/sdk.js'
 
 export default class Connect extends Command {
   static args = {
@@ -45,8 +46,9 @@ export default class Connect extends Command {
       return
     }
 
-    const kolkrabbi = new KolkrabbiAPI(this.config.userAgent, () => this.heroku.auth)
-    const github = new GitHubAPI(this.config.userAgent, await getGitHubToken(kolkrabbi))
+    const sdk: HerokuSDK = createSDK(this.heroku)
+    const {platform, repositories} = sdk
+    const github = new GitHubAPI(this.config.userAgent, await getGitHubToken(repositories))
 
     const {
       name: pipelineName,
@@ -55,10 +57,11 @@ export default class Connect extends Command {
 
     const repo = await getRepo(github, repoName)
 
-    const pipeline = await getPipeline(this.heroku, pipelineName)
+    const pipeline = await platform.pipeline.info(pipelineName)
 
     ux.action.start('Linking to repo')
-    await kolkrabbi.createPipelineRepository(pipeline.body.id, repo.id)
+    const link = await repositories.pipelineRepository.create(pipeline.id!, {repository: repo.id})
     ux.action.stop()
+    return link
   }
 }

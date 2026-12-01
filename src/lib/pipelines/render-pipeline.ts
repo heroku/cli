@@ -1,3 +1,4 @@
+import type {HerokuSDK} from '@heroku/sdk'
 import type {AppWithPipelineCoupling} from '@heroku/sdk/resources/platform/pipeline/coupling'
 
 import {APIClient} from '@heroku-cli/command'
@@ -11,19 +12,21 @@ import {getOwner, warnMixedOwnership} from './ownership.js'
 // type doesn't carry that index signature, so widen it locally for table use.
 type IndexedAppWithPipelineCoupling = AppWithPipelineCoupling & Record<string, unknown>
 
+// eslint-disable-next-line max-params -- keep legacy options in fourth position while allowing caller-owned SDK injection.
 export default async function renderPipeline(
   heroku: APIClient,
   pipeline: Heroku.Pipeline,
   pipelineApps: Array<AppWithPipelineCoupling>,
   // eslint-disable-next-line unicorn/no-object-as-default-parameter
   {showOwnerWarning, withOwners} = {showOwnerWarning: false, withOwners: false},
+  platform?: HerokuSDK['platform'],
 ) {
   ux.stdout(hux.styledHeader(color.pipeline(pipeline.name!)))
 
   let owner
 
   if (pipeline.owner) {
-    owner = await getOwner(heroku, pipelineApps, pipeline)
+    owner = await getOwner(heroku, pipelineApps, pipeline, platform)
     ux.stdout(`owner: ${owner}`)
   }
 

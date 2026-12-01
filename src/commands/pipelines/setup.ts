@@ -1,12 +1,12 @@
+import type {HerokuSDK} from '@heroku/sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import {hux} from '@heroku/heroku-cli-util'
 import * as color from '@heroku/heroku-cli-util/color'
 import {Args, ux} from '@oclif/core'
 import debug from 'debug'
 
-import {createPipeline, getAccountInfo, getTeam} from '../../lib/api.js'
 import GitHubAPI from '../../lib/pipelines/github-api.js'
-import KolkrabbiAPI from '../../lib/pipelines/kolkrabbi-api.js'
 import createApps from '../../lib/pipelines/setup/create-apps.js'
 import getCISettings from '../../lib/pipelines/setup/get-ci-settings.js'
 import getGitHubToken from '../../lib/pipelines/setup/get-github-token.js'
@@ -16,6 +16,7 @@ import getSettings from '../../lib/pipelines/setup/get-settings.js'
 import pollAppSetups from '../../lib/pipelines/setup/poll-app-setups.js'
 import setupPipeline from '../../lib/pipelines/setup/setup-pipeline.js'
 import {nameAndRepo, STAGING_APP_INDICATOR} from '../../lib/pipelines/setup/validate.js'
+import {createSDK} from '../../lib/sdk.js'
 
 const pipelineDebug = debug('pipelines:setup')
 
@@ -54,8 +55,9 @@ export default class Setup extends Command {
       return
     }
 
-    const kolkrabbi = new KolkrabbiAPI(this.config.userAgent, () => this.heroku.auth)
-    const github = new GitHubAPI(this.config.userAgent, await getGitHubToken(kolkrabbi))
+    const sdk: HerokuSDK = createSDK(this.heroku)
+    const {platform, repositories} = sdk
+    const github = new GitHubAPI(this.config.userAgent, await getGitHubToken(repositories))
 
     const {team, yes} = flags
 
@@ -68,20 +70,21 @@ export default class Setup extends Command {
     const ownerType = team ? 'team' : 'user'
 
     // If team or org is not specified, we assign ownership to the user creating
-    const {
-      body: {id: ownerID},
-    }: any = team ? await getTeam(this.heroku, team) : await getAccountInfo(this.heroku)
+    const {id: ownerID} = team ? await platform.team.info(team) : await platform.account.infoByUser('~')
     const owner = {id: ownerID, type: ownerType}
 
     ux.action.start('Creating pipeline')
-    const {body: pipeline}: any = await createPipeline(this.heroku, pipelineName, owner)
+    const pipelineOptions = {generation: {name: 'cedar'}, name: pipelineName, owner}
+    const pipeline = await platform.withOptions({headers: {Accept: 'application/vnd.heroku+json; version=3.pipelines'}})
+      .pipeline.create(pipelineOptions)
     ux.action.stop()
 
     ux.action.start('Linking to repo')
-    await kolkrabbi.createPipelineRepository(pipeline.id, repo.id)
+    await repositories.pipelineRepository.create(pipeline.id!, {repository: repo.id})
     ux.action.stop()
 
-    const archiveURL = await kolkrabbi.getArchiveURL(repoName, repo.default_branch)
+    const [repoOwner, repositoryName] = repoName.split('/')
+    const {archive_link: archiveURL} = await repositories.githubTarball.info(repoOwner, repositoryName, repo.default_branch)
 
     const appSetupsResult: any = await createApps(this.heroku, archiveURL, pipeline, pipelineName, stagingAppName, team)
     const appSetups = appSetupsResult.map((result: any) => result.body)
@@ -92,11 +95,12 @@ export default class Setup extends Command {
 
     const stagingApp = appSetups.find((appSetup: any) => appSetup.app.name === stagingAppName).app
 
-    const setup = setupPipeline(kolkrabbi, stagingApp.id, settings, pipeline.id, ciSettings)
+    const setup = setupPipeline(repositories, stagingApp.id, settings, pipeline.id!, ciSettings)
+    let appLink
 
     ux.action.start('Configuring pipeline')
     try {
-      await setup
+      appLink = await setup
     } catch (error: any) {
       pipelineDebug(error)
       ux.error(error)
@@ -105,5 +109,6 @@ export default class Setup extends Command {
     }
 
     await hux.openUrl(`https://dashboard.heroku.com/pipelines/${pipeline.id}`, {prompt: false})
+    return {appLink, appSetup: appSetups, pipeline}
   }
 }

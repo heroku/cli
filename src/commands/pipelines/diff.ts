@@ -1,20 +1,15 @@
+import type {HerokuSDK} from '@heroku/sdk'
+import type {PipelineCoupling} from '@heroku/types/3.sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
 import {HTTP} from '@heroku/http-call'
-import {pipelineCouplingExtensions} from '@heroku/sdk/extensions/platform'
+import {pipelineCouplingExtensions, pipelineExtensions} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
 
-import type {OciImage, PipelineCoupling, Slug} from '../../lib/types/fir.js'
 import type {Commit, GitHubDiff} from '../../lib/types/github.js'
 
-import {
-  getCoupling,
-  getPipeline,
-  getReleases,
-  SDK_HEADER,
-} from '../../lib/api.js'
 import {GenerationKind, getGeneration} from '../../lib/apps/generation.js'
-import KolkrabbiAPI from '../../lib/pipelines/kolkrabbi-api.js'
 import {createSDK} from '../../lib/sdk.js'
 
 interface AppInfo {
@@ -34,61 +29,54 @@ export default class PipelinesDiff extends Command {
     app: flags.app({required: true}),
     remote: flags.remote(),
   }
-  getAppInfo = async (appName: string, appId: string, generation: GenerationKind): Promise<AppInfo> => {
+  getAppInfo = async (appName: string, appId: string, generation: GenerationKind, {platform, repositories}: Pick<HerokuSDK, 'platform' | 'repositories'>): Promise<AppInfo> => {
     // Find GitHub connection for the app
-    const githubApp = await this.kolkrabbi.getAppLink(appId)
+    const githubApp = await repositories.appLink.info(appId)
       .catch(() => ({hash: null, name: appName, repo: null}))
 
     // Find the commit hash of the latest release for this app
-    let slug: Slug
-    let ociImages: Array<OciImage>
     let commit: string | undefined
 
     try {
-      const {body: releases} = await getReleases(this.heroku, appId)
+      const releases = await platform.withOptions({headers: {Range: 'version ..; order=desc'}}).release.list(appId)
       const release = releases.find(r => r.status === 'succeeded')
       if (!release || !(release.slug || release.oci_image)) {
         throw new Error(`no release found for ${appName}`)
       }
 
       if (generation === 'cedar' && release.slug) {
-        slug = await this.heroku.get<Slug>(`/apps/${appId}/slugs/${release.slug.id}`, {
-          headers: {Accept: SDK_HEADER},
-        }).then(res => res.body)
+        const slug = await platform.slug.info(appId, release.slug.id)
         commit = slug.commit!
       } else if (generation === 'fir' && release.oci_image) {
-        ociImages = await this.heroku.get<Array<OciImage>>(`/apps/${appId}/oci-images/${release.oci_image.id}`, {
-          headers: {Accept: SDK_HEADER},
-        }).then(res => res.body)
-        commit = ociImages[0]?.commit
+        const ociImages = await platform.ociImage.info(appId, release.oci_image.id)
+        commit = ociImages[0]?.commit ?? undefined
       }
     } catch {
-      return {hash: undefined, name: appName, repo: githubApp.repo}
+      return {hash: undefined, name: appName, repo: githubApp.repo ?? undefined}
     }
 
-    return {hash: commit, name: appName, repo: githubApp.repo}
+    return {hash: commit, name: appName, repo: githubApp.repo ?? undefined}
   }
-  kolkrabbi: KolkrabbiAPI = new KolkrabbiAPI(this.config.userAgent, () => this.heroku.auth)
 
   async run() {
     const {flags} = await this.parse(PipelinesDiff)
     const targetAppName = flags.app
+    const {platform, repositories} = createSDK(this.heroku, {extensions: [pipelineCouplingExtensions, pipelineExtensions]})
 
     let coupling: PipelineCoupling | undefined
     try {
-      ({body: coupling} = await getCoupling(this.heroku, targetAppName))
+      coupling = await platform.pipelineCoupling.infoByApp(targetAppName)
     } catch {
       ux.error(`This app (${targetAppName}) does not seem to be a part of any pipeline`)
       return
     }
 
-    const {body: pipeline} = await getPipeline(this.heroku, coupling.pipeline!.id!)
+    const pipeline = await platform.pipeline.info(coupling.pipeline!.id!)
 
     const targetAppId = coupling!.app!.id!
     const generation = getGeneration(pipeline)!
 
     ux.action.start('Fetching apps from pipeline')
-    const {platform} = createSDK(this.heroku, {extensions: [pipelineCouplingExtensions]})
     const allApps = await platform.pipelineCoupling.listApps(coupling!.pipeline!.id!)
     ux.action.stop()
 
@@ -110,10 +98,10 @@ export default class PipelinesDiff extends Command {
     }
 
     // Fetch GitHub repo/latest release hash for [target, downstream[0], .., downstream[n]] apps
-    const appInfoPromises = [this.getAppInfo(targetAppName, targetAppId, generation)]
+    const appInfoPromises = [this.getAppInfo(targetAppName, targetAppId, generation, {platform, repositories})]
     for (const app of downstreamApps) {
       if (app.name && app.id) {
-        appInfoPromises.push(this.getAppInfo(app.name, app.id, generation))
+        appInfoPromises.push(this.getAppInfo(app.name, app.id, generation, {platform, repositories}))
       }
     }
 
@@ -124,7 +112,7 @@ export default class PipelinesDiff extends Command {
     // Verify the target app
     const targetAppInfo = appInfo[0]
     if (!targetAppInfo.repo) {
-      const command = `heroku pipelines:open ${coupling.pipeline!.name}`
+      const command = `heroku pipelines:open ${pipeline.name}`
       return ux.error(`${targetAppName} does not seem to be connected to GitHub!\nRun ${color.code(command)} and "Connect to GitHub".`)
     }
 
@@ -133,12 +121,14 @@ export default class PipelinesDiff extends Command {
     }
 
     // Fetch GitHub token for the user
-    const githubAccount = await this.kolkrabbi.getAccount()
+    const githubAccount = await repositories.account.infoWithToken()
     // Diff [{target, downstream[0]}, {target, downstream[1]}, .., {target, downstream[n]}]
     const downstreamAppsInfo = appInfo.slice(1)
     for (const downstreamAppInfo of downstreamAppsInfo) {
-      await diff(targetAppInfo, downstreamAppInfo, githubAccount.github.token, this.config.userAgent)
+      await diff(targetAppInfo, downstreamAppInfo, githubAccount.github.token!, this.config.userAgent)
     }
+
+    return {downstream: downstreamAppsInfo, pipeline, target: targetAppInfo}
   }
 }
 

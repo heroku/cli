@@ -1,30 +1,27 @@
-import {APIClient, Command, flags} from '@heroku-cli/command'
+import type {HerokuSDK} from '@heroku/sdk'
+
+import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
-import {pipelineCouplingExtensions} from '@heroku/sdk/extensions/platform'
+import {pipelineCouplingExtensions, pipelineExtensions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
-import {
-  createPipelineTransfer,
-  getAccountInfo,
-  getTeam,
-} from '../../lib/api.js'
 import disambiguate from '../../lib/pipelines/disambiguate.js'
 import renderPipeline from '../../lib/pipelines/render-pipeline.js'
 import {createSDK} from '../../lib/sdk.js'
 
-async function getTeamOwner(heroku: APIClient, name: string) {
-  const {body: team} = await getTeam(heroku, name)
+async function getTeamOwner(platform: HerokuSDK['platform'], name: string) {
+  const team = await platform.team.info(name)
   return {id: team.id, type: 'team'}
 }
 
-async function getAccountOwner(heroku: APIClient, name: string) {
-  const {body: account} = await getAccountInfo(heroku, name)
+async function getAccountOwner(platform: HerokuSDK['platform'], name: string) {
+  const account = await platform.account.infoByUser(name)
   return {id: account.id, type: 'user'}
 }
 
-function getOwner(heroku: APIClient, name: string) {
-  return getTeamOwner(heroku, name)
-    .catch(() => getAccountOwner(heroku, name))
+function getOwner(platform: HerokuSDK['platform'], name: string) {
+  return getTeamOwner(platform, name)
+    .catch(() => getAccountOwner(platform, name))
     .catch(() => {
       throw new Error(`Cannot find a team or account for "${name}"`)
     })
@@ -49,15 +46,15 @@ export default class PipelinesTransfer extends Command {
 
   async run() {
     const {args, flags} = await this.parse(PipelinesTransfer)
-    const pipeline = await disambiguate(this.heroku, flags.pipeline)
-    const newOwner = await getOwner(this.heroku, args.owner)
-    const {platform} = createSDK(this.heroku, {extensions: [pipelineCouplingExtensions]})
+    const {platform} = createSDK(this.heroku, {extensions: [pipelineCouplingExtensions, pipelineExtensions]})
+    const pipeline = await disambiguate(this.heroku, flags.pipeline, platform)
+    const newOwner = await getOwner(platform, args.owner)
     const apps = await platform.pipelineCoupling.listApps(pipeline.id!)
     const displayType = newOwner.type === 'user' ? 'account' : newOwner.type
     let confirmName = flags.confirm
 
     if (!confirmName) {
-      await renderPipeline(this.heroku, pipeline, apps)
+      await renderPipeline(this.heroku, pipeline, apps, undefined, platform)
       ux.stdout('')
       ux.warn(`This will transfer ${color.pipeline(pipeline.name!)} and all of the listed apps to the ${args.owner} ${displayType}`)
       ux.warn(`to proceed, type ${color.pipeline(pipeline.name!)} or re-run this command with ${color.info('--confirm')} ${pipeline.name}`)
@@ -70,7 +67,8 @@ export default class PipelinesTransfer extends Command {
     }
 
     ux.action.start(`Transferring ${color.pipeline(pipeline.name!)} pipeline to the ${args.owner} ${displayType}`)
-    await createPipelineTransfer(this.heroku, {new_owner: newOwner, pipeline: {id: pipeline.id}})
+    const transfer = await platform.pipelineTransfer.create({new_owner: newOwner, pipeline: {id: pipeline.id}})
     ux.action.stop()
+    return transfer
   }
 }
