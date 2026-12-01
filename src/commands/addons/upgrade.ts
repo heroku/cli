@@ -30,6 +30,7 @@ export default class Upgrade extends Command {
 
   https://devcenter.heroku.com/articles/managing-add-ons
   `
+  static enableJsonFlag = true
   static examples = [
     `# Upgrade an add-on by service name:
     ${color.command('heroku addons:upgrade heroku-redis:premium-2')}`,
@@ -118,7 +119,7 @@ ${color.cyan('https://devcenter.heroku.com/articles/managing-add-ons')}`
     } catch (error) {
       if (error instanceof AddonAmbiguousError) {
         // eslint-disable-next-line unicorn/prefer-type-error
-        throw new Error(this.buildApiErrorMessage(error.message, ctx))
+        throw new Error(this.buildApiErrorMessage(error.message, ctx), {cause: error})
       }
 
       let errorToThrow = error as Error
@@ -131,7 +132,7 @@ ${color.cyan('https://devcenter.heroku.com/articles/managing-add-ons')}`
 Here are the available plans for ${color.addon(addonServiceName || '')}:
 ${plans.map(plan => plan.name).join('\n')}\n\nSee more plan information with ${color.blue('heroku addons:plans ' + addonServiceName)}
 
-${color.cyan('https://devcenter.heroku.com/articles/managing-add-ons')}`)
+${color.cyan('https://devcenter.heroku.com/articles/managing-add-ons')}`, {cause: error})
         }
 
         ux.action.stop()
@@ -143,7 +144,7 @@ ${color.cyan('https://devcenter.heroku.com/articles/managing-add-ons')}`)
 
     ux.action.stop(`done${updatedAddon.plan?.price ? `, ${formatPriceText(updatedAddon.plan.price)}` : ''}`)
     if (updatedAddon.provision_message) {
-      ux.stdout(updatedAddon.provision_message)
+      this.log(updatedAddon.provision_message)
     }
 
     return updatedAddon

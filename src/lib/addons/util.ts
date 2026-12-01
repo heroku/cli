@@ -4,7 +4,16 @@ import * as color from '@heroku/heroku-cli-util/color'
 import {HTTPError} from '@heroku/http-call'
 import printf from 'printf'
 
-export const trapConfirmationRequired = async <T> (app: string, confirm: string | undefined, fn: (confirmed?: string) => Promise<T>) => {
+/**
+ * Run `fn`, and if the API answers `confirmation_required`, confirm against `app` and retry.
+ * With `json`, never prompts: throws unless `confirm` already matches `app`.
+ */
+export const trapConfirmationRequired = async <T> (
+  app: string,
+  confirm: string | undefined,
+  fn: (confirmed?: string) => Promise<T>,
+  {json = false}: {json?: boolean} = {},
+) => {
   try {
     return await fn(confirm)
   } catch (error) {
@@ -12,7 +21,9 @@ export const trapConfirmationRequired = async <T> (app: string, confirm: string 
       throw error
     }
 
-    await hux.confirmCommand({comparison: app, confirmation: confirm, warningMessage: error.body.message})
+    await hux.confirmCommand({
+      comparison: app, confirmation: confirm, json, warningMessage: error.body.message,
+    })
     return fn(app)
   }
 }

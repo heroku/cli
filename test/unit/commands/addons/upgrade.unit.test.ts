@@ -7,6 +7,8 @@ import {expect} from 'chai'
 import {stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/upgrade.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 describe('addons:upgrade', function () {
@@ -206,6 +208,7 @@ describe('addons:upgrade', function () {
       'heroku-postgresql:hobby',
     ])
     expect(error?.message).to.contain('Multiple add-ons match')
+    expect(error?.cause).to.be.instanceOf(AddonAmbiguousError)
   })
 
   it('handles multiple add-ons', async function () {
@@ -215,5 +218,18 @@ describe('addons:upgrade', function () {
       'heroku-redis:invalid',
     ])
     expect(error?.message).to.contain('multiple matching add-ons found')
+  })
+
+  describe('--json', function () {
+    it('returns the upgraded add-on without printing the provision message', async function () {
+      const upgraded = {
+        ...sdkFixtures.addon,
+        plan: {id: '2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e', name: 'heroku-postgresql:standard-0'},
+        provision_message: 'Your database is being upgraded.',
+      }
+      sdkMock = mockSDKPlatform({addOn: {listPlans: stub().resolves([]), upgrade: stub().resolves(upgraded)}})
+
+      await expectJsonSnapshot(this, Cmd, ['postgresql-curved-12345', 'heroku-postgresql:standard-0'])
+    })
   })
 })

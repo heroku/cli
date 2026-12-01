@@ -1,9 +1,13 @@
+import type {Plan} from '@heroku/types/3.sdk'
+
 import {runCommand} from '@heroku-cli/test-utils'
 import {expect} from 'chai'
 import {stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/plans.js'
 import * as fixtures from '../../../fixtures/addons/fixtures.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 import normalizeTableOutput from '../../../helpers/utils/normalize-table-output.js'
 
@@ -72,6 +76,24 @@ describe('addons:plans', function () {
                 heroku-inference:plan-2 Plan 2 metered https://elements.heroku.com/addons/metered-service#pricing
                 heroku-inference:plan-3 Plan 3 metered https://elements.heroku.com/addons/metered-service#pricing`)
       expect(actualBody).to.eq(expectedBody)
+    })
+  })
+
+  context('with contract plans', function () {
+    it('lists contract plans last', async function () {
+      sdkMock = mockSDKPlatform({addOn: {listPlans: stub().resolves(sdkFixtures.plans)}})
+
+      const {stdout} = await runCommand(Cmd, ['heroku-postgresql'])
+      expect(stdout.indexOf('heroku-postgresql:standard-0')).to.be.lt(stdout.indexOf('heroku-postgresql:enterprise'))
+    })
+  })
+
+  describe('--json', function () {
+    it('returns the plans in the SDK order', async function () {
+      sdkMock = mockSDKPlatform({addOn: {listPlans: stub().resolves(sdkFixtures.plans)}})
+
+      const {json} = await expectJsonSnapshot<Plan[]>(this, Cmd, ['heroku-postgresql'])
+      expect(json.map(plan => plan.name)).to.deep.equal(sdkFixtures.plans.map(plan => plan.name))
     })
   })
 })

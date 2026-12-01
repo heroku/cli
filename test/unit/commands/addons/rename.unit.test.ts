@@ -4,6 +4,8 @@ import {stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/rename.js'
 import * as fixtures from '../../../fixtures/addons/fixtures.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 describe('addons:rename', function () {
@@ -40,6 +42,18 @@ describe('addons:rename', function () {
 
       const {error} = await runCommand(Cmd, ['not-an-addon', 'cache-redis'])
       expect(error?.message).to.contain("Couldn't find that add-on.")
+    })
+  })
+
+  describe('--json', function () {
+    it('returns the renamed add-on', async function () {
+      const updateStub = stub().resolves({...sdkFixtures.addon, name: 'primary-db'})
+      sdkMock = mockSDKPlatform({addOn: {info: stub().resolves(sdkFixtures.addon), update: updateStub}})
+
+      await expectJsonSnapshot(this, Cmd, ['postgresql-curved-12345', 'primary-db'])
+      expect(updateStub.alwaysCalledWith(sdkFixtures.addon.app.id, sdkFixtures.addon.id, {
+        name: 'primary-db', plan: 'heroku-postgresql:essential-0',
+      })).to.be.true
     })
   })
 })

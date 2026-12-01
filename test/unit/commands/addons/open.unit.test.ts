@@ -9,6 +9,8 @@ import path from 'node:path'
 import {SinonStub, stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/open.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 describe('The addons:open command', function () {
@@ -223,5 +225,45 @@ describe('The addons:open command', function () {
     const {error} = await runCommand(Cmd, ['--app', 'myApp', 'db2'])
 
     expect(error?.oclif?.exit).to.equal(1)
+  })
+
+  it('errors when the add-on has no web dashboard', async function () {
+    attachmentResolveStub.rejects(new AddonAttachmentNotFoundError())
+    resolveStub.resolves({id: 'db2', name: 'db2', web_url: null})
+
+    const {error, stdout} = await runCommand(Cmd, ['--app', 'myApp', '--show-url', 'db2'])
+
+    expect(error?.message).to.contain('db2')
+    expect(error?.message).to.contain('doesn\'t have a web dashboard.')
+    expect(stdout).to.equal('')
+    expect(urlOpenerStub.called).to.be.false
+  })
+
+  describe('--json', function () {
+    afterEach(function () {
+      delete process.env.HEROKU_SUDO
+    })
+
+    it('returns the dashboard URL without opening the browser', async function () {
+      attachmentResolveStub.resolves(sdkFixtures.attachment)
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'postgresql-curved-12345'])
+      expect(urlOpenerStub.called).to.be.false
+    })
+
+    it('fails when the add-on has no web dashboard', async function () {
+      attachmentResolveStub.rejects(new AddonAttachmentNotFoundError())
+      resolveStub.resolves({id: 'db2', name: 'db2', web_url: null})
+
+      await expectJsonError(Cmd, ['--app', 'example', 'db2'], 'db2 doesn\'t have a web dashboard.')
+      expect(urlOpenerStub.called).to.be.false
+    })
+
+    it('fails when HEROKU_SUDO is set', async function () {
+      process.env.HEROKU_SUDO = '1'
+
+      await expectJsonError(Cmd, ['--app', 'example', 'postgresql-curved-12345'], 'addons:open doesn\'t support --json when HEROKU_SUDO is set.')
+      expect(urlOpenerStub.called).to.be.false
+    })
   })
 })

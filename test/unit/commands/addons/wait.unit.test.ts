@@ -6,6 +6,8 @@ import {createSandbox, type SinonFakeTimers, stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/wait.js'
 import * as fixtures from '../../../fixtures/addons/fixtures.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 const notFound = () => new NotFoundError(new Response('', {status: 404}))
@@ -384,6 +386,37 @@ Created www-redis as REDIS_URL
 `)
         expect(listStub.calledOnce).to.be.true
       })
+    })
+  })
+
+  describe('--json', function () {
+    beforeEach(function () {
+      sandbox.stub(Cmd, 'notifier')
+    })
+
+    it('returns the add-ons as they ended up after waiting', async function () {
+      const deprovisioningAddon = {...sdkFixtures.redisAddon, app: sdkFixtures.addon.app, state: 'deprovisioning'}
+      const infoByAppStub = stub().callsFake(async (_app: string, addonName: string) => {
+        if (addonName === sdkFixtures.addon.name) return sdkFixtures.addon
+        // The API returns 404 once an add-on is deprovisioned.
+        throw Object.assign(new Error('Not found'), {statusCode: 404})
+      })
+      sdkMock = mockSDKPlatform({
+        addOn: {listByApp: stub().resolves([sdkFixtures.provisioningAddon, deprovisioningAddon, sdkFixtures.redisAddon])},
+        withHeaders: stub().returns({addOn: {info: infoByAppStub, infoByApp: infoByAppStub}}),
+      })
+
+      const {json} = await expectJsonSnapshot<Array<{name: string, state: string}>>(this, Cmd, ['--app', 'example', '--wait-interval', '1'])
+      expect(json.map(({name, state}) => [name, state])).to.deep.equal([
+        [sdkFixtures.addon.name, 'provisioned'],
+        [sdkFixtures.redisAddon.name, 'deprovisioned'],
+      ])
+    })
+
+    it('returns an empty list when no add-ons are pending', async function () {
+      sdkMock = mockSDKPlatform({addOn: {listByApp: stub().resolves([sdkFixtures.addon])}})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example'])
     })
   })
 })

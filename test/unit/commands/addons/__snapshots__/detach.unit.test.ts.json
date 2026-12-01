@@ -1,0 +1,75 @@
+{
+  "addons:detach --json omits the release when the app has none": {
+    "attachment": {
+      "addon": {
+        "app": {
+          "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "name": "example"
+        },
+        "id": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+        "name": "postgresql-curved-12345"
+      },
+      "app": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example"
+      },
+      "created_at": "2026-01-01T00:00:00Z",
+      "id": "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+      "log_input_url": null,
+      "name": "DATABASE",
+      "namespace": null,
+      "updated_at": "2026-01-02T00:00:00Z",
+      "web_url": "https://addons-sso.heroku.com/apps/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d/addons/4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a"
+    }
+  },
+  "addons:detach --json returns the removed attachment and the release": {
+    "attachment": {
+      "addon": {
+        "app": {
+          "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+          "name": "example"
+        },
+        "id": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+        "name": "postgresql-curved-12345"
+      },
+      "app": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example"
+      },
+      "created_at": "2026-01-01T00:00:00Z",
+      "id": "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
+      "log_input_url": null,
+      "name": "DATABASE",
+      "namespace": null,
+      "updated_at": "2026-01-02T00:00:00Z",
+      "web_url": "https://addons-sso.heroku.com/apps/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d/addons/4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a"
+    },
+    "release": {
+      "addon_plan_names": [
+        "heroku-postgresql:essential-0"
+      ],
+      "app": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example"
+      },
+      "artifacts": [],
+      "created_at": "2026-01-02T00:00:00Z",
+      "current": true,
+      "description": "Attach DATABASE (@ref:postgresql-curved-12345)",
+      "eligible_for_rollback": true,
+      "id": "0d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a",
+      "oci_image": null,
+      "output_stream_url": null,
+      "slug": {
+        "id": "1e2f3a4b-5c6d-4e7f-8a8b-9c0d1e2f3a4b"
+      },
+      "status": "succeeded",
+      "updated_at": "2026-01-02T00:00:00Z",
+      "user": {
+        "email": "developer@example.com",
+        "id": "d7760946-8565-43f7-b4c0-7abf654c3a3c"
+      },
+      "version": 42
+    }
+  }
+}

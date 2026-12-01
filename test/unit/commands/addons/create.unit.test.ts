@@ -4,9 +4,11 @@ import {AddonConfirmationRequiredError, AddonProvisioningFailedError} from '@her
 import ansis from 'ansis'
 import {expect} from 'chai'
 import _ from 'lodash'
-import {createSandbox, stub} from 'sinon'
+import {createSandbox, match, stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/create.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 import {unwrap} from '../../../helpers/utils/unwrap.js'
 
@@ -360,6 +362,61 @@ describe('addons:create', function () {
       ])
       expect(stderr).to.contain('Creating heroku-postgresql:standard-0 on ⬢ myapp... ~$0.139/hour (max $100/month)')
       expect(stdout).to.equal('provision message\nCreated postgresql-swiftly-123\nRun heroku addons:docs heroku-postgresql to view documentation.\n')
+    })
+  })
+
+  describe('--json', function () {
+    let sandbox: ReturnType<typeof createSandbox>
+
+    beforeEach(function () {
+      sandbox = createSandbox()
+      sandbox.stub(Cmd, 'notifier')
+    })
+
+    afterEach(function () {
+      sandbox.restore()
+    })
+
+    it('returns the add-on as created', async function () {
+      const createAndWaitStub = stub().resolves(sdkFixtures.provisioningAddon)
+      sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'heroku-postgresql:essential-0'])
+      expect(createAndWaitStub.getCalls().map(call => [call.args[0], call.args[1].config, Boolean(call.args[2].wait)])).to.deep.equal([
+        ['example', {}, false], ['example', {}, false],
+      ])
+    })
+
+    it('passes config after -- to the add-on, not to the CLI', async function () {
+      const createAndWaitStub = stub().resolves(sdkFixtures.provisioningAddon)
+      sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'heroku-postgresql:essential-0', '--', '--fork', 'DATABASE'])
+      const configs = createAndWaitStub.getCalls().map(call => call.args[1].config)
+      expect(configs).to.deep.equal([{fork: 'DATABASE'}, {fork: 'DATABASE'}])
+    })
+
+    it('returns the provisioned add-on with --wait', async function () {
+      const createAndWaitStub = stub().callsFake(async (_app, _body, options) => {
+        await options?.onProvisioning?.(sdkFixtures.provisioningAddon)
+        return sdkFixtures.addon
+      })
+      sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', '--wait', 'heroku-postgresql:essential-0'])
+      expect(createAndWaitStub.alwaysCalledWith('example', match.any, match({wait: true}))).to.be.true
+    })
+
+    it('fails instead of prompting when the API requires confirmation', async function () {
+      const createAndWaitStub = stub().rejects(new AddonConfirmationRequiredError('This app already has a DATABASE_URL config var.'))
+      sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
+
+      await expectJsonError(
+        Cmd,
+        ['--app', 'example', 'heroku-postgresql:essential-0'],
+        'To proceed, re-run this command with --confirm example. Commands don\'t prompt for confirmation with --json.',
+      )
+      expect(createAndWaitStub.neverCalledWith('example', match.has('confirm', 'example'))).to.be.true
     })
   })
 })

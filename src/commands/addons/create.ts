@@ -1,7 +1,7 @@
 import {Command, flags} from '@heroku-cli/command'
 import * as Heroku from '@heroku-cli/schema'
 import * as color from '@heroku/heroku-cli-util/color'
-import {Args, ux} from '@oclif/core'
+import {Args} from '@oclif/core'
 import tsheredoc from 'tsheredoc'
 
 import createAddon from '../../lib/addons/create-addon.js'
@@ -18,6 +18,7 @@ export default class Create extends Command {
 
     In order to add additional config items, please place them at the end of the command after a double-dash (--).
   `
+  static enableJsonFlag = true
   static examples = [
     heredoc(`
       # Create an add-on resource:
@@ -40,7 +41,7 @@ export default class Create extends Command {
   public static notifier: (subtitle: string, message: string, success?: boolean) => void = notify
   static strict = false
 
-  public async run(): Promise<void> {
+  public async run(): Promise<Heroku.AddOn> {
     let parsed
     try {
       parsed = await this.parse(Create)
@@ -68,7 +69,13 @@ export default class Create extends Command {
     const config = parseConfig(argv)
     let addon: Heroku.AddOn
     try {
-      addon = await createAddon(this.heroku, app, servicePlan, confirm, wait, {as, config, name})
+      addon = await createAddon(this.heroku, app, servicePlan, confirm, wait, {
+        as,
+        config,
+        json: this.jsonEnabled(),
+        log: message => this.log(message),
+        name,
+      })
       if (wait) {
         Create.notifier(`heroku addons:create ${addon.name}`, 'Add-on successfully provisioned')
       }
@@ -81,7 +88,9 @@ export default class Create extends Command {
     }
 
     await this.config.runHook('recache', {addon, app, type: 'addon'})
-    ux.stdout(`Run ${color.code('heroku addons:docs ' + (addon?.addon_service?.name || ''))} to view documentation.`)
+    this.log(`Run ${color.code('heroku addons:docs ' + (addon?.addon_service?.name || ''))} to view documentation.`)
+
+    return addon
   }
 }
 

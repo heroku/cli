@@ -5,8 +5,10 @@ import {hux} from '@heroku/heroku-cli-util'
 import {expect} from 'chai'
 import {stub} from 'sinon'
 
-import Cmd from '../../../../src/commands/addons/index.js'
+import Cmd, {type AddonsDocument} from '../../../../src/commands/addons/index.js'
 import * as fixtures from '../../../fixtures/addons/fixtures.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 import removeAllWhitespace from '../../../helpers/utils/remove-whitespaces.js'
 
@@ -75,22 +77,6 @@ describe('addons', function () {
         const callArgs = tableStub.firstCall.args
         expect(callArgs[2]).to.include({maxWidth: 'none', overflow: 'truncate'})
         tableStub.restore()
-      })
-      context('--json', function () {
-        it('prints the output in json format', async function () {
-          const listStub = stub().resolves(addons)
-          const fakePlatform = {
-            addOn: {list: listStub, listByApp: stub()},
-            addOnAttachment: {list: stub(), listByApp: stub()},
-            withHeaders: stub().returns({addOn: {listByApp: stub()}}),
-          }
-          sdkMock = mockSDKPlatform(fakePlatform)
-
-          const {stdout} = await runCommand(Cmd, [
-            '--json',
-          ])
-          expect(JSON.parse(stdout)[0].name).to.eq('www-db')
-        })
       })
     })
     context('with a grandfathered add-on', function () {
@@ -379,6 +365,89 @@ describe('addons', function () {
         expect(actual).to.include(removeAllWhitespace('?    (billed to ⬢ acme-inc-www app) (billed to ⬢ acme-inc-www app)'))
         expect(actual).to.include(removeAllWhitespace('as WWW_DB'))
         expect(actual).to.include(removeAllWhitespace('The table above shows add-ons and the attachments to the current app (⬢ acme-inc-api) or other apps.'))
+      })
+    })
+
+    it('lists every attachment of an add-on missing from the API, including those on other apps', function () {
+      setupMock('acme-inc-api', [], [fixtures.attachments['acme-inc-api::WWW_DB'], fixtures.attachments['acme-inc-dwh::WWW_DB']])
+      return run('acme-inc-api', function ({stdout}) {
+        const actual = removeAllWhitespace(stdout)
+        expect(actual).to.include(removeAllWhitespace('? (www-db)'))
+        expect(actual).to.include(removeAllWhitespace('as WWW_DB on ⬢ acme-inc-dwh app'))
+      })
+    })
+  })
+
+  describe('--json', function () {
+    function setupMock(addons: unknown[], attachments: unknown[] = []) {
+      const listByAppStub = stub().resolves(addons)
+      const fakePlatform = {
+        addOn: {list: stub().resolves(addons), listByApp: listByAppStub},
+        addOnAttachment: {list: stub().resolves(attachments), listByApp: stub().resolves(attachments)},
+        withHeaders: stub().returns({addOn: {listByApp: listByAppStub}}),
+      }
+      sdkMock = mockSDKPlatform(fakePlatform)
+      return fakePlatform
+    }
+
+    it('returns every add-on without attachments for --all', async function () {
+      setupMock([sdkFixtures.addon, sdkFixtures.redisAddon])
+
+      await expectJsonSnapshot(this, Cmd, ['--all'])
+    })
+
+    it('returns the app add-ons and their attachments for --app', async function () {
+      setupMock([sdkFixtures.addon], [sdkFixtures.attachment, sdkFixtures.foreignAttachment, sdkFixtures.unrelatedAttachment])
+
+      const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', 'example'])
+      expect(json.attachments.map(att => att.id)).to.deep.equal([sdkFixtures.attachment.id, sdkFixtures.foreignAttachment.id])
+    })
+
+    it('returns empty lists when the app has no add-ons', async function () {
+      setupMock([])
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example'])
+    })
+
+    it('returns every attachment of an add-on attached to the app that the API didn\'t list', async function () {
+      setupMock([], [sdkFixtures.hiddenAddonAttachment, sdkFixtures.unrelatedAttachment, sdkFixtures.foreignAttachment])
+
+      const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', 'example'])
+      expect(json.addons).to.deep.equal([])
+      expect(json.attachments.map(att => att.id)).to.deep.equal([sdkFixtures.hiddenAddonAttachment.id, sdkFixtures.unrelatedAttachment.id])
+    })
+
+    it('matches attachments by app ID', async function () {
+      setupMock([], [sdkFixtures.hiddenAddonAttachment, sdkFixtures.foreignAttachment])
+
+      const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', sdkFixtures.hiddenAddonAttachment.app.id])
+      expect(json.attachments.map(att => att.id)).to.deep.equal([sdkFixtures.hiddenAddonAttachment.id])
+    })
+
+    context('with sudo headers for another app', function () {
+      const originalHeaders = process.env.HEROKU_HEADERS
+
+      beforeEach(function () {
+        process.env.HEROKU_HEADERS = JSON.stringify({'X-Heroku-Sudo': 'true'})
+      })
+
+      afterEach(function () {
+        if (originalHeaders === undefined) delete process.env.HEROKU_HEADERS
+        else process.env.HEROKU_HEADERS = originalHeaders
+      })
+
+      it('lists only the app\'s own attachments', async function () {
+        const listByAppStub = stub().resolves([sdkFixtures.addon])
+        const attachmentsByAppStub = stub().resolves([sdkFixtures.attachment])
+        sdkMock = mockSDKPlatform({
+          addOn: {list: stub(), listByApp: listByAppStub},
+          addOnAttachment: {list: stub().rejects(new Error('unscoped attachments listed')), listByApp: attachmentsByAppStub},
+          withHeaders: stub().returns({addOn: {listByApp: listByAppStub}}),
+        })
+
+        const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', 'example'])
+        expect(json.attachments).to.deep.equal([sdkFixtures.attachment])
+        expect(attachmentsByAppStub.alwaysCalledWith('example')).to.be.true
       })
     })
   })

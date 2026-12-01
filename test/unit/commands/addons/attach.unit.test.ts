@@ -3,9 +3,13 @@ import {hux} from '@heroku/heroku-cli-util'
 import {HerokuApiClient} from '@heroku/heroku-fetch'
 import ansis from 'ansis'
 import {expect} from 'chai'
-import {restore, SinonStub, stub} from 'sinon'
+import {
+  match, restore, SinonStub, stub,
+} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/attach.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 let confirmStub: SinonStub
@@ -179,5 +183,46 @@ describe('addons:attach', function () {
       'postgres-123',
     ])
     expect(ansis.strip(error?.message || '')).to.equal('Could not find credential hello for database ⛁ postgres-123')
+  })
+
+  describe('--json', function () {
+    let createStub: SinonStub
+    let listReleasesStub: SinonStub
+
+    beforeEach(function () {
+      createStub = stub().resolves(sdkFixtures.attachment)
+      listReleasesStub = stub().resolves([sdkFixtures.release])
+      sdkMock = mockSDKPlatform({
+        addOn: {info: stub().resolves(sdkFixtures.addon)},
+        addOnAttachment: {create: createStub},
+        withHeaders: stub().returns({release: {list: listReleasesStub}}),
+      })
+    })
+
+    it('returns the attachment and the release', async function () {
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'postgresql-curved-12345'])
+    })
+
+    it('omits the release when the app has none', async function () {
+      listReleasesStub.resolves([])
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'postgresql-curved-12345'])
+    })
+
+    it('fails instead of prompting when the API requires confirmation', async function () {
+      // Use the real confirmCommand, which refuses to prompt under --json.
+      confirmStub.restore()
+      const confirmationRequired = Object.assign(new Error('Confirmation required'), {
+        body: {id: 'confirmation_required', message: 'This attachment name is already in use.'},
+      })
+      createStub.rejects(confirmationRequired)
+
+      await expectJsonError(
+        Cmd,
+        ['--app', 'example', '--as', 'DATABASE', 'postgresql-curved-12345'],
+        'To proceed, re-run this command with --confirm example. Commands don\'t prompt for confirmation with --json.',
+      )
+      expect(createStub.neverCalledWith(match.has('confirm', 'example'))).to.be.true
+    })
   })
 })

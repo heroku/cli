@@ -1,10 +1,10 @@
-
 import {Command, flags} from '@heroku-cli/command'
 import {hux} from '@heroku/heroku-cli-util'
+import * as color from '@heroku/heroku-cli-util/color'
 import {HTTP} from '@heroku/http-call'
 import {addOnAttachmentExtensions, addOnExtensions} from '@heroku/sdk/extensions/platform'
 import {AddonAttachmentAmbiguousError, AddonAttachmentNotFoundError, type ResolvedAddOnAttachment} from '@heroku/sdk/resources/platform/add-on-attachment'
-import {Args, ux} from '@oclif/core'
+import {Args} from '@oclif/core'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -79,6 +79,7 @@ export default class Open extends Command {
     addon: Args.string({description: 'unique identifier or globally unique name of the add-on', required: true}),
   }
   public static description = 'open an add-on\'s dashboard in your browser'
+  public static enableJsonFlag = true
   public static flags = {
     app: flags.app(),
     remote: flags.remote(),
@@ -86,11 +87,13 @@ export default class Open extends Command {
   }
   public static topic = 'addons'
 
-  public async run(): Promise<void> {
+  public async run(): Promise<void | {url: string}> {
     const {args: {addon}, flags} = await this.parse(Open)
     const {app} = flags
 
     if (process.env.HEROKU_SUDO) {
+      // The sudo SSO response carries single-use login tokens, so it has no URL that is safe to print.
+      if (this.jsonEnabled()) throw new Error('addons:open doesn\'t support --json when HEROKU_SUDO is set.')
       return this.sudo(app, addon)
     }
 
@@ -124,15 +127,24 @@ export default class Open extends Command {
       // add-on with no web dashboard: fall back to resolving the add-on for
       // its own (billing-app) web_url.
       const resolvedAddon = await platform.addOn.resolve(addon, {appIdentity: app})
-      webUrl = resolvedAddon.web_url as string
+      // `web_url` is nullable: not every add-on provides a dashboard.
+      if (!resolvedAddon.web_url) {
+        throw new Error(`${color.addon(resolvedAddon.name ?? addon)} doesn't have a web dashboard.`)
+      }
+
+      webUrl = resolvedAddon.web_url
     }
 
+    if (this.jsonEnabled()) return {url: webUrl}
+
     if (flags['show-url']) {
-      ux.stdout(webUrl)
-      return
+      this.log(webUrl)
+      return {url: webUrl}
     }
 
     if (!await hux.openUrl(webUrl, {prompt: false})) this.exit(1)
+
+    return {url: webUrl}
   }
 
   private async sudo(app: string, addon: string): Promise<void> {

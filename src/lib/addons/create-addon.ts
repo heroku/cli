@@ -30,9 +30,14 @@ export default async function createAddon(
     actionStopMessage?: string,
     as?: string,
     config: Record<string, boolean | string | undefined>,
+    /** Never prompt for confirmation; throw unless `confirm` matches `app`. */
+    json?: boolean,
+    /** Writes the progress and result lines; defaults to stdout. */
+    log?: (message: string) => void,
     name?: string,
   },
 ): Promise<Heroku.AddOn> {
+  const log = options.log ?? ((message: string) => ux.stdout(message))
   const {platform} = createSDK(heroku, {extensions: [addOnExtensions]})
   const buildBody = (confirmed?: string) => ({
     attachment: {name: options.as},
@@ -51,10 +56,10 @@ export default async function createAddon(
   const onProvisioning = (created: Heroku.AddOn) => {
     ux.action.stop(options.actionStopMessage || color.green(util.formatPriceText(created.plan?.price || '')))
     if (created.provision_message) {
-      ux.stdout(created.provision_message)
+      log(created.provision_message)
     }
 
-    ux.stdout(`Waiting for ${color.addon(created.name || '')}...`)
+    log(`Waiting for ${color.addon(created.name || '')}...`)
     ux.action.start(`Creating ${color.addon(created.name || '')}`)
     inWaitPhase = true
   }
@@ -75,7 +80,9 @@ export default async function createAddon(
     } catch (error) {
       if (error instanceof AddonConfirmationRequiredError) {
         ux.action.stop(color.red('!'))
-        await hux.confirmCommand({comparison: app, confirmation: confirm, warningMessage: error.message})
+        await hux.confirmCommand({
+          comparison: app, confirmation: confirm, json: options.json, warningMessage: error.message,
+        })
         ux.action.start(options.actionStartMessage || `Creating ${plan} on ${color.app(app)}`)
         addon = await callCreateAndWait(app)
       } else {
@@ -90,25 +97,25 @@ export default async function createAddon(
   if (inWaitPhase) {
     // Closes the wait-phase action started in onProvisioning.
     ux.action.stop()
-    ux.stdout(formatConfigVarsMessage(addon))
+    log(formatConfigVarsMessage(addon))
   } else {
     // No two-phase: close the create-phase action with the price line.
     ux.action.stop(options.actionStopMessage || color.green(util.formatPriceText(addon.plan?.price || '')))
 
     if (addon.provision_message) {
-      ux.stdout(addon.provision_message)
+      log(addon.provision_message)
     }
 
     if (addon.state === 'provisioning') {
       // wait was false; surface guidance for the user to check progress.
-      ux.stdout(`${color.addon(addon.name || '')} is being created in the background. The app will restart when complete...`)
+      log(`${color.addon(addon.name || '')} is being created in the background. The app will restart when complete...`)
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       if (utils.pg.isAdvancedDatabase(addon as any))
-        ux.stdout(`Run ${color.code('heroku data:pg:info ' + addon.name + ' -a ' + addon.app!.name)} to check creation progress.`)
+        log(`Run ${color.code('heroku data:pg:info ' + addon.name + ' -a ' + addon.app!.name)} to check creation progress.`)
       else
-        ux.stdout(`Run ${color.code('heroku addons:info ' + addon.name)} to check creation progress.`)
+        log(`Run ${color.code('heroku addons:info ' + addon.name)} to check creation progress.`)
     } else {
-      ux.stdout(formatConfigVarsMessage(addon))
+      log(formatConfigVarsMessage(addon))
     }
   }
 

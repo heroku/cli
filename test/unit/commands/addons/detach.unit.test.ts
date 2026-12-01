@@ -3,6 +3,8 @@ import {expect} from 'chai'
 import {stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/detach.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 describe('addons:detach', function () {
@@ -29,5 +31,28 @@ describe('addons:detach', function () {
     expect(stderr).to.contain('Unsetting redis-123 config vars and restarting ⬢ myapp... done, v10')
     expect(infoByAppStub.calledOnceWith('myapp', 'redis-123')).to.be.true
     expect(deleteStub.calledOnceWith(100)).to.be.true
+  })
+
+  describe('--json', function () {
+    it('returns the removed attachment and the release', async function () {
+      const deleteStub = stub().resolves(sdkFixtures.attachment)
+      sdkMock = mockSDKPlatform({
+        addOnAttachment: {delete: deleteStub, infoByApp: stub().resolves(sdkFixtures.attachment)},
+        withHeaders: stub().returns({release: {list: stub().resolves([sdkFixtures.release])}}),
+      })
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'DATABASE'])
+      expect(deleteStub.alwaysCalledWith(sdkFixtures.attachment.id)).to.be.true
+    })
+
+    it('omits the release when the app has none', async function () {
+      sdkMock = mockSDKPlatform({
+        addOnAttachment: {delete: stub().resolves(sdkFixtures.attachment), infoByApp: stub().resolves(sdkFixtures.attachment)},
+        withHeaders: stub().returns({release: {list: stub().resolves([])}}),
+      })
+
+      const {json} = await expectJsonSnapshot<Record<string, unknown>>(this, Cmd, ['--app', 'example', 'DATABASE'])
+      expect(json).to.not.have.property('release')
+    })
   })
 })

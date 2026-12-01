@@ -1,0 +1,78 @@
+{
+  "addons:destroy --json returns the add-ons being destroyed": [
+    {
+      "actions": [],
+      "addon_service": {
+        "id": "062a1cc7-f79f-404c-9f91-135f70175577",
+        "name": "heroku-postgresql"
+      },
+      "app": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example"
+      },
+      "billed_price": {
+        "cents": 500,
+        "contract": false,
+        "metered": false,
+        "unit": "month"
+      },
+      "billing_entity": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example",
+        "type": "app"
+      },
+      "config_vars": [
+        "DATABASE_URL"
+      ],
+      "created_at": "2026-01-01T00:00:00Z",
+      "id": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+      "name": "postgresql-curved-12345",
+      "plan": {
+        "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "heroku-postgresql:essential-0"
+      },
+      "provider_id": "resource123@heroku.com",
+      "state": "deprovisioning",
+      "updated_at": "2026-01-02T00:00:00Z",
+      "web_url": "https://addons-sso.heroku.com/apps/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d/addons/4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a"
+    }
+  ],
+  "addons:destroy --json returns the destroyed add-ons with --wait": [
+    {
+      "actions": [],
+      "addon_service": {
+        "id": "062a1cc7-f79f-404c-9f91-135f70175577",
+        "name": "heroku-postgresql"
+      },
+      "app": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example"
+      },
+      "billed_price": {
+        "cents": 500,
+        "contract": false,
+        "metered": false,
+        "unit": "month"
+      },
+      "billing_entity": {
+        "id": "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "example",
+        "type": "app"
+      },
+      "config_vars": [
+        "DATABASE_URL"
+      ],
+      "created_at": "2026-01-01T00:00:00Z",
+      "id": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+      "name": "postgresql-curved-12345",
+      "plan": {
+        "id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+        "name": "heroku-postgresql:essential-0"
+      },
+      "provider_id": "resource123@heroku.com",
+      "state": "deprovisioned",
+      "updated_at": "2026-01-02T00:00:00Z",
+      "web_url": "https://addons-sso.heroku.com/apps/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d/addons/4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a"
+    }
+  ]
+}

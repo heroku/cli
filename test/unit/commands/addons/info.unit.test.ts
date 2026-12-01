@@ -1,8 +1,11 @@
 import {expectOutput, runCommand} from '@heroku-cli/test-utils'
+import {expect} from 'chai'
 import {stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/info.js'
 import * as fixtures from '../../../fixtures/addons/fixtures.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 describe('addons:info', function () {
@@ -191,6 +194,16 @@ Owning app:   ⬢ acme-inc-www
 Installed at: Invalid Date
 State:        destroying\n
         `)
+    })
+  })
+
+  describe('--json', function () {
+    it('returns the described add-on', async function () {
+      const describeStub = stub().resolves(sdkFixtures.describedAddon)
+      sdkMock = mockSDKPlatform({addOn: {describe: describeStub}})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'postgresql-curved-12345'])
+      expect(describeStub.alwaysCalledWith('postgresql-curved-12345', {appIdentity: 'example'})).to.be.true
     })
   })
 })

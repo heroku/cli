@@ -1,0 +1,5 @@
+{
+  "The addons:open command --json returns the dashboard URL without opening the browser": {
+    "url": "https://addons-sso.heroku.com/apps/a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d/addons/4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a"
+  }
+}

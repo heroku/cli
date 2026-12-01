@@ -1,7 +1,8 @@
+import type {AddOn, AddOnAttachment} from '@heroku/types/3.sdk'
+
 import {APIClient, Command, flags} from '@heroku-cli/command'
 import * as Heroku from '@heroku-cli/schema'
 import {color, hux} from '@heroku/heroku-cli-util'
-import {ux} from '@oclif/core/ux'
 import _ from 'lodash'
 
 import {formatPrice, formatState, grandfatheredPrice} from '../../lib/addons/util.js'
@@ -23,6 +24,17 @@ function asSchemaBased<T>(value: unknown): T {
 
 const topic = 'addons'
 
+/**
+ * The `--json` document: the add-ons and their attachments as the API returned them.
+ * Without an app, attachments aren't fetched and `attachments` is empty.
+ */
+export type AddonsDocument = {
+  addons: AddOn[]
+  attachments: AddOnAttachment[]
+}
+
+type Log = (message?: string) => void
+
 export default class Addons extends Command {
   static description = `Lists your add-ons and attachments.
 
@@ -31,6 +43,7 @@ export default class Addons extends Command {
   is implied. Explicitly providing either flag overrides the default
   behavior.
   `
+  static enableJsonFlag = true
   static examples = [
     `${color.command(`heroku ${topic} --all`)}`,
     `${color.command(`heroku ${topic} --app acme-inc-www`)}`,
@@ -38,30 +51,24 @@ export default class Addons extends Command {
   static flags = {
     all: flags.boolean({char: 'A', description: 'show add-ons and attachments for all accessible apps'}),
     app: flags.app(),
-    json: flags.boolean({description: 'return add-ons in json format'}),
     'no-wrap': flags.noWrap(),
     remote: flags.remote(),
   }
   static topic = topic
   static usage = 'addons [--all|--app APP]'
 
-  public async run(): Promise<void> {
+  public async run(): Promise<AddonsDocument> {
     const {flags} = await this.parse(Addons)
-    const {all, app, json} = flags
+    const app = flags.all ? undefined : flags.app
 
-    if (!all && app) {
-      const addons = await addonGetter(this.heroku, app)
-      if (json)
-        displayJSON(addons)
-      else
-        displayForApp(app, addons, flags['no-wrap'])
-    } else {
-      const addons = await addonGetter(this.heroku)
-      if (json)
-        displayJSON(addons)
-      else
-        displayAll(addons, flags['no-wrap'])
-    }
+    const document = await fetchAddons(this.heroku, app)
+
+    const log: Log = message => this.log(message)
+    const addons = joinAttachments(document, app)
+    if (app) displayForApp(log, app, addons, flags['no-wrap'])
+    else displayAll(log, addons, flags['no-wrap'])
+
+    return document
   }
 }
 
@@ -71,56 +78,66 @@ export function renderAttachment(attachment: Heroku.AddOnAttachment, app: string
   return ` ${color.gray(line)} ${attName}`
 }
 
-async function addonGetter(api: APIClient, app?: string) {
+async function fetchAddons(api: APIClient, app?: string): Promise<AddonsDocument> {
   const {platform} = createSDK(api)
-  // Apply Accept-Expansion only on add-on list calls (the global list
-  // endpoint rejects it; the attachments endpoints don't need it).
-  const platformWithExpansion = platform.withHeaders(ADDON_EXPANSION_HEADERS)
-  let attachmentsResponse: null | Promise<Heroku.AddOnAttachment[]> = null
-  let addonsResponse: Promise<Heroku.AddOn[]>
-  if (app) { // don't display attachments globally
-    addonsResponse = platformWithExpansion.addOn.listByApp(app).then(asSchemaBased<Heroku.AddOn[]>)
-    const sudoHeaders = JSON.parse(process.env.HEROKU_HEADERS || '{}')
-    // eslint-disable-next-line unicorn/prefer-ternary
-    if (sudoHeaders['X-Heroku-Sudo'] && !sudoHeaders['X-Heroku-Sudo-User']) {
-      // because the root /addon-attachments endpoint won't include relevant
-      // attachments when sudo-ing for another app, we will use the more
-      // specific API call and sacrifice listing foreign attachments.
-      attachmentsResponse = platform.addOnAttachment.listByApp(app).then(asSchemaBased<Heroku.AddOnAttachment[]>)
-    } else {
-      // In order to display all foreign attachments, we'll get out entire
-      // attachment list
-      attachmentsResponse = platform.addOnAttachment.list().then(asSchemaBased<Heroku.AddOnAttachment[]>)
-    }
-  } else {
-    // The global /addons endpoint doesn't support Accept-Expansion.
-    addonsResponse = platform.addOn.list().then(asSchemaBased<Heroku.AddOn[]>)
+  if (!app) {
+    // The global /addons endpoint doesn't support Accept-Expansion, and
+    // attachments aren't listed globally.
+    return {addons: await platform.addOn.list(), attachments: []}
   }
 
-  // Get addons and attachments in parallel
-  const [addonsRaw, potentialAttachments] = await Promise.all([addonsResponse, attachmentsResponse])
+  // Apply Accept-Expansion only on add-on list calls (the attachments
+  // endpoints don't need it).
+  const addonsResponse = platform.withHeaders(ADDON_EXPANSION_HEADERS).addOn.listByApp(app)
+  const sudoHeaders = JSON.parse(process.env.HEROKU_HEADERS || '{}')
+  // Because the root /addon-attachments endpoint won't include relevant
+  // attachments when sudo-ing for another app, use the app-scoped call and
+  // sacrifice listing foreign attachments. Otherwise list every attachment
+  // so foreign attachments of the app's add-ons show up.
+  const attachmentsResponse = sudoHeaders['X-Heroku-Sudo'] && !sudoHeaders['X-Heroku-Sudo-User']
+    ? platform.addOnAttachment.listByApp(app)
+    : platform.addOnAttachment.list()
+
+  const [addons, allAttachments] = await Promise.all([addonsResponse, attachmentsResponse])
+  // The unscoped attachment list covers every app the user can access. Keep every
+  // attachment of the add-ons that belong to this app or are attached to it,
+  // including add-ons the API didn't return.
+  const isApp = (ref: {id: string, name: string}) => ref.name === app || ref.id === app
+  const addonIds = new Set([
+    ...addons.map(addon => addon.id),
+    ...allAttachments.filter(att => isApp(att.app)).map(att => att.addon.id),
+  ])
+  const attachments = allAttachments.filter(att => addonIds.has(att.addon.id))
+  return {addons, attachments}
+}
+
+/**
+ * Build the rows the human views render: each add-on with its attachments and
+ * grandfathered price, plus a placeholder for attachments whose add-on the API
+ * didn't return. Works on copies so the `--json` document stays untouched.
+ */
+function joinAttachments({addons: addonsRaw, attachments}: AddonsDocument, app?: string): Heroku.AddOn[] {
   function isRelevantToApp(addon: Heroku.AddOn) {
     return !app || addon.app?.name === app || _.some(addon.attachments, att => att.app.name === app)
   }
 
-  const groupedAttachments = _.groupBy<Heroku.AddOnAttachment>(potentialAttachments ?? [], 'addon.id')
+  const groupedAttachments = _.groupBy(asSchemaBased<Heroku.AddOnAttachment[]>(attachments), 'addon.id')
   const addons: Heroku.AddOn[] = []
-  addonsRaw.forEach((addon: Heroku.AddOn) => {
-    addon.attachments = groupedAttachments[addon.id as string]  || []
-    delete groupedAttachments[addon.id as string]
+  for (const raw of asSchemaBased<Heroku.AddOn[]>(addonsRaw)) {
+    const addon: Heroku.AddOn = {
+      ...raw,
+      attachments: groupedAttachments[raw.id as string] || [],
+      plan: raw.plan ? {...raw.plan, price: grandfatheredPrice(raw)} : raw.plan,
+    }
+    delete groupedAttachments[raw.id as string]
     if (isRelevantToApp(addon)) {
       addons.push(addon)
     }
-
-    if (addon.plan) {
-      addon.plan.price = grandfatheredPrice(addon)
-    }
-  })
+  }
 
   // Any attachments left didn't have a corresponding add-on record in API.
-  // This is probably normal (because we are asking API for all attachments)
-  // but it could also be due to certain types of permissions issues, so check
-  // if the attachment looks relevant to the app, and then render whatever
+  // This can be due to certain types of permissions issues, so check if the
+  // attachment looks relevant to the app, and then render whatever we have.
   for (const atts of _.values(groupedAttachments)) {
     const inaccessibleAddon = {
       addon_service: {}, app: atts[0].addon!.app, attachments: atts, name: atts[0].addon!.name, plan: {},
@@ -133,15 +150,15 @@ async function addonGetter(api: APIClient, app?: string) {
   return addons
 }
 
-function displayAll(addons: Heroku.AddOn[], noWrap = false) {
+function displayAll(log: Log, addons: Heroku.AddOn[], noWrap = false) {
   addons = _.sortBy(addons, 'app.name', 'plan.name', 'addon.name')
   if (addons.length === 0) {
-    ux.stdout('No add-ons.')
+    log('No add-ons.')
     return
   }
 
   /* eslint-disable perfectionist/sort-objects */
-  ux.stdout(hux.table(
+  log(hux.table(
     addons,
     {
       'Owning App': {
@@ -200,9 +217,9 @@ function displayAll(addons: Heroku.AddOn[], noWrap = false) {
   /* eslint-enable perfectionist/sort-objects */
 }
 
-function displayForApp(app: string, addons: Heroku.AddOn[], noWrap = false) {
+function displayForApp(log: Log, app: string, addons: Heroku.AddOn[], noWrap = false) {
   if (addons.length === 0) {
-    ux.stdout(`No add-ons for app ${app}.`)
+    log(`No add-ons for app ${app}.`)
     return
   }
 
@@ -229,8 +246,8 @@ function displayForApp(app: string, addons: Heroku.AddOn[], noWrap = false) {
   }
 
   addons = _.sortBy(addons, isForeignApp, 'plan.name', 'name')
-  ux.stdout()
-  ux.stdout(hux.table(
+  log()
+  log(hux.table(
     addons,
     {
       'Add-on': {get: presentAddon},
@@ -264,11 +281,7 @@ function displayForApp(app: string, addons: Heroku.AddOn[], noWrap = false) {
     },
     huxTableNoWrapOptions(noWrap),
   ))
-  ux.stdout(`The table above shows add-ons and the attachments to the current app (${color.app(app)}) or other apps.\n  `)
-}
-
-function displayJSON(addons: Heroku.AddOn[]) {
-  ux.stdout(JSON.stringify(addons, null, 2))
+  log(`The table above shows add-ons and the attachments to the current app (${color.app(app)}) or other apps.\n  `)
 }
 
 function formatAttachment(attachment: Heroku.AddOnAttachment, showApp = true) {
