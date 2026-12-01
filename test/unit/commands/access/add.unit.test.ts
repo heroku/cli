@@ -61,6 +61,18 @@ describe('heroku access:add', function () {
       expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: {name: 'myteam'}}, permissions: ['deploy']})).to.equal(true)
     })
 
+    it('trims whitespace and drops empty entries from the permissions list', async function () {
+      const {stderr, stdout} = await runCommand(Cmd, [
+        '--app',
+        'myapp',
+        '--permissions',
+        'deploy, operate,',
+        'gandalf@heroku.com',
+      ])
+      expect(stderr).to.equal('Adding gandalf@heroku.com access to the app ⬢ myapp with deploy, operate, view permissions... done\n')
+      expect(fakePlatform.appCollaborator.add.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {app: {name: 'myapp', team: {name: 'myteam'}}, permissions: ['deploy', 'operate']})).to.equal(true)
+    })
+
     it('adds user to the app without permissions', async function () {
       const {stderr, stdout} = await runCommand(Cmd, [
         '--app',

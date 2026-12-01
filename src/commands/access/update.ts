@@ -26,7 +26,7 @@ export default class Update extends Command {
     const appName = flags.app
     const {platform} = createSDK(this.heroku, {extensions: [appCollaboratorExtensions]})
 
-    const permissions = flags.permissions.split(',')
+    const permissions = flags.permissions.split(',').map(permission => permission.trim()).filter(Boolean)
 
     ux.action.start(`Updating ${color.user(args.email)} in application ${color.app(appName)} with ${normalizePermissions(permissions)} permissions`)
     try {

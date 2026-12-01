@@ -49,6 +49,18 @@ describe('heroku access:update', function () {
       expect(fakePlatform.appCollaborator.update.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy']})).to.equal(true)
     })
 
+    it('trims whitespace and drops empty entries from the permissions list', async function () {
+      const {stderr, stdout} = await runCommand(Cmd, [
+        '--app',
+        'myapp',
+        '--permissions',
+        'deploy, operate,',
+        'gandalf@heroku.com',
+      ])
+      expect(stderr).to.equal('Updating gandalf@heroku.com in application ⬢ myapp with deploy,operate,view permissions... done\n')
+      expect(fakePlatform.appCollaborator.update.calledOnceWithExactly('myapp', 'gandalf@heroku.com', {permissions: ['deploy', 'operate']})).to.equal(true)
+    })
+
     it('updates the app permissions, even specifying view as a permission', async function () {
       const {stderr, stdout} = await runCommand(Cmd, [
         '--app',
