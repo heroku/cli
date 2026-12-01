@@ -82,5 +82,10 @@ function printAccess(collaborators: Array<AdminCollaborator | Collaborator>, _: 
 }
 
 function printJSON(collaborators: Array<AdminCollaborator | Collaborator>) {
-  ux.stdout(JSON.stringify(collaborators, null, 2))
+  const json = collaborators.map(collaborator => {
+    if (!('teamMember' in collaborator)) return collaborator
+    const {teamMember, ...rest} = collaborator
+    return {...teamMember, ...rest}
+  })
+  ux.stdout(JSON.stringify(json, null, 2))
 }

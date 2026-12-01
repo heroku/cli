@@ -96,5 +96,44 @@ describe('heroku access', function () {
       expect(JSON.parse(stdout)).to.deep.equal(collaborators)
       expect(stderr).to.eq('')
     })
+
+    it('flattens the teamMember record onto merged admin entries', async function () {
+      const collaborators = [
+        {
+          permissions: [{name: 'deploy'}, {name: 'view'}],
+          role: 'admin',
+          teamMember: {
+            created_at: '2024-01-01T00:00:00Z',
+            email: 'gandalf@heroku.com',
+            federated: false,
+            id: 'member-id',
+            role: 'admin',
+            updated_at: '2024-01-01T00:00:00Z',
+          },
+          user: {email: 'gandalf@heroku.com'},
+        },
+      ]
+      fakePlatform.appCollaborator.list.resolves(collaborators)
+
+      const {stderr, stdout} = await runCommand(Cmd, [
+        '--app',
+        'myapp',
+        '--json',
+      ])
+
+      expect(JSON.parse(stdout)).to.deep.equal([
+        {
+          created_at: '2024-01-01T00:00:00Z',
+          email: 'gandalf@heroku.com',
+          federated: false,
+          id: 'member-id',
+          permissions: [{name: 'deploy'}, {name: 'view'}],
+          role: 'admin',
+          updated_at: '2024-01-01T00:00:00Z',
+          user: {email: 'gandalf@heroku.com'},
+        },
+      ])
+      expect(stderr).to.eq('')
+    })
   })
 })
