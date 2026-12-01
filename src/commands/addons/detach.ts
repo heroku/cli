@@ -35,7 +35,7 @@ export default class Detach extends Command {
       .withHeaders({Range: 'version ..; max=1, order=desc'})
       .release.list(app)
 
-    ux.action.stop(`done, v${releases[0]?.version || ''}`)
+    ux.action.stop(releases[0] ? `done, v${releases[0].version}` : 'done')
 
     return {attachment: detached, release: releases[0]}
   }

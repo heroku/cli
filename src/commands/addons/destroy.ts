@@ -48,11 +48,16 @@ export default class Destroy extends Command {
       }
     }
 
-    const destroyed: DeprovisioningAddOn[] = []
-    for (const addonApps of Object.entries(_.groupBy(addons, 'app.name'))) {
-      const currentAddons = addonApps[1]
-      const appName = addonApps[0]
+    const addonsByApp = Object.entries(_.groupBy(addons, 'app.name'))
+    // Confirm every app before destroying anything, so a mismatch for a later app
+    // can't leave the earlier apps' add-ons already destroyed.
+    for (const [appName] of addonsByApp) {
+      // eslint-disable-next-line no-await-in-loop
       await hux.confirmCommand({comparison: appName, confirmation: confirm, json: this.jsonEnabled()})
+    }
+
+    const destroyed: DeprovisioningAddOn[] = []
+    for (const [, currentAddons] of addonsByApp) {
       for (const addon of currentAddons) {
         const addonName = addon.name ?? ''
         const appIdentity = addon.app?.name ?? ''
@@ -110,13 +115,13 @@ export default class Destroy extends Command {
     if (error instanceof AddonProvisioningFailedError) {
       const {state} = error.addon
       return isAdvancedDatabase
-        ? new Error(`You can't destroy a database with a ${state} status.`)
-        : new Error(`The add-on was unable to be destroyed, with status ${state}.`)
+        ? new Error(`You can't destroy a database with a ${state} status.`, {cause: error})
+        : new Error(`The add-on was unable to be destroyed, with status ${state}.`, {cause: error})
     }
 
     const errorMessage = (error instanceof Error ? error.message : undefined) ?? error
     return isAdvancedDatabase
-      ? new Error(`We can't destroy your database due to an error: ${errorMessage}. Try again or open a ticket with Heroku Support: https://help.heroku.com/`)
-      : new Error(`The add-on was unable to be destroyed: ${errorMessage}.`)
+      ? new Error(`We can't destroy your database due to an error: ${errorMessage}. Try again or open a ticket with Heroku Support: https://help.heroku.com/`, {cause: error})
+      : new Error(`The add-on was unable to be destroyed: ${errorMessage}.`, {cause: error})
   }
 }

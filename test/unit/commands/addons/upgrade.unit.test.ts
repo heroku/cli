@@ -208,6 +208,7 @@ describe('addons:upgrade', function () {
       'heroku-postgresql:hobby',
     ])
     expect(error?.message).to.contain('Multiple add-ons match')
+    expect(error?.cause).to.be.instanceOf(AddonAmbiguousError)
   })
 
   it('handles multiple add-ons', async function () {

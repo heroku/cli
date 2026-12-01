@@ -99,10 +99,15 @@ async function fetchAddons(api: APIClient, app?: string): Promise<AddonsDocument
     : platform.addOnAttachment.list()
 
   const [addons, allAttachments] = await Promise.all([addonsResponse, attachmentsResponse])
-  // The unscoped attachment list covers every app the user can access; keep the
-  // attachments of this app's add-ons and those attached to this app.
-  const addonIds = new Set(addons.map(addon => addon.id))
-  const attachments = allAttachments.filter(att => addonIds.has(att.addon.id) || att.app.name === app)
+  // The unscoped attachment list covers every app the user can access. Keep every
+  // attachment of the add-ons that belong to this app or are attached to it,
+  // including add-ons the API didn't return.
+  const isApp = (ref: {id: string, name: string}) => ref.name === app || ref.id === app
+  const addonIds = new Set([
+    ...addons.map(addon => addon.id),
+    ...allAttachments.filter(att => isApp(att.app)).map(att => att.addon.id),
+  ])
+  const attachments = allAttachments.filter(att => addonIds.has(att.addon.id))
   return {addons, attachments}
 }
 

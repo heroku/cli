@@ -25,17 +25,18 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 
 ## Addons commands
 
-- `addons`, `addons:attach`, `addons:create`, `addons:destroy`, `addons:detach`, `addons:docs`, `addons:info`, `addons:open`, `addons:plans`, `addons:rename`, `addons:services`, `addons:upgrade`, and `addons:wait` support `--json`. Setting `HEROKU_CONTENT_TYPE=json` also switches them to JSON output, and errors are printed as a JSON error document. Under `--json` they never prompt: when a confirmation is required, they fail and ask you to re-run with `--confirm <app>`. Each returns the API's records unchanged:
-  - **(breaking)** `addons --json` returns `{addons, attachments}` instead of an array of add-ons. `addons` is the add-on list as the API returns it, without the `attachments` key, the grandfathered price, or placeholder entries for add-ons you can't see that the array used to have. With an app, `attachments` lists the attachments of the app's add-ons and those attached to the app. With `--all` or no app, `attachments` is `[]`.
+- `addons`, `addons:attach`, `addons:create`, `addons:destroy`, `addons:detach`, `addons:docs`, `addons:info`, `addons:open`, `addons:plans`, `addons:rename`, `addons:services`, `addons:upgrade`, and `addons:wait` support `--json`. Setting `HEROKU_CONTENT_TYPE=json` also switches them to JSON output, and errors are printed as a JSON error document. Under `--json` they never prompt: when a confirmation is required, they fail and ask you to re-run with `--confirm <app>`. For `addons:create` and `addons:attach` the API refuses the request before changing anything, so re-running with `--confirm` is safe. Each returns the `@heroku/sdk` records:
+  - **(breaking)** `addons --json` returns `{addons, attachments}` instead of an array of add-ons. `addons` is the add-on list as the API returns it. The `attachments` key on each add-on is gone, and so are the placeholder entries for add-ons you can't see. `plan.price` is the plan's list price; the price the app is billed, which the array used to put in `plan.price`, is in `billed_price`. With an app, `attachments` lists every attachment of the app's add-ons and of the add-ons attached to the app. When `HEROKU_SUDO` is set without a sudo user, it lists only the attachments on the app. With `--all` or no app, attachments aren't fetched and `attachments` is `[]`. To get an add-on's attachments, use `addons:info --json`, or join on the add-on ID: `heroku addons -a myapp --json | jq --arg id "$ID" '.attachments[] | select(.addon.id == $id)'` (previously `jq '.[] | select(.id == $id) | .attachments'`).
   - **(breaking)** `addons:plans --json` returns the plans in the API's price order. Contract plans no longer sort last; the table still lists them last.
   - `addons:services` returns the add-on service list, unchanged from before.
-  - `addons:info` returns the add-on with its `attachments`.
+  - `addons:info` returns the add-on with its `attachments`. Its `plan.price` is the price the app is billed (from `billed_price`), as in the human output.
   - `addons:create` returns the add-on. Without `--wait`, it's the add-on as created, which may still be `provisioning`; with `--wait`, it's the add-on once provisioned.
   - `addons:attach` returns `{attachment, release}` and `addons:detach` returns `{attachment, release}` with the removed attachment. `release` is the app's latest release and is omitted when the app has none.
   - `addons:upgrade` and `addons:rename` return the updated add-on.
   - `addons:destroy` returns the add-ons it destroyed. Without `--wait`, an add-on that's still being destroyed has `state: "deprovisioning"`.
-  - `addons:wait` returns the add-ons it waited for, as they ended up (`provisioned` or `deprovisioned`), or `[]` when none were pending.
+  - `addons:wait` returns the add-ons it waited for as they ended up: `provisioned`, or `deprovisioned` (the last record seen, once the add-on is gone). It returns `[]` when none were pending.
   - `addons:docs` and `addons:open` return `{url}` and don't open a browser. `addons:open --json` fails when `HEROKU_SUDO` is set, because the sudo login URL carries single-use tokens.
+- `addons:destroy` with add-ons on more than one app checks the confirmation for every app before destroying anything. Previously it destroyed the first app's add-ons before checking the next app, so a mismatched `--confirm` left the command half done.
 
 ## Apps commands
 

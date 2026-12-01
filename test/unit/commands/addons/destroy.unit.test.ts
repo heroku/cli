@@ -179,6 +179,7 @@ describe('addons:destroy', function () {
       'postgresql-swiftly-123',
     ])
     expect(error?.message).to.equal('The add-on was unable to be destroyed: Cannot delete a suspended addon.')
+    expect((error?.cause as Error | undefined)?.message).to.equal('Cannot delete a suspended addon')
   })
 
   it('surfaces the database-specific error copy for advanced databases', async function () {
@@ -255,6 +256,26 @@ describe('addons:destroy', function () {
       expect(ansis.strip(error?.message || '')).to.equal('postgresql-swiftly-124 is on ⬢ myapp2 not ⬢ myapp')
       expect(destroyAndWait.called).to.equal(false)
     })
+
+    it('confirms every app before destroying any add-on', async function () {
+      const addon1: AddOn = {
+        ...baseAddon,
+        app: {id: '11234567-89ab-cdef-0123-456789abcdef', name: 'myapp2'},
+        name: 'postgresql-swiftly-124',
+      } as unknown as AddOn
+      api
+        .post('/actions/addons/resolve', body => body.addon === 'postgresql-swiftly-123').reply(200, [baseAddon])
+        .post('/actions/addons/resolve', body => body.addon === 'postgresql-swiftly-124').reply(200, [addon1])
+
+      const {error} = await runCommand(Cmd, [
+        '--confirm',
+        'myapp',
+        'postgresql-swiftly-123',
+        'postgresql-swiftly-124',
+      ])
+      expect(ansis.strip(error?.message || '')).to.contain('Confirmation myapp did not match myapp2')
+      expect(destroyAndWait.called).to.equal(false)
+    })
   })
 
   describe('--json', function () {
@@ -270,6 +291,22 @@ describe('addons:destroy', function () {
       destroyAndWait.resolves({...sdkFixtures.addon, state: 'deprovisioning'})
 
       await expectJsonSnapshot(this, Cmd, ['--app', 'example', '--confirm', 'example', sdkFixtures.addon.name])
+    })
+
+    it('returns the destroyed add-ons with --wait', async function () {
+      const sandbox = createSandbox()
+      sandbox.stub(Cmd, 'notifier')
+      destroyAndWait.callsFake(async (_appIdentity, _addonIdentity, options) => {
+        await options.onDeprovisioning?.({...sdkFixtures.addon, state: 'deprovisioning'})
+        return {...sdkFixtures.addon, state: 'deprovisioned'}
+      })
+
+      try {
+        const {json} = await expectJsonSnapshot<AddOn[]>(this, Cmd, ['--app', 'example', '--confirm', 'example', '--wait', sdkFixtures.addon.name])
+        expect(json.map(addon => addon.state)).to.deep.equal(['deprovisioned'])
+      } finally {
+        sandbox.restore()
+      }
     })
 
     it('fails instead of prompting without --confirm', async function () {

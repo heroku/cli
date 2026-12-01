@@ -367,6 +367,15 @@ describe('addons', function () {
         expect(actual).to.include(removeAllWhitespace('The table above shows add-ons and the attachments to the current app (⬢ acme-inc-api) or other apps.'))
       })
     })
+
+    it('lists every attachment of an add-on missing from the API, including those on other apps', function () {
+      setupMock('acme-inc-api', [], [fixtures.attachments['acme-inc-api::WWW_DB'], fixtures.attachments['acme-inc-dwh::WWW_DB']])
+      return run('acme-inc-api', function ({stdout}) {
+        const actual = removeAllWhitespace(stdout)
+        expect(actual).to.include(removeAllWhitespace('? (www-db)'))
+        expect(actual).to.include(removeAllWhitespace('as WWW_DB on ⬢ acme-inc-dwh app'))
+      })
+    })
   })
 
   describe('--json', function () {
@@ -398,6 +407,48 @@ describe('addons', function () {
       setupMock([])
 
       await expectJsonSnapshot(this, Cmd, ['--app', 'example'])
+    })
+
+    it('returns every attachment of an add-on attached to the app that the API didn\'t list', async function () {
+      setupMock([], [sdkFixtures.hiddenAddonAttachment, sdkFixtures.unrelatedAttachment, sdkFixtures.foreignAttachment])
+
+      const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', 'example'])
+      expect(json.addons).to.deep.equal([])
+      expect(json.attachments.map(att => att.id)).to.deep.equal([sdkFixtures.hiddenAddonAttachment.id, sdkFixtures.unrelatedAttachment.id])
+    })
+
+    it('matches attachments by app ID', async function () {
+      setupMock([], [sdkFixtures.hiddenAddonAttachment, sdkFixtures.foreignAttachment])
+
+      const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', sdkFixtures.hiddenAddonAttachment.app.id])
+      expect(json.attachments.map(att => att.id)).to.deep.equal([sdkFixtures.hiddenAddonAttachment.id])
+    })
+
+    context('with sudo headers for another app', function () {
+      const originalHeaders = process.env.HEROKU_HEADERS
+
+      beforeEach(function () {
+        process.env.HEROKU_HEADERS = JSON.stringify({'X-Heroku-Sudo': 'true'})
+      })
+
+      afterEach(function () {
+        if (originalHeaders === undefined) delete process.env.HEROKU_HEADERS
+        else process.env.HEROKU_HEADERS = originalHeaders
+      })
+
+      it('lists only the app\'s own attachments', async function () {
+        const listByAppStub = stub().resolves([sdkFixtures.addon])
+        const attachmentsByAppStub = stub().resolves([sdkFixtures.attachment])
+        sdkMock = mockSDKPlatform({
+          addOn: {list: stub(), listByApp: listByAppStub},
+          addOnAttachment: {list: stub().rejects(new Error('unscoped attachments listed')), listByApp: attachmentsByAppStub},
+          withHeaders: stub().returns({addOn: {listByApp: listByAppStub}}),
+        })
+
+        const {json} = await expectJsonSnapshot<AddonsDocument>(this, Cmd, ['--app', 'example'])
+        expect(json.attachments).to.deep.equal([sdkFixtures.attachment])
+        expect(attachmentsByAppStub.alwaysCalledWith('example')).to.be.true
+      })
     })
   })
 })

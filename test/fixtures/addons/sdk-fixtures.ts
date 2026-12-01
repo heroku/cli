@@ -147,6 +147,14 @@ export const unrelatedAttachment = {
   web_url: null,
 } satisfies AddOnAttachment
 
+/** `example-staging`'s Redis attached to `example`: the API doesn't list it with `example`'s add-ons. */
+export const hiddenAddonAttachment = {
+  ...unrelatedAttachment,
+  app: appRef,
+  id: 'ad1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a',
+  name: 'STAGING_REDIS',
+} satisfies AddOnAttachment
+
 export const describedAddon = {
   ...addon,
   attachments: [attachment, foreignAttachment],

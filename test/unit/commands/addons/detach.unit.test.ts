@@ -44,5 +44,15 @@ describe('addons:detach', function () {
       await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'DATABASE'])
       expect(deleteStub.alwaysCalledWith(sdkFixtures.attachment.id)).to.be.true
     })
+
+    it('omits the release when the app has none', async function () {
+      sdkMock = mockSDKPlatform({
+        addOnAttachment: {delete: stub().resolves(sdkFixtures.attachment), infoByApp: stub().resolves(sdkFixtures.attachment)},
+        withHeaders: stub().returns({release: {list: stub().resolves([])}}),
+      })
+
+      const {json} = await expectJsonSnapshot<Record<string, unknown>>(this, Cmd, ['--app', 'example', 'DATABASE'])
+      expect(json).to.not.have.property('release')
+    })
   })
 })

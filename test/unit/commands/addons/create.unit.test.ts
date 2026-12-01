@@ -378,9 +378,22 @@ describe('addons:create', function () {
     })
 
     it('returns the add-on as created', async function () {
-      sdkMock = mockSDKPlatform({addOn: {createAndWait: stub().resolves(sdkFixtures.provisioningAddon)}})
+      const createAndWaitStub = stub().resolves(sdkFixtures.provisioningAddon)
+      sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
 
       await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'heroku-postgresql:essential-0'])
+      expect(createAndWaitStub.getCalls().map(call => [call.args[0], call.args[1].config, Boolean(call.args[2].wait)])).to.deep.equal([
+        ['example', {}, false], ['example', {}, false],
+      ])
+    })
+
+    it('passes config after -- to the add-on, not to the CLI', async function () {
+      const createAndWaitStub = stub().resolves(sdkFixtures.provisioningAddon)
+      sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', 'heroku-postgresql:essential-0', '--', '--fork', 'DATABASE'])
+      const configs = createAndWaitStub.getCalls().map(call => call.args[1].config)
+      expect(configs).to.deep.equal([{fork: 'DATABASE'}, {fork: 'DATABASE'}])
     })
 
     it('returns the provisioned add-on with --wait', async function () {
@@ -391,6 +404,7 @@ describe('addons:create', function () {
       sdkMock = mockSDKPlatform({addOn: {createAndWait: createAndWaitStub}})
 
       await expectJsonSnapshot(this, Cmd, ['--app', 'example', '--wait', 'heroku-postgresql:essential-0'])
+      expect(createAndWaitStub.alwaysCalledWith('example', match.any, match({wait: true}))).to.be.true
     })
 
     it('fails instead of prompting when the API requires confirmation', async function () {

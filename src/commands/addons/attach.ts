@@ -63,7 +63,7 @@ export default class Attach extends Command {
     const releases = await platform
       .withHeaders({Range: 'version ..; max=1, order=desc'})
       .release.list(app)
-    ux.action.stop(`done, v${releases[0]?.version ?? ''}`)
+    ux.action.stop(releases[0] ? `done, v${releases[0].version}` : 'done')
 
     return {attachment, release: releases[0]}
   }
