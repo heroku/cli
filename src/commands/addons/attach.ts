@@ -1,4 +1,4 @@
-import type {AddOnAttachment, AddOnConfig} from '@heroku/types/3.sdk'
+import type {AddOnAttachment, AddOnConfig, Release} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
@@ -12,6 +12,7 @@ export default class Attach extends Command {
     addon_name: Args.string({description: 'unique identifier or globally unique name of the add-on', required: true}),
   }
   static description = 'attach an existing add-on resource to an app'
+  static enableJsonFlag = true
   static flags = {
     app: flags.app({required: true}),
     as: flags.string({description: 'name for add-on attachment'}),
@@ -21,7 +22,7 @@ export default class Attach extends Command {
   }
   static topic = 'addons'
 
-  public async run(): Promise<AddOnAttachment> {
+  public async run(): Promise<{attachment: AddOnAttachment, release?: Release}> {
     const {args,  flags} = await this.parse(Attach)
     const {app, as, confirm, credential} = flags
     const {platform} = createSDK(this.heroku)
@@ -57,13 +58,13 @@ export default class Attach extends Command {
       }
     }
 
-    const attachment = await trapConfirmationRequired<AddOnAttachment>(app, confirm, (confirmed?: string) => createAttachment(confirmed))
+    const attachment = await trapConfirmationRequired<AddOnAttachment>(app, confirm, (confirmed?: string) => createAttachment(confirmed), {json: this.jsonEnabled()})
     ux.action.start(`Setting ${color.attachment(attachment.name || '')} config vars and restarting ${color.app(app)}`)
     const releases = await platform
       .withHeaders({Range: 'version ..; max=1, order=desc'})
       .release.list(app)
-    ux.action.stop(`done, v${releases[0].version}`)
+    ux.action.stop(`done, v${releases[0]?.version ?? ''}`)
 
-    return attachment
+    return {attachment, release: releases[0]}
   }
 }

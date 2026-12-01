@@ -18,6 +18,7 @@ export default class Destroy extends Command {
     addonName: Args.string({description: 'unique identifier or globally unique name of the add-on', required: true}),
   }
   static description = 'permanently destroy an add-on resource'
+  static enableJsonFlag = true
   static examples = [`${color.command('addons:destroy [ADDON]... [flags]')}`]
   static flags = {
     app: flags.app(),
@@ -51,7 +52,7 @@ export default class Destroy extends Command {
     for (const addonApps of Object.entries(_.groupBy(addons, 'app.name'))) {
       const currentAddons = addonApps[1]
       const appName = addonApps[0]
-      await hux.confirmCommand({comparison: appName, confirmation: confirm})
+      await hux.confirmCommand({comparison: appName, confirmation: confirm, json: this.jsonEnabled()})
       for (const addon of currentAddons) {
         const addonName = addon.name ?? ''
         const appIdentity = addon.app?.name ?? ''
@@ -59,11 +60,11 @@ export default class Destroy extends Command {
           ux.action.start(`Destroying ${color.addon(addonName)} on ${color.app(appIdentity)}`)
           const result = await platform.addOn.destroyAndWait(appIdentity, addonName, {
             force,
-            onDeprovisioning() {
+            onDeprovisioning: () => {
               // Two-phase UX: stop the "Destroying … on <app>" spinner as pending,
               // then surface a dedicated wait spinner while the SDK polls.
               ux.action.stop(color.info('pending'))
-              ux.stdout(`Waiting for ${color.addon(addonName)}...`)
+              this.log(`Waiting for ${color.addon(addonName)}...`)
               ux.action.start(`Destroying ${color.addon(addonName)}`)
             },
             wait,
@@ -73,8 +74,8 @@ export default class Destroy extends Command {
           if (resultState === 'deprovisioning') {
             // Async deprovisioning without --wait: leave the destruction running in the background.
             ux.action.stop(color.info('pending'))
-            ux.stdout(`${color.addon(addonName)} is being destroyed in the background. The app will restart when complete...`)
-            ux.stdout(`Run ${color.code('heroku addons:info ' + addonName)} to check destruction progress`)
+            this.log(`${color.addon(addonName)} is being destroyed in the background. The app will restart when complete...`)
+            this.log(`Run ${color.code('heroku addons:info ' + addonName)} to check destruction progress`)
           } else if (resultState === 'deprovisioned') {
             ux.action.stop()
           } else {

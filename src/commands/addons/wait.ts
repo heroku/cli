@@ -2,7 +2,7 @@ import {Command, flags} from '@heroku-cli/command'
 import * as Heroku from '@heroku-cli/schema'
 import * as color from '@heroku/heroku-cli-util/color'
 import {addOnExtensions} from '@heroku/sdk/extensions/platform'
-import {Args, ux} from '@oclif/core'
+import {Args} from '@oclif/core'
 
 import {pollAddonUntilDeprovisioned, waitForAddonProvisioning} from '../../lib/addons/addons-wait.js'
 import notify from '../../lib/notify.js'
@@ -17,6 +17,7 @@ export default class Wait extends Command {
     addon: Args.string({description: 'unique identifier or globally unique name of the add-on'}),
   }
   static description = 'show provisioning status of the add-ons on the app'
+  static enableJsonFlag = true
   static flags = {
     app: flags.app(),
     remote: flags.remote(),
@@ -45,6 +46,8 @@ export default class Wait extends Command {
       interval = 5
     }
 
+    // The add-ons as they ended up, not as they were before waiting.
+    const finished: AddonWithDeprovisioningState[] = []
     for (const addon of addonsToWaitFor) {
       const startTime = new Date()
       const addonName: string = addon.name || ''
@@ -61,20 +64,24 @@ export default class Wait extends Command {
         if (configVars.length > 0) {
           const decoratedConfigVars = configVars.map(c => color.name(c))
             .join(', ')
-          ux.stdout(`Created ${color.addon(addonName)} as ${decoratedConfigVars}`)
+          this.log(`Created ${color.addon(addonName)} as ${decoratedConfigVars}`)
         }
 
         if (Date.now() - startTime.valueOf() >= 1000 * 5) {
           Wait.notifier(`heroku addons:wait ${addonName}`, 'Add-on successfully provisioned')
         }
+
+        finished.push(addonResponse as AddonWithDeprovisioningState)
       } else if (addon.state === 'deprovisioning') {
-        await pollAddonUntilDeprovisioned(platform, addon as Heroku.AddOn, interval)
+        const addonResponse = await pollAddonUntilDeprovisioned(platform, addon as Heroku.AddOn, interval)
         if (Date.now() - startTime.valueOf() >= 1000 * 5) {
           Wait.notifier(`heroku addons:wait ${addonName}`, 'Add-on successfully deprovisioned')
         }
+
+        finished.push(addonResponse as AddonWithDeprovisioningState)
       }
     }
 
-    return addonsToWaitFor
+    return finished
   }
 }

@@ -1,0 +1,5 @@
+{
+  "addons:docs --json returns the documentation URL without opening the browser": {
+    "url": "https://devcenter.heroku.com/articles/heroku-postgresql"
+  }
+}

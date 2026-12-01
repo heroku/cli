@@ -23,6 +23,20 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 - **Commands that open a browser share one opener.** `apps:open` (`open`), `addons:open`, `addons:docs`, `orgs:open`, `pipelines:open`, `ci:open`, and `pipelines:setup` now open URLs through `heroku-cli-util`'s `openUrl`, still without a keypress prompt. Their status line moves from stdout to stderr and reads `Opening <url> in your default browser…` (previously `Opening <url>...`); `ci:open` and `pipelines:setup` previously printed nothing and now print it too. If the browser launcher can't be started (for example, no `xdg-open` on a headless Linux machine), they warn `We can't open your default browser. Use a different browser or visit <url>.` and exit 1 (`pipelines:setup`, which has already created the pipeline by then, warns and exits 0); previously they failed with the raw spawn error. `data:pg:docs` also exits 1 in that case. `--show-url` still prints only the URL to stdout. Scripts that read the old `Opening <url>...` line from stdout need to read stderr, or use `--show-url` where the command has it.
 - **`pg:credentials` shows the rotating-usernames table inside the credential's row.** For a credential that is rotating, the "Usernames currently active for this credential" table was printed above the whole credentials table, separated from the credential it described. It now appears under that heading in the credential's row, as intended.
 
+## Addons commands
+
+- `addons`, `addons:attach`, `addons:create`, `addons:destroy`, `addons:detach`, `addons:docs`, `addons:info`, `addons:open`, `addons:plans`, `addons:rename`, `addons:services`, `addons:upgrade`, and `addons:wait` support `--json`. Setting `HEROKU_CONTENT_TYPE=json` also switches them to JSON output, and errors are printed as a JSON error document. Under `--json` they never prompt: when a confirmation is required, they fail and ask you to re-run with `--confirm <app>`. Each returns the API's records unchanged:
+  - **(breaking)** `addons --json` returns `{addons, attachments}` instead of an array of add-ons. `addons` is the add-on list as the API returns it, without the `attachments` key, the grandfathered price, or placeholder entries for add-ons you can't see that the array used to have. With an app, `attachments` lists the attachments of the app's add-ons and those attached to the app. With `--all` or no app, `attachments` is `[]`.
+  - **(breaking)** `addons:plans --json` returns the plans in the API's price order. Contract plans no longer sort last; the table still lists them last.
+  - `addons:services` returns the add-on service list, unchanged from before.
+  - `addons:info` returns the add-on with its `attachments`.
+  - `addons:create` returns the add-on. Without `--wait`, it's the add-on as created, which may still be `provisioning`; with `--wait`, it's the add-on once provisioned.
+  - `addons:attach` returns `{attachment, release}` and `addons:detach` returns `{attachment, release}` with the removed attachment. `release` is the app's latest release and is omitted when the app has none.
+  - `addons:upgrade` and `addons:rename` return the updated add-on.
+  - `addons:destroy` returns the add-ons it destroyed. Without `--wait`, an add-on that's still being destroyed has `state: "deprovisioning"`.
+  - `addons:wait` returns the add-ons it waited for, as they ended up (`provisioned` or `deprovisioned`), or `[]` when none were pending.
+  - `addons:docs` and `addons:open` return `{url}` and don't open a browser. `addons:open --json` fails when `HEROKU_SUDO` is set, because the sudo login URL carries single-use tokens.
+
 ## Apps commands
 
 - `apps:create` now provisions add-ons, config vars, and buildpacks through `@heroku/sdk` (`platform.app.createAndSetup`). Setup runs as a single step, so the previous per-item progress lines (`Adding <addon>... done`, `Setting config vars... done`, `Setting buildpack to <url>... done`) are consolidated into the one `Creating app... done` spinner. The final status line (app name, region, and stack) is unchanged.

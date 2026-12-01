@@ -30,6 +30,7 @@ export default class Upgrade extends Command {
 
   https://devcenter.heroku.com/articles/managing-add-ons
   `
+  static enableJsonFlag = true
   static examples = [
     `# Upgrade an add-on by service name:
     ${color.command('heroku addons:upgrade heroku-redis:premium-2')}`,
@@ -143,7 +144,7 @@ ${color.cyan('https://devcenter.heroku.com/articles/managing-add-ons')}`)
 
     ux.action.stop(`done${updatedAddon.plan?.price ? `, ${formatPriceText(updatedAddon.plan.price)}` : ''}`)
     if (updatedAddon.provision_message) {
-      ux.stdout(updatedAddon.provision_message)
+      this.log(updatedAddon.provision_message)
     }
 
     return updatedAddon

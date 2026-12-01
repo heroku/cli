@@ -8,6 +8,8 @@ import nock from 'nock'
 import {createSandbox, match, SinonStub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/destroy.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 const baseAddon: AddOn = {
@@ -251,6 +253,31 @@ describe('addons:destroy', function () {
         'FOREIGN_DATABASE',
       ])
       expect(ansis.strip(error?.message || '')).to.equal('postgresql-swiftly-124 is on ⬢ myapp2 not ⬢ myapp')
+      expect(destroyAndWait.called).to.equal(false)
+    })
+  })
+
+  describe('--json', function () {
+    beforeEach(function () {
+      // Each JSON helper runs the command twice (--json and HEROKU_CONTENT_TYPE=json).
+      api
+        .post('/actions/addons/resolve', {addon: sdkFixtures.addon.name, app: 'example'})
+        .times(2)
+        .reply(200, [sdkFixtures.addon])
+    })
+
+    it('returns the add-ons being destroyed', async function () {
+      destroyAndWait.resolves({...sdkFixtures.addon, state: 'deprovisioning'})
+
+      await expectJsonSnapshot(this, Cmd, ['--app', 'example', '--confirm', 'example', sdkFixtures.addon.name])
+    })
+
+    it('fails instead of prompting without --confirm', async function () {
+      await expectJsonError(
+        Cmd,
+        ['--app', 'example', sdkFixtures.addon.name],
+        'To proceed, re-run this command with --confirm example. Commands don\'t prompt for confirmation with --json.',
+      )
       expect(destroyAndWait.called).to.equal(false)
     })
   })

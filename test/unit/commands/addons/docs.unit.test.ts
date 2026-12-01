@@ -4,6 +4,8 @@ import {expect} from 'chai'
 import {SinonStub, stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/docs.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
 describe('addons:docs', function () {
@@ -77,5 +79,14 @@ describe('addons:docs', function () {
     const {error} = await runCommand(Cmd, ['slowdb'])
 
     expect(error?.oclif?.exit).to.equal(1)
+  })
+
+  describe('--json', function () {
+    it('returns the documentation URL without opening the browser', async function () {
+      infoStub.resolves(sdkFixtures.service)
+
+      await expectJsonSnapshot(this, Cmd, ['heroku-postgresql'])
+      expect(urlOpenerStub.called).to.be.false
+    })
   })
 })

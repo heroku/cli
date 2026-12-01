@@ -4,6 +4,8 @@ import {restore, stub} from 'sinon'
 
 import Cmd from '../../../../src/commands/addons/services.js'
 import * as fixtures from '../../../fixtures/addons/fixtures.js'
+import * as sdkFixtures from '../../../fixtures/addons/sdk-fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 import removeAllWhitespace from '../../../helpers/utils/remove-whitespaces.js'
 
@@ -30,5 +32,13 @@ describe('addons:services', function () {
 
       See plans with heroku addons:plans SERVICE`)
     expect(actual).to.include(expected)
+  })
+
+  describe('--json', function () {
+    it('returns the SDK add-on service list', async function () {
+      sdkMock = mockSDKPlatform({addOnService: {list: stub().resolves([sdkFixtures.service, sdkFixtures.redisService])}})
+
+      await expectJsonSnapshot(this, Cmd)
+    })
   })
 })
