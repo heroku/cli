@@ -579,6 +579,20 @@ describe('data:pg:migrate', function () {
       expect((error as Error)?.message).to.equal('info boom')
     })
 
+    it('surfaces a 404 that isn\'t a NotFoundError when refreshing the migration details', async function () {
+      context = targetMigrationContext()
+      fakeData.postgres.info.rejects(Object.assign(new Error('gone'), {statusCode: 404}))
+
+      mockedStdinInput = [
+        '\n', // Main menu: > Manage migration from ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345
+        '\n', // Manage migration: > Refresh (postgres.info rejects, command throws)
+      ]
+
+      const {error} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect((error as Error)?.message).to.equal('gone')
+    })
+
     it('omits the migration details that aren\'t available', async function () {
       context = migrationContext({
         migrations: [targetMigration({migration_strategy: null})],
