@@ -1,18 +1,28 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {hux} from '@heroku/heroku-cli-util'
+import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
 import * as fs from 'fs-extra'
 import inquirer from 'inquirer'
-import nock from 'nock'
 import os from 'node:os'
 import path from 'node:path'
-import {restore, stub} from 'sinon'
+import {restore, SinonStub, stub} from 'sinon'
 
 import Add from '../../../../src/commands/keys/add.js'
 
+type FakePlatform = {
+  key: {create: SinonStub}
+}
+
+function buildFakePlatform(): FakePlatform {
+  return {
+    key: {create: stub()},
+  }
+}
+
 describe('keys:add', function () {
   const PUBLIC_KEY = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDsAbr7QvJUwDC0dfX3p884w7T06MgJcwbvKDeMpOGg7FXhVSjpXz0SrFrbzbUfs9LtIDIvBPfA5+LTA45+apQTt+A3fiMsKElFjiJgO0ag12vbttHxjda12tmm/Sc0CBpOOeLJxJYboWeN7G4LfW+llUXhb45gNp48qJKbCZKZN2RTd3F8BFUgLedVKg9xs1OyyioFaQJC0N8Ka4CyfTn0mpWnkyrzYvziG1KMELohbP74hAEmW7+/PM9KjXdLeFaOJXTYZLGYJR6DX2Wdd/AP1JFljtXNXlVQ224IPRuwrnVK/KqegY1tk+io4+Ju7mL9PyyXtFOESK+yinzQ3MJn'
-  let api: nock.Scope
+  let fakePlatform: FakePlatform
   let home: string
   let sshDir: string
 
@@ -22,41 +32,29 @@ describe('keys:add', function () {
     sshDir = path.join(home, '.ssh')
     await fs.remove(home)
     await fs.ensureDir(sshDir)
-    api = nock('https://api.heroku.com')
+
+    fakePlatform = buildFakePlatform()
+    stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
   })
 
   afterEach(async function () {
-    delete process.env.HEROKU_API_KEY
     await fs.remove(home)
-    nock.cleanAll()
-    api.done()
     restore()
   })
 
   describe('direct key addition', function () {
     it('adds a specified key file', async function () {
-      process.env.HEROKU_API_KEY = 'authtoken'
-
-      api
-        .post('/account/keys', {public_key: PUBLIC_KEY})
-        .reply(200)
-
       const {stderr, stdout} = await runCommand(Add, [path.join('test', 'fixtures', 'id_rsa.pub')])
 
       expect(stdout).to.equal('')
       expect(stderr).to.contain('Uploading')
       expect(stderr).to.contain('done')
+      expect(fakePlatform.key.create.calledOnceWithExactly({public_key: PUBLIC_KEY})).to.equal(true)
     })
   })
 
   describe('key generation scenarios', function () {
     it('generates and adds a new key when none exists', async function () {
-      process.env.HEROKU_API_KEY = 'authtoken'
-
-      api
-        .post('/account/keys')
-        .reply(200)
-
       stub(os, 'homedir').returns(home)
       stub(inquirer, 'prompt').resolves({yes: true})
       stub(hux, 'prompt').resolves('yes')
@@ -65,6 +63,7 @@ describe('keys:add', function () {
 
       expect(stderr).to.include('Could not find an existing SSH key')
       expect(stderr).to.include('done')
+      expect(fakePlatform.key.create.calledOnce).to.equal(true)
     })
   })
 
@@ -78,12 +77,6 @@ describe('keys:add', function () {
     })
 
     it('handles multiple existing keys', async function () {
-      process.env.HEROKU_API_KEY = 'authtoken'
-
-      api
-        .post('/account/keys', {public_key: PUBLIC_KEY})
-        .reply(200)
-
       stub(os, 'homedir').returns(home)
       stub(inquirer, 'prompt').callsFake(function () {
         // eslint-disable-next-line prefer-rest-params
@@ -102,6 +95,7 @@ describe('keys:add', function () {
 
       expect(stderr).to.include('Uploading')
       expect(stderr).to.include('done')
+      expect(fakePlatform.key.create.calledOnceWithExactly({public_key: PUBLIC_KEY})).to.equal(true)
     })
   })
 })
