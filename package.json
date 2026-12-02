@@ -370,6 +370,7 @@
   "license": "ISC",
   "main": "dist/index.js",
   "overrides": {
+    "minimatch@11": "11.0.10",
     "serialize-javascript": "^7.1.4",
     "node-notifier": {
       "uuid": "^11.1.1"
