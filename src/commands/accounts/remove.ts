@@ -8,8 +8,7 @@ export default class Remove extends Command {
   static args = {
     name: Args.string({description: 'name of Heroku account to remove', required: true}),
   }
-  static description = `remove a Heroku account from your cache
-With a native credential store (such as the macOS keychain), this also removes the account's stored credential for the current API host (set by HEROKU_HOST). Credentials the account has on other hosts stay in the store.`
+  static description = 'remove a Heroku account from your cache'
   static example = `${color.command('heroku accounts:remove my-account')}`
 
   async run() {
