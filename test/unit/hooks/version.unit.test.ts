@@ -12,6 +12,8 @@ describe('version hook', function () {
     // Save original values
     originalArgv = process.argv
     originalEnv = {...process.env}
+    // init.mjs sets a fake HEROKU_API_KEY; these cases need it unset.
+    delete process.env.HEROKU_API_KEY
 
     // Create stub for warn
     warnStub = sinon.stub()

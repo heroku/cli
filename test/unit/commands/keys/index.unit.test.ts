@@ -1,26 +1,35 @@
 import {runCommand} from '@heroku-cli/test-utils'
+import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
-import nock from 'nock'
+import * as sinon from 'sinon'
 
 import Keys from '../../../../src/commands/keys/index.js'
 
+type FakePlatform = {
+  key: {list: sinon.SinonStub}
+}
+
+function buildFakePlatform(): FakePlatform {
+  return {
+    key: {list: sinon.stub()},
+  }
+}
+
 describe('heroku keys', function () {
   const PUBLIC_KEY = 'ssh-rsa AAAAB3NzxCXXXXXXXXXXXXXXXXXXXV7iHuYrZxd user@machine'
-  let api: nock.Scope
+  let fakePlatform: FakePlatform
 
   beforeEach(function () {
-    api = nock('https://api.heroku.com')
+    fakePlatform = buildFakePlatform()
+    sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
   })
 
   afterEach(function () {
-    api.done()
-    nock.cleanAll()
+    sinon.restore()
   })
 
   it('warns if no keys', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [])
+    fakePlatform.key.list.resolves([])
 
     const {stderr, stdout} = await runCommand(Keys, [])
 
@@ -29,11 +38,9 @@ describe('heroku keys', function () {
   })
 
   it('shows ssh keys', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [
-        {email: 'user@example.com', public_key: PUBLIC_KEY},
-      ])
+    fakePlatform.key.list.resolves([
+      {email: 'user@example.com', public_key: PUBLIC_KEY},
+    ])
 
     const {stderr, stdout} = await runCommand(Keys, [])
 
@@ -42,14 +49,13 @@ describe('heroku keys', function () {
 ssh-rsa AAAAB3NzxC...V7iHuYrZxd user@machine
 `)
     expect(stderr).to.equal('')
+    expect(fakePlatform.key.list.calledOnce).to.equal(true)
   })
 
   it('shows ssh keys as json', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [
-        {email: 'user@example.com', public_key: PUBLIC_KEY},
-      ])
+    fakePlatform.key.list.resolves([
+      {email: 'user@example.com', public_key: PUBLIC_KEY},
+    ])
 
     const {stderr, stdout} = await runCommand(Keys, ['--json'])
 
@@ -58,11 +64,9 @@ ssh-rsa AAAAB3NzxC...V7iHuYrZxd user@machine
   })
 
   it('shows full SSH keys', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [
-        {email: 'user@example.com', public_key: PUBLIC_KEY},
-      ])
+    fakePlatform.key.list.resolves([
+      {email: 'user@example.com', public_key: PUBLIC_KEY},
+    ])
 
     const {stderr, stdout} = await runCommand(Keys, ['--long'])
 

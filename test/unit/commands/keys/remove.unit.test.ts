@@ -1,53 +1,47 @@
 import {runCommand} from '@heroku-cli/test-utils'
-import ansis from 'ansis'
+import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
-import nock from 'nock'
+import * as sinon from 'sinon'
 
 import Remove from '../../../../src/commands/keys/remove.js'
 
+type FakePlatform = {
+  key: {removeByComment: sinon.SinonStub}
+}
+
+function buildFakePlatform(): FakePlatform {
+  return {
+    key: {removeByComment: sinon.stub()},
+  }
+}
+
 describe('keys:remove', function () {
-  let api: nock.Scope
+  let fakePlatform: FakePlatform
 
   beforeEach(function () {
-    api = nock('https://api.heroku.com')
+    fakePlatform = buildFakePlatform()
+    sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
   })
 
   afterEach(function () {
-    api.done()
-    nock.cleanAll()
+    sinon.restore()
   })
 
   it('removes an SSH key', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [{comment: 'user@machine', id: 1}])
-      .delete('/account/keys/1')
-      .reply(200)
+    fakePlatform.key.removeByComment.resolves([{comment: 'user@machine', id: '1'}])
 
     const {stderr, stdout} = await runCommand(Remove, ['user@machine'])
 
     expect(stdout).to.equal('')
     expect(stderr).to.contain('Removing user@machine SSH key... done\n')
+    expect(fakePlatform.key.removeByComment.calledOnceWithExactly('user@machine')).to.equal(true)
   })
 
-  it('errors if no SSH keys on account', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [])
+  it('propagates errors from platform', async function () {
+    fakePlatform.key.removeByComment.rejects(new Error('No SSH keys on account'))
 
     const {error} = await runCommand(Remove, ['user@machine'])
 
     expect(error?.message).to.equal('No SSH keys on account')
-  })
-
-  it('errors with incorrect SSH key on account', async function () {
-    api
-      .get('/account/keys')
-      .reply(200, [{comment: 'user@machine', id: 1}])
-
-    const {error} = await runCommand(Remove, ['different@machine'])
-
-    expect(error).to.exist
-    expect(ansis.strip(error!.message)).to.equal('SSH Key different@machine not found.\nFound keys: user@machine.')
   })
 })

@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import {lazyModuleLoader} from '../../lib/lazy-module-loader.js'
+import {createSDK} from '../../lib/sdk.js'
 
 function sshKeygen(file: string, quiet: boolean) {
   return new Promise((resolve, reject) => {
@@ -41,6 +42,7 @@ Uploading SSH public key /my/key.pub... done`
     const inquirer = await lazyModuleLoader.loadInquirer()
 
     const {args, flags} = await this.parse(Add)
+    const {platform} = createSDK(this.heroku)
     const sshdir = path.join(os.homedir(), '.ssh')
 
     async function confirmPrompt(message: string) {
@@ -107,11 +109,7 @@ Uploading SSH public key /my/key.pub... done`
     if (!key) throw new Error('No key to upload')
     ux.action.start(`Uploading ${color.cyan(key)} SSH key`)
     const publicKey = await fs.readFile(key, {encoding: 'utf8'})
-    await this.heroku.post('/account/keys', {
-      body: {
-        public_key: publicKey,
-      },
-    })
+    await platform.key.create({public_key: publicKey})
     ux.action.stop()
   }
 }
