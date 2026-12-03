@@ -81,7 +81,7 @@ describe('container pull', function () {
 
     beforeEach(function () {
       originalHost = process.env.HEROKU_HOST
-      process.env.HEROKU_HOST = 'attacker.com'
+      process.env.HEROKU_HOST = 'pull.attacker.com'
     })
 
     afterEach(function () {
@@ -92,19 +92,18 @@ describe('container pull', function () {
       }
     })
 
-    it('rejects invalid HEROKU_HOST and uses default registry', async function () {
+    it('refuses an invalid HEROKU_HOST before pulling an image', async function () {
       fakePlatform.container.ensureContainerStack.resolves()
       const pull = sandbox.stub(DockerHelper.prototype, 'pullImage')
-        .withArgs('registry.heroku.com/testapp/web')
 
-      const {stderr} = await runCommand(Cmd, [
+      const {error} = await runCommand(Cmd, [
         '--app',
         'testapp',
         'web',
       ])
 
-      expect(stderr).to.contain("Invalid HEROKU_HOST 'attacker.com'")
-      sandbox.assert.calledOnce(pull)
+      expect(error?.message).to.match(/HEROKU_HOST must use a heroku\.com, herokai\.com, herokuspace\.com, or herokudev\.com host/)
+      sandbox.assert.notCalled(pull)
     })
   })
 })

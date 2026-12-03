@@ -36,7 +36,7 @@ describe('container:login', function () {
 
     beforeEach(function () {
       originalHost = process.env.HEROKU_HOST
-      process.env.HEROKU_HOST = 'attacker.com'
+      process.env.HEROKU_HOST = 'login.attacker.com'
     })
 
     afterEach(function () {
@@ -47,16 +47,15 @@ describe('container:login', function () {
       }
     })
 
-    it('rejects invalid HEROKU_HOST and uses default registry', async function () {
+    it('refuses an invalid HEROKU_HOST before running docker login', async function () {
       const version = sandbox.stub(DockerHelper.prototype, 'version').resolves([19, 12])
       const login = sandbox.stub(DockerHelper.prototype, 'cmd')
-        .withArgs('docker', ['login', '--username=_', '--password-stdin', 'registry.heroku.com'], {input: 'heroku_token'})
 
-      const {stderr} = await runCommand(Cmd)
+      const {error} = await runCommand(Cmd)
 
-      expect(stderr).to.contain("Invalid HEROKU_HOST 'attacker.com'")
-      sandbox.assert.calledOnce(version)
-      sandbox.assert.calledOnce(login)
+      expect(error?.message).to.match(/HEROKU_HOST must use a heroku\.com, herokai\.com, herokuspace\.com, or herokudev\.com host/)
+      sandbox.assert.notCalled(version)
+      sandbox.assert.notCalled(login)
     })
   })
 

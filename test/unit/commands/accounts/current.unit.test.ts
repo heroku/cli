@@ -8,19 +8,35 @@ import AccountsModule from '../../../../src/lib/accounts/accounts.js'
 
 describe('accounts:current', function () {
   let currentStub: sinon.SinonStub
+  let originalHost: string | undefined
 
   beforeEach(function () {
+    originalHost = process.env.HEROKU_HOST
+    delete process.env.HEROKU_HOST
     currentStub = sinon.stub(AccountsModule, 'current')
   })
 
   afterEach(function () {
+    if (originalHost === undefined) {
+      delete process.env.HEROKU_HOST
+    } else {
+      process.env.HEROKU_HOST = originalHost
+    }
+
     sinon.restore()
   })
 
   it('should print the name of the current account if an account is found', async function () {
     currentStub.resolves('test-account')
     const {stdout} = await runCommand(Cmd, [])
-    expect(stdout).to.contain('test-account')
+    expect(ansis.strip(stdout)).to.contain('Current account is test-account')
+  })
+
+  it('names the API host when the CLI is not using production', async function () {
+    process.env.HEROKU_HOST = 'staging.herokudev.com'
+    currentStub.resolves('staging-account')
+    const {stdout} = await runCommand(Cmd, [])
+    expect(ansis.strip(stdout)).to.contain('Current account on api.staging.herokudev.com is staging-account')
   })
 
   it('should print an error message if no account is found', async function () {

@@ -80,12 +80,10 @@ describe('container release', function () {
 
   context('when HEROKU_HOST is set to an invalid domain', function () {
     let originalHost: string | undefined
-    let registry: nock.Scope
 
     beforeEach(function () {
       originalHost = process.env.HEROKU_HOST
-      process.env.HEROKU_HOST = 'attacker.com'
-      registry = nock('https://registry.heroku.com:443')
+      process.env.HEROKU_HOST = 'release.attacker.com'
     })
 
     afterEach(function () {
@@ -94,22 +92,17 @@ describe('container release', function () {
       } else {
         process.env.HEROKU_HOST = originalHost
       }
-
-      registry.done()
     })
 
-    it('rejects invalid host and sends request to registry.heroku.com', async function () {
-      registry
-        .get('/v2/testapp/web/manifests/latest')
-        .reply(200, {config: {digest: 'image_id'}, schemaVersion: 2})
-
-      const {stderr} = await runCommand(Cmd, [
+    it('refuses an invalid HEROKU_HOST before contacting a registry', async function () {
+      const {error} = await runCommand(Cmd, [
         '--app',
         'testapp',
         'web',
       ])
 
-      expect(stderr).to.contain("Invalid HEROKU_HOST 'attacker.com'")
+      expect(error?.message).to.match(/HEROKU_HOST must use a heroku\.com, herokai\.com, herokuspace\.com, or herokudev\.com host/)
+      expect(fakePlatform.container.releaseImages.called).to.equal(false)
     })
   })
 

@@ -4,7 +4,7 @@ import * as externalCompletions from '@heroku-cli/command/lib/completions.js'
 import {readFile, writeFile} from 'node:fs/promises'
 import path from 'node:path'
 
-import {completionCatalog} from './completions.js'
+const {completionCatalog} = externalCompletions
 
 /**
  * One flag position wired to a dynamic completion: the flag's canonical long

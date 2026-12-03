@@ -1,7 +1,14 @@
-import {APIClient} from '@heroku-cli/command'
-import {removeAuth} from '@heroku-cli/command/lib/credential-manager.js'
+import {APIClient, vars} from '@heroku-cli/command'
+import {getAuth, removeAuth} from '@heroku-cli/command/lib/credential-manager.js'
 import * as Heroku from '@heroku-cli/schema'
-import {getStorageConfig, writeLoginState} from '@heroku/heroku-credential-manager'
+import {
+  credentialServiceForHost,
+  DEFAULT_API_HOST,
+  getStorageConfig,
+  isMissingCredentialError,
+  type LoginStateLocation,
+  writeLoginState,
+} from '@heroku/heroku-credential-manager'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -20,18 +27,26 @@ export interface IAccountsWrapper {
   list(): AccountEntry[]
   remove(name: string): Promise<void>
   set(account: AccountEntry, dataDir: string): Promise<void>
-  writeLoginState(dataDir: string, name: string): Promise<void>
+  writeLoginState(location: LoginStateLocation, account: string): Promise<void>
+}
+
+/** An alias file. `host` is the API host the alias was added on; files written before it was recorded have none. */
+interface AliasFile extends Heroku.Account {
+  host?: string
+  password?: string
 }
 
 export class AccountsWrapper implements IAccountsWrapper {
   private netrc: any
 
+  /** Saves an alias for the account logged in to the current API host, recording that host. */
   add(name: string, username: string, password?: string): void {
     fs.mkdirSync(this.accountsDir(), {recursive: true})
 
+    const host = vars.apiHost
     const content: Record<string, string> = password === undefined
-      ? {username}
-      : {username, password} // eslint-disable-line perfectionist/sort-objects
+      ? {username, host} // eslint-disable-line perfectionist/sort-objects
+      : {username, password, host} // eslint-disable-line perfectionist/sort-objects
 
     this.writeAccountFile(name, content)
   }
@@ -47,10 +62,12 @@ export class AccountsWrapper implements IAccountsWrapper {
     return this.currentNetrc()
   }
 
+  /** The alias whose email is the netrc login for the current API host. */
   async currentNetrc(): Promise<null | string> {
     const netrcInstance = await this.initNetrc()
-    if (netrcInstance.machines['api.heroku.com']) {
-      const current = this.list().find(a => a.username === netrcInstance.machines['api.heroku.com'].login)
+    const machine = netrcInstance.machines[vars.apiHost]
+    if (machine) {
+      const current = this.list().find(a => a.username === machine.login)
       return current && current.name ? current.name : null
     }
 
@@ -72,13 +89,20 @@ export class AccountsWrapper implements IAccountsWrapper {
     }
   }
 
+  /**
+   * Deletes the alias. In keychain mode, also removes the account's credential for the current API host (and its Git
+   * host); credentials the account has on other hosts stay in the native store. Keychain mode refuses an alias added on
+   * a different host, so it never deletes a credential the alias wasn't saved for.
+   */
   async remove(name: string): Promise<void> {
     const config = this.getStorageConfig()
 
     if (config.credentialStore) {
       // Keychain mode
-      const email = this.getAliasEmail(name)
-      await removeAuth(email, ['api.heroku.com', 'git.heroku.com'])
+      const alias = this.readAlias(name)
+      const host = vars.apiHost
+      this.assertAddedFor(name, alias, host)
+      await removeAuth(alias.username, this.credentialHosts(host), credentialServiceForHost(host))
       fs.unlinkSync(path.join(this.accountsDir(), name))
       return
     }
@@ -87,10 +111,19 @@ export class AccountsWrapper implements IAccountsWrapper {
     fs.unlinkSync(path.join(this.accountsDir(), name))
   }
 
+  /**
+   * Makes the alias the current account on the current API host.
+   *
+   * Keychain mode: checks that the account has a credential for that host, then writes the host's login state.
+   * Netrc mode: refuses an alias added on a different host (a file with no recorded host counts as production) or one
+   * saved without a token, then writes the alias's token to the host's API and Git netrc machines.
+   */
   async set(account: AccountEntry, dataDir: string): Promise<void> {
     const config = this.getStorageConfig()
 
     if (account.name) {
+      const host = vars.apiHost
+
       if (config.credentialStore) {
         // Keychain mode: only update login state, skip netrc
         const email = this.getAliasEmail(account.name)
@@ -98,30 +131,33 @@ export class AccountsWrapper implements IAccountsWrapper {
           throw new Error(`We can't find the alias file for ${account.name}.`)
         }
 
-        await this.writeLoginState(dataDir, email)
+        const service = credentialServiceForHost(host)
+        await this.assertLoggedIn(account.name, email, host, service)
+        await this.writeLoginState({dataDir, service}, email)
         return
       }
 
-      // Netrc mode: update both login state and netrc files
-      const netrcInstance = await this.initNetrc()
-      let current
-      try {
-        current = this.account(account.name)
-      } catch {
-        throw new Error(`We can't find the alias file for ${account.name}.`)
+      // Netrc mode: write the alias's token to the current host's netrc machines
+      const current = this.readAlias(account.name)
+      this.assertAddedFor(account.name, current, host)
+      if (!current.password) {
+        throw new Error(`${account.name} has no saved token. Run heroku login to log in as ${current.username}.`)
       }
 
-      netrcInstance.machines['git.heroku.com'] = {login: current.username, password: current.password || ''}
-      netrcInstance.machines['api.heroku.com'] = {login: current.username, password: current.password || ''}
+      const netrcInstance = await this.initNetrc()
+      for (const machine of this.credentialHosts(host)) {
+        netrcInstance.machines[machine] = {login: current.username, password: current.password}
+      }
+
       await netrcInstance.save()
     }
   }
 
-  async writeLoginState(dataDir: string, name: string): Promise<void> {
-    return writeLoginState(dataDir, name)
+  async writeLoginState(location: LoginStateLocation, account: string): Promise<void> {
+    return writeLoginState(location, account)
   }
 
-  private account(name: string): Heroku.Account {
+  private account(name: string): AliasFile {
     const file = fs.readFileSync(path.join(this.accountsDir(), name), 'utf8')
     const account = parse(file)
     this.convertRubySymbols(account)
@@ -130,6 +166,36 @@ export class AccountsWrapper implements IAccountsWrapper {
 
   private accountsDir(): string {
     return path.join(this.configDir(), 'accounts')
+  }
+
+  /** Fails unless the alias was added on `host`. A file with no recorded host was added on production. */
+  private assertAddedFor(name: string, alias: AliasFile, host: string): void {
+    const aliasHost = alias.host ?? DEFAULT_API_HOST
+    if (aliasHost.toLowerCase() !== host.toLowerCase()) {
+      throw new Error(`${name} was added for ${aliasHost}, but the CLI is using ${host}. Point the CLI at ${aliasHost}, then run this again.`)
+    }
+  }
+
+  /**
+   * Fails unless `email` has a non-empty stored credential for `host`, so `set` never makes an account current where it
+   * can't authenticate.
+   */
+  private async assertLoggedIn(alias: string, email: string, host: string, service: string): Promise<void> {
+    const notLoggedIn = new Error(`${alias} (${email}) isn't logged in to ${host}. Run heroku login to add it.`)
+    let token: string | undefined
+    try {
+      ({token} = await getAuth(email, host, service))
+    } catch (error) {
+      if (isMissingCredentialError(error)) {
+        throw notLoggedIn
+      }
+
+      throw error
+    }
+
+    if (!token) {
+      throw notLoggedIn
+    }
   }
 
   private configDir() {
@@ -148,6 +214,12 @@ export class AccountsWrapper implements IAccountsWrapper {
       delete account[':username']
       delete account[':password']
     }
+  }
+
+  /** The hosts `heroku login` saves a credential for `apiHost` under: the API host and, when it has one, its Git host. */
+  private credentialHosts(apiHost: string): string[] {
+    const gitHost = vars.credentialGitHost
+    return gitHost ? [apiHost, gitHost] : [apiHost]
   }
 
   private getAliasEmail(alias: string): string | undefined {
@@ -177,6 +249,22 @@ export class AccountsWrapper implements IAccountsWrapper {
     }
 
     return this.netrc
+  }
+
+  /** Reads an alias file, failing if it is missing or has no username. */
+  private readAlias(name: string): AliasFile & {username: string} {
+    let alias: AliasFile
+    try {
+      alias = this.account(name)
+    } catch {
+      throw new Error(`We can't find the alias file for ${name}.`)
+    }
+
+    if (!alias?.username) {
+      throw new Error(`We can't find the alias file for ${name}.`)
+    }
+
+    return alias as AliasFile & {username: string}
   }
 
   private writeAccountFile(name: string, content: Record<string, string>): void {
