@@ -102,6 +102,7 @@ describe('container release', function () {
       ])
 
       expect(error?.message).to.match(/HEROKU_HOST must use a heroku\.com, herokai\.com, herokuspace\.com, or herokudev\.com host/)
+      expect(fakePlatform.container.releaseImages.called).to.equal(false)
     })
   })
 

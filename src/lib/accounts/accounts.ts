@@ -91,16 +91,18 @@ export class AccountsWrapper implements IAccountsWrapper {
 
   /**
    * Deletes the alias. In keychain mode, also removes the account's credential for the current API host (and its Git
-   * host); credentials the account has on other hosts stay in the native store.
+   * host); credentials the account has on other hosts stay in the native store. Keychain mode refuses an alias added on
+   * a different host, so it never deletes a credential the alias wasn't saved for.
    */
   async remove(name: string): Promise<void> {
     const config = this.getStorageConfig()
 
     if (config.credentialStore) {
       // Keychain mode
-      const email = this.getAliasEmail(name)
+      const alias = this.readAlias(name)
       const host = vars.apiHost
-      await removeAuth(email, this.credentialHosts(host), credentialServiceForHost(host))
+      this.assertAddedFor(name, alias, host)
+      await removeAuth(alias.username, this.credentialHosts(host), credentialServiceForHost(host))
       fs.unlinkSync(path.join(this.accountsDir(), name))
       return
     }
@@ -113,8 +115,8 @@ export class AccountsWrapper implements IAccountsWrapper {
    * Makes the alias the current account on the current API host.
    *
    * Keychain mode: checks that the account has a credential for that host, then writes the host's login state.
-   * Netrc mode: refuses an alias added on a different host (a file with no recorded host counts as production), then
-   * writes the alias's token to the host's API and Git netrc machines.
+   * Netrc mode: refuses an alias added on a different host (a file with no recorded host counts as production) or one
+   * saved without a token, then writes the alias's token to the host's API and Git netrc machines.
    */
   async set(account: AccountEntry, dataDir: string): Promise<void> {
     const config = this.getStorageConfig()
@@ -136,21 +138,15 @@ export class AccountsWrapper implements IAccountsWrapper {
       }
 
       // Netrc mode: write the alias's token to the current host's netrc machines
-      let current: AliasFile
-      try {
-        current = this.account(account.name)
-      } catch {
-        throw new Error(`We can't find the alias file for ${account.name}.`)
-      }
-
-      const aliasHost = current.host ?? DEFAULT_API_HOST
-      if (aliasHost.toLowerCase() !== host.toLowerCase()) {
-        throw new Error(`${account.name} was added for ${aliasHost}, but the CLI is using ${host}. Change HEROKU_HOST to use ${aliasHost}, then run this again.`)
+      const current = this.readAlias(account.name)
+      this.assertAddedFor(account.name, current, host)
+      if (!current.password) {
+        throw new Error(`${account.name} has no saved token. Run heroku login to log in as ${current.username}.`)
       }
 
       const netrcInstance = await this.initNetrc()
       for (const machine of this.credentialHosts(host)) {
-        netrcInstance.machines[machine] = {login: current.username, password: current.password || ''}
+        netrcInstance.machines[machine] = {login: current.username, password: current.password}
       }
 
       await netrcInstance.save()
@@ -172,16 +168,33 @@ export class AccountsWrapper implements IAccountsWrapper {
     return path.join(this.configDir(), 'accounts')
   }
 
-  /** Fails unless `email` has a stored credential for `host`, so `set` never makes an account current where it can't authenticate. */
+  /** Fails unless the alias was added on `host`. A file with no recorded host was added on production. */
+  private assertAddedFor(name: string, alias: AliasFile, host: string): void {
+    const aliasHost = alias.host ?? DEFAULT_API_HOST
+    if (aliasHost.toLowerCase() !== host.toLowerCase()) {
+      throw new Error(`${name} was added for ${aliasHost}, but the CLI is using ${host}. Point the CLI at ${aliasHost}, then run this again.`)
+    }
+  }
+
+  /**
+   * Fails unless `email` has a non-empty stored credential for `host`, so `set` never makes an account current where it
+   * can't authenticate.
+   */
   private async assertLoggedIn(alias: string, email: string, host: string, service: string): Promise<void> {
+    const notLoggedIn = new Error(`${alias} (${email}) isn't logged in to ${host}. Run heroku login to add it.`)
+    let token: string | undefined
     try {
-      await getAuth(email, host, service)
+      ({token} = await getAuth(email, host, service))
     } catch (error) {
       if (isMissingCredentialError(error)) {
-        throw new Error(`${alias} (${email}) isn't logged in to ${host}. Run heroku login to add it.`)
+        throw notLoggedIn
       }
 
       throw error
+    }
+
+    if (!token) {
+      throw notLoggedIn
     }
   }
 
@@ -236,6 +249,22 @@ export class AccountsWrapper implements IAccountsWrapper {
     }
 
     return this.netrc
+  }
+
+  /** Reads an alias file, failing if it is missing or has no username. */
+  private readAlias(name: string): AliasFile & {username: string} {
+    let alias: AliasFile
+    try {
+      alias = this.account(name)
+    } catch {
+      throw new Error(`We can't find the alias file for ${name}.`)
+    }
+
+    if (!alias?.username) {
+      throw new Error(`We can't find the alias file for ${name}.`)
+    }
+
+    return alias as AliasFile & {username: string}
   }
 
   private writeAccountFile(name: string, content: Record<string, string>): void {

@@ -29,6 +29,22 @@ describe('accounts:remove', function () {
     expect(removeStub.calledWith('test-account-2')).to.be.true
   })
 
+  it('removes the alias when given the account email', async function () {
+    currentStub.resolves('test-account')
+    listStub.resolves([{name: 'test-account', username: 'user1'}, {name: 'test-account-2', username: 'user2@example.com'}])
+    removeStub.resolves()
+    await runCommand(Cmd, ['user2@example.com'])
+    expect(removeStub.calledOnceWithExactly('test-account-2')).to.be.true
+  })
+
+  it('shows the error when the alias was added for another API host', async function () {
+    currentStub.resolves('test-account')
+    listStub.resolves([{name: 'test-account', username: 'user1'}, {name: 'staging', username: 'user2'}])
+    removeStub.rejects(new Error('staging was added for api.staging.herokudev.com, but the CLI is using api.heroku.com. Point the CLI at api.staging.herokudev.com, then run this again.'))
+    const {error} = await runCommand(Cmd, ['staging'])
+    expect(error?.message).to.equal('staging was added for api.staging.herokudev.com, but the CLI is using api.heroku.com. Point the CLI at api.staging.herokudev.com, then run this again.')
+  })
+
   it('should return an error if the selected account name is not included in the account list', async function () {
     currentStub.resolves('test-account')
     listStub.resolves([{name: 'test-account', username: 'user1'}, {name: 'test-account-2', username: 'user2'}])

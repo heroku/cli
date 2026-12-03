@@ -28,6 +28,7 @@ export default class Remove extends Command {
       ux.error(`${name} is the current account. To log out, run ${color.command('heroku logout')}.`)
     }
 
-    await AccountsModule.remove(name)
+    // `name` may be the email; the alias file is named by the alias
+    await AccountsModule.remove(account.name ?? name)
   }
 }
