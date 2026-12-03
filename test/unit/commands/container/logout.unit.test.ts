@@ -21,7 +21,7 @@ describe('container logout', function () {
 
     beforeEach(function () {
       originalHost = process.env.HEROKU_HOST
-      process.env.HEROKU_HOST = 'attacker.com'
+      process.env.HEROKU_HOST = 'logout.attacker.com'
     })
 
     afterEach(function () {
@@ -38,7 +38,7 @@ describe('container logout', function () {
 
       const {stderr} = await runCommand(Cmd)
 
-      expect(stderr).to.contain("Invalid HEROKU_HOST 'attacker.com'")
+      expect(stderr).to.contain("Invalid HEROKU_HOST 'logout.attacker.com'")
       sandbox.assert.calledOnce(logout)
     })
   })

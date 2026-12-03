@@ -1,3 +1,4 @@
+import {MissingCredentialError} from '@heroku/heroku-credential-manager'
 import {expect} from 'chai'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -7,6 +8,11 @@ import {
 
 import AccountsModule from '../../../../src/lib/accounts/accounts.js'
 import {stubCredentialManager} from '../../../helpers/credential-manager-stub.js'
+
+const STAGING_HOST = 'staging.herokudev.com'
+const STAGING_API_HOST = 'api.staging.herokudev.com'
+const STAGING_GIT_HOST = 'git.staging.herokudev.com'
+const STAGING_SERVICE = 'heroku-cli@api.staging.herokudev.com'
 
 describe('accounts', function () {
   let fsReaddirStub: SinonStub
@@ -21,6 +27,8 @@ describe('accounts', function () {
   afterEach(function () {
     delete process.env.HEROKU_NETRC_WRITE
     delete process.env.HEROKU_NATIVE_STORE_WRITE
+    delete process.env.HEROKU_HOST
+    delete process.env.HEROKU_API_URL
     restore()
   })
 
@@ -103,7 +111,7 @@ describe('accounts', function () {
       AccountsModule.add('test-user', 'username123', 'password123')
 
       expect(writeFileSyncStub.calledOnce).to.be.true
-      expect(writeFileSyncStub.firstCall.args[1]).to.equal('username: username123\npassword: password123\n')
+      expect(writeFileSyncStub.firstCall.args[1]).to.equal('username: username123\npassword: password123\nhost: api.heroku.com\n')
       expect(writeFileSyncStub.firstCall.args[2]).to.equal('utf8')
     })
 
@@ -124,15 +132,22 @@ describe('accounts', function () {
       AccountsModule.add('test-user', 'username123')
 
       expect(writeFileSyncStub.calledOnce).to.be.true
-      expect(writeFileSyncStub.firstCall.args[1]).to.equal('username: username123\n')
+      expect(writeFileSyncStub.firstCall.args[1]).to.equal('username: username123\nhost: api.heroku.com\n')
       expect(writeFileSyncStub.firstCall.args[2]).to.equal('utf8')
+    })
+
+    it('records the API host the alias was added on', function () {
+      process.env.HEROKU_HOST = STAGING_HOST
+      AccountsModule.add('test-user', 'username123', 'password123')
+
+      expect(writeFileSyncStub.firstCall.args[1]).to.equal(`username: username123\npassword: password123\nhost: ${STAGING_API_HOST}\n`)
     })
 
     it('should write username and password when password is provided (netrc-mode)', function () {
       AccountsModule.add('test-user', 'username123', 'password123')
 
       expect(writeFileSyncStub.calledOnce).to.be.true
-      expect(writeFileSyncStub.firstCall.args[1]).to.equal('username: username123\npassword: password123\n')
+      expect(writeFileSyncStub.firstCall.args[1]).to.equal('username: username123\npassword: password123\nhost: api.heroku.com\n')
       expect(writeFileSyncStub.firstCall.args[2]).to.equal('utf8')
     })
   })
@@ -142,10 +157,18 @@ describe('accounts', function () {
       let writeLoginStateStub: SinonStub
       let existsSyncStub: SinonStub
       let osHomeStub: SinonStub
+      let getAuthStub: SinonStub
+      let credStub: ReturnType<typeof stubCredentialManager>
       let fakeNetrc: {machines: Record<string, {login: string, password: string}>, save: SinonStub}
 
       function setNetrc(value: typeof fakeNetrc | undefined) {
         (AccountsModule as unknown as {netrc: typeof fakeNetrc | undefined}).netrc = value
+      }
+
+      function stubAliasFile(alias: string, email: string) {
+        existsSyncStub.withArgs('/user/home/.config/heroku').returns(false)
+        existsSyncStub.withArgs(match(new RegExp(`${alias}$`))).returns(true)
+        fsReadFileStub.withArgs(match(new RegExp(`${alias}$`)), 'utf8').returns(`username: ${email}\n`)
       }
 
       beforeEach(function () {
@@ -153,11 +176,14 @@ describe('accounts', function () {
         writeLoginStateStub = stub(AccountsModule, 'writeLoginState').resolves()
         existsSyncStub = stub(fs, 'existsSync')
         osHomeStub = stub(os, 'homedir').returns('/user/home')
+        getAuthStub = stub().callsFake(async (account: string) => ({account, token: 'token'}))
+        credStub = stubCredentialManager({getAuth: getAuthStub})
         fakeNetrc = {machines: {}, save: stub().resolves()}
         setNetrc(fakeNetrc)
       })
 
       afterEach(function () {
+        credStub.restore()
         setNetrc(null as unknown as typeof fakeNetrc)
       })
 
@@ -171,8 +197,9 @@ describe('accounts', function () {
         await AccountsModule.set(account, '/data/heroku')
 
         expect(writeLoginStateStub.calledOnce).to.be.true
-        expect(writeLoginStateStub.firstCall.args[0]).to.equal('/data/heroku')
+        expect(writeLoginStateStub.firstCall.args[0]).to.deep.equal({dataDir: '/data/heroku', service: 'heroku-cli'})
         expect(writeLoginStateStub.firstCall.args[1]).to.equal('prod@example.com')
+        expect(getAuthStub.calledOnceWithExactly('prod@example.com', 'api.heroku.com', 'heroku-cli')).to.be.true
         expect(fakeNetrc.machines['api.heroku.com']).to.be.undefined
         expect(fakeNetrc.machines['git.heroku.com']).to.be.undefined
         expect(fakeNetrc.save.called).to.be.false
@@ -201,6 +228,36 @@ describe('accounts', function () {
         // Verify it writes EMAIL not alias
         expect(writeLoginStateStub.firstCall.args[1]).to.equal('prod@example.com')
         expect(writeLoginStateStub.firstCall.args[1]).to.not.equal('production')
+      })
+
+      it('checks the credential and writes the login state for the current API host', async function () {
+        process.env.HEROKU_HOST = STAGING_HOST
+        stubAliasFile('staging', 'staff@example.com')
+
+        await AccountsModule.set({name: 'staging', username: 'staff@example.com'}, '/data/heroku')
+
+        expect(getAuthStub.calledOnceWithExactly('staff@example.com', STAGING_API_HOST, STAGING_SERVICE)).to.be.true
+        expect(writeLoginStateStub.calledOnce).to.be.true
+        expect(writeLoginStateStub.firstCall.args).to.deep.equal([{dataDir: '/data/heroku', service: STAGING_SERVICE}, 'staff@example.com'])
+      })
+
+      it('fails without writing login state when the account has no credential for the current API host', async function () {
+        process.env.HEROKU_HOST = STAGING_HOST
+        stubAliasFile('production', 'prod@example.com')
+        getAuthStub.rejects(new MissingCredentialError('No auth found'))
+
+        await expect(AccountsModule.set({name: 'production', username: 'prod@example.com'}, '/data/heroku'))
+          .to.be.rejectedWith(`production (prod@example.com) isn't logged in to ${STAGING_API_HOST}. Run heroku login to add it.`)
+        expect(writeLoginStateStub.called).to.be.false
+      })
+
+      it('propagates a credential store error other than a missing credential', async function () {
+        stubAliasFile('production', 'prod@example.com')
+        getAuthStub.rejects(new Error('keychain locked'))
+
+        await expect(AccountsModule.set({name: 'production', username: 'prod@example.com'}, '/data/heroku'))
+          .to.be.rejectedWith('keychain locked')
+        expect(writeLoginStateStub.called).to.be.false
       })
     })
 
@@ -255,6 +312,50 @@ describe('accounts', function () {
         expect(fakeNetrc.machines['git.heroku.com']).to.deep.equal({login: 'user@example.com', password: ''})
         expect(fakeNetrc.save.calledOnce).to.be.true
       })
+
+      it('writes the current API and Git host machines for an alias added on that host', async function () {
+        process.env.HEROKU_HOST = STAGING_HOST
+        fsReadFileStub.withArgs(match(/staging-account$/), 'utf8')
+          .returns(`username: staff@example.com\npassword: staging-token\nhost: ${STAGING_API_HOST}\n`)
+
+        await AccountsModule.set({name: 'staging-account', username: 'staff@example.com'}, '/data/heroku')
+
+        expect(fakeNetrc.machines).to.deep.equal({
+          [STAGING_API_HOST]: {login: 'staff@example.com', password: 'staging-token'},
+          [STAGING_GIT_HOST]: {login: 'staff@example.com', password: 'staging-token'},
+        })
+        expect(fakeNetrc.save.calledOnce).to.be.true
+      })
+
+      it('writes only the API machine when the API host has no matching Git host', async function () {
+        process.env.HEROKU_API_URL = 'https://api.other.herokudev.com'
+        fsReadFileStub.withArgs(match(/other-account$/), 'utf8')
+          .returns('username: staff@example.com\npassword: other-token\nhost: api.other.herokudev.com\n')
+
+        await AccountsModule.set({name: 'other-account', username: 'staff@example.com'}, '/data/heroku')
+
+        expect(fakeNetrc.machines).to.deep.equal({
+          'api.other.herokudev.com': {login: 'staff@example.com', password: 'other-token'},
+        })
+      })
+
+      it('refuses an alias with no recorded host (production) on another API host', async function () {
+        process.env.HEROKU_HOST = STAGING_HOST
+
+        await expect(AccountsModule.set({name: 'my-account', username: 'user@example.com'}, '/data/heroku'))
+          .to.be.rejectedWith(`my-account was added for api.heroku.com, but the CLI is using ${STAGING_API_HOST}. Change HEROKU_HOST to use api.heroku.com, then run this again.`)
+        expect(fakeNetrc.save.called).to.be.false
+      })
+
+      it('refuses an alias added on another API host', async function () {
+        fsReadFileStub.withArgs(match(/staging-account$/), 'utf8')
+          .returns(`username: staff@example.com\npassword: staging-token\nhost: ${STAGING_API_HOST}\n`)
+
+        await expect(AccountsModule.set({name: 'staging-account', username: 'staff@example.com'}, '/data/heroku'))
+          .to.be.rejectedWith(`staging-account was added for ${STAGING_API_HOST}, but the CLI is using api.heroku.com.`)
+        expect(fakeNetrc.machines).to.deep.equal({})
+        expect(fakeNetrc.save.called).to.be.false
+      })
     })
   })
 
@@ -299,6 +400,16 @@ describe('accounts', function () {
       const result = await AccountsModule.currentNetrc()
 
       expect(result).to.equal(null)
+    })
+
+    it('reads the machine for the current API host', async function () {
+      process.env.HEROKU_HOST = STAGING_HOST
+      fakeNetrc.machines['api.heroku.com'] = {login: 'user@example.com', password: 'secret'}
+      fakeNetrc.machines[STAGING_API_HOST] = {login: 'other@example.com', password: 'secret'}
+
+      const result = await AccountsModule.currentNetrc()
+
+      expect(result).to.equal('other-account')
     })
   })
 
@@ -431,8 +542,23 @@ describe('accounts', function () {
         expect(removeAuthStub.calledOnce).to.be.true
         expect(removeAuthStub.firstCall.args[0]).to.equal('prod@example.com')
         expect(removeAuthStub.firstCall.args[1]).to.deep.equal(['api.heroku.com', 'git.heroku.com'])
+        expect(removeAuthStub.firstCall.args[2]).to.equal('heroku-cli')
         expect(unlinkStub.calledOnce).to.be.true
         expect(unlinkStub.firstCall.args[0]).to.match(/production$/)
+      })
+
+      it('removes the credential for the current API host only', async function () {
+        process.env.HEROKU_HOST = STAGING_HOST
+        existsSyncStub.withArgs('/user/home/.config/heroku').returns(false)
+        existsSyncStub.withArgs(match(/staging$/)).returns(true)
+        fsReadFileStub.withArgs(match(/staging$/), 'utf8')
+          .returns('username: staff@example.com\n')
+
+        await AccountsModule.remove('staging')
+
+        expect(removeAuthStub.calledOnce).to.be.true
+        expect(removeAuthStub.firstCall.args.slice(0, 3)).to.deep.equal(['staff@example.com', [STAGING_API_HOST, STAGING_GIT_HOST], STAGING_SERVICE])
+        expect(unlinkStub.calledOnce).to.be.true
       })
 
       it('should throw an error if removeAuth fails', async function () {

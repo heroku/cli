@@ -212,12 +212,14 @@ export const reauthorizeFor = (heroku: Pick<APIClient, 'login'>) => async (): Pr
  * `baseUrl` is set on the services that call the platform host —
  * `clientOptionsByService.platform` and `.repositoriesApi` — never on the common
  * `clientOptions`, because a shared `baseUrl` clobbers every service's own host
- * (metrics, data, repositories resolve different hosts). Setting it explicitly
- * also means heroku-fetch's own `HEROKU_PLATFORM_HOST`/`HEROKU_API_URL` lookup
- * never runs, so `HEROKU_HOST` stays the CLI's single platform-host override. `vars.apiUrl` is the
- * CLI's `HEROKU_HOST`-aware platform URL, which equals the SDK's own production
- * default when `HEROKU_HOST` is unset, so it is a no-op for normal users and the
- * correct override for staging. Caller-supplied `clientOptions` (including
+ * (metrics, data, repositories resolve different hosts). `vars.apiUrl` applies
+ * heroku-fetch's platform rule (`HEROKU_PLATFORM_HOST`, then `HEROKU_API_URL`,
+ * then `HEROKU_HOST`) and is the host the CLI's token is stored under, so passing
+ * it explicitly keeps the token and the requests on the same host. It equals the
+ * SDK's own production default when none of those is set, so it is a no-op for
+ * normal users and the correct override for staging. It throws, naming the
+ * variable, when that variable holds a host that isn't a Heroku or loopback host.
+ * Caller-supplied `clientOptions` (including
  * `warn` and `token`) and `clientOptionsByService.platform`/`.repositoriesApi` still win via the
  * spreads — a caller can override the sink or disable it with `warn: undefined`.
  */

@@ -1,10 +1,9 @@
-import {Command} from '@heroku-cli/command'
+import {
+  Command, type Completion, completionCatalog, type CompletionContext,
+} from '@heroku-cli/command'
 import {Flags} from '@oclif/core'
 
-import type {Completion, CompletionContext} from '../../lib/types/completion.js'
-
 import {cachedValues} from '../../lib/autocomplete/cache.js'
-import {completionCatalog} from '../../lib/autocomplete/completions.js'
 
 /**
  * Dynamic, API-backed value completion.

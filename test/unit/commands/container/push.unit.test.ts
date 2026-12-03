@@ -39,7 +39,7 @@ describe('container push', function () {
 
     beforeEach(function () {
       originalHost = process.env.HEROKU_HOST
-      process.env.HEROKU_HOST = 'attacker.com'
+      process.env.HEROKU_HOST = 'push.attacker.com'
       fakePlatform.container.ensureContainerStack.resolves()
     })
 
@@ -51,23 +51,20 @@ describe('container push', function () {
       }
     })
 
-    it('rejects invalid HEROKU_HOST and uses default registry', async function () {
-      const dockerfiles = sandbox.stub(DockerHelper.prototype, 'getDockerfiles')
-        .returns(['/path/to/Dockerfile'])
+    it('refuses an invalid HEROKU_HOST before building or pushing an image', async function () {
+      sandbox.stub(DockerHelper.prototype, 'getDockerfiles').returns(['/path/to/Dockerfile'])
       const build = sandbox.stub(DockerHelper.prototype, 'buildImage')
       const push = sandbox.stub(DockerHelper.prototype, 'pushImage')
-        .withArgs('registry.heroku.com/testapp/web')
 
-      const {stderr} = await runCommand(Cmd, [
+      const {error} = await runCommand(Cmd, [
         '--app',
         'testapp',
         'web',
       ])
 
-      expect(stderr).to.contain("Invalid HEROKU_HOST 'attacker.com'")
-      sandbox.assert.calledOnce(dockerfiles)
-      sandbox.assert.calledOnce(build)
-      sandbox.assert.calledOnce(push)
+      expect(error?.message).to.match(/HEROKU_HOST must use a heroku\.com, herokai\.com, herokuspace\.com, or herokudev\.com host/)
+      sandbox.assert.notCalled(build)
+      sandbox.assert.notCalled(push)
     })
   })
 

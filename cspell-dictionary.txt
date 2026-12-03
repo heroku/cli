@@ -146,6 +146,7 @@ herokudns
 herokulytics
 herokumanager
 herokussl
+herokuspace
 histfile
 HRKU
 howmany
