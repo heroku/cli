@@ -57,12 +57,30 @@ describe('accounts:remove', function () {
     listStub.resolves([{name: 'test-account', username: 'user1'}, {name: 'test-account-2', username: 'user2'}])
     const {error} = await runCommand(Cmd, ['test-account'])
     expect(ansis.strip(error?.message ?? '')).to.equal('test-account is the current account. To log out, run  $ heroku logout .')
+    expect(removeStub.called).to.be.false
   })
 
-  it('should return an error if the selected account is the current account (aliased)', async function () {
-    currentStub.resolves('user1@example.com')
+  it('should return an error if the current account is given by its email', async function () {
+    currentStub.resolves('test-account')
     listStub.resolves([{name: 'test-account', username: 'user1@example.com'}, {name: 'test-account-2', username: 'user2@example.com'}])
-    const {error} = await runCommand(Cmd, ['test-account'])
-    expect(ansis.strip(error?.message ?? '')).to.equal('test-account is the current account. To log out, run  $ heroku logout .')
+    const {error} = await runCommand(Cmd, ['user1@example.com'])
+    expect(ansis.strip(error?.message ?? '')).to.equal('user1@example.com is the current account. To log out, run  $ heroku logout .')
+    expect(removeStub.called).to.be.false
+  })
+
+  it('should return an error for another alias with the current account\'s email', async function () {
+    currentStub.resolves('work')
+    listStub.resolves([{name: 'work', username: 'user1@example.com'}, {name: 'work-2', username: 'user1@example.com'}])
+    const {error} = await runCommand(Cmd, ['work-2'])
+    expect(ansis.strip(error?.message ?? '')).to.equal('work-2 is the current account. To log out, run  $ heroku logout .')
+    expect(removeStub.called).to.be.false
+  })
+
+  it('removes the account when no account is logged in', async function () {
+    currentStub.resolves(null)
+    listStub.resolves([{name: 'test-account', username: 'user1@example.com'}])
+    removeStub.resolves()
+    await runCommand(Cmd, ['test-account'])
+    expect(removeStub.calledOnceWithExactly('test-account')).to.be.true
   })
 })

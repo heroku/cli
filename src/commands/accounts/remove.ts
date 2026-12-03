@@ -22,9 +22,12 @@ export default class Remove extends Command {
       ux.error(`${name} doesn't exist in your accounts cache.`)
     }
 
-    const currentAccount = await AccountsModule.current(this.heroku)
-    // Check both alias (name) and email (username) against current account
-    if (currentAccount === name || currentAccount === account.username) {
+    // `current` returns an alias. Compare emails, since removal deletes the
+    // credential saved for this email, so any alias with the logged-in email
+    // would log you out, whether it was given by alias or email.
+    const currentAlias = await AccountsModule.current(this.heroku)
+    const currentEmail = currentAlias ? accounts.find(a => a.name === currentAlias)?.username : undefined
+    if (currentEmail !== undefined && account.username === currentEmail) {
       ux.error(`${name} is the current account. To log out, run ${color.command('heroku logout')}.`)
     }
 
