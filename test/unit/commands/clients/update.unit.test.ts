@@ -1,9 +1,13 @@
+import type {OauthClient} from '@heroku/types/3.sdk'
+
 import {runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
 import * as sinon from 'sinon'
 
 import ClientsUpdate from '../../../../src/commands/clients/update.js'
+import {awesomeClient} from '../../../fixtures/clients/fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 
 type FakePlatform = {
   oauthClient: {update: sinon.SinonStub}
@@ -18,6 +22,9 @@ function buildFakePlatform(): FakePlatform {
 describe('clients:update', function () {
   let fakePlatform: FakePlatform
 
+  const {id} = awesomeClient
+  const renamed = {...awesomeClient, name: 'newname', updated_at: '2026-03-04T05:06:07Z'} satisfies OauthClient
+
   beforeEach(function () {
     fakePlatform = buildFakePlatform()
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
@@ -29,41 +36,48 @@ describe('clients:update', function () {
 
   context('with a name flag', function () {
     it('updates the client name', async function () {
-      fakePlatform.oauthClient.update.resolves({
-        id: 'f6e8d969-129f-42d2-854b-c2eca9d5a42e',
-        name: 'newname',
-        redirect_uri: 'https://myapp.com',
-        secret: 'clientsecret',
-      })
+      fakePlatform.oauthClient.update.resolves(renamed)
 
-      const {stderr} = await runCommand(ClientsUpdate, ['f6e8d969-129f-42d2-854b-c2eca9d5a42e', '--name', 'newname'])
+      const {stderr, stdout} = await runCommand(ClientsUpdate, [id, '--name', 'newname'])
 
-      expect(stderr).to.contain('Updating f6e8d969-129f-42d2-854b-c2eca9d5a42e... done\n')
-      expect(fakePlatform.oauthClient.update.calledOnceWithExactly('f6e8d969-129f-42d2-854b-c2eca9d5a42e', {name: 'newname'})).to.equal(true)
+      expect(stdout).to.equal('')
+      expect(stderr).to.contain(`Updating ${id}... done\n`)
+      expect(fakePlatform.oauthClient.update.calledOnceWithExactly(id, {name: 'newname'})).to.equal(true)
     })
   })
 
   context('with a url flag', function () {
     it('updates the client url', async function () {
-      fakePlatform.oauthClient.update.resolves({
-        id: 'f6e8d969-129f-42d2-854b-c2eca9d5a42e',
-        name: 'newname',
-        redirect_uri: 'https://heroku.com',
-        secret: 'clientsecret',
-      })
+      fakePlatform.oauthClient.update.resolves({...awesomeClient, redirect_uri: 'https://heroku.com'})
 
-      const {stderr} = await runCommand(ClientsUpdate, ['f6e8d969-129f-42d2-854b-c2eca9d5a42e', '--url', 'https://heroku.com'])
+      const {stderr} = await runCommand(ClientsUpdate, [id, '--url', 'https://heroku.com'])
 
-      expect(stderr).to.contain('Updating f6e8d969-129f-42d2-854b-c2eca9d5a42e... done\n')
-      expect(fakePlatform.oauthClient.update.calledOnceWithExactly('f6e8d969-129f-42d2-854b-c2eca9d5a42e', {redirect_uri: 'https://heroku.com'})).to.equal(true)
+      expect(stderr).to.contain(`Updating ${id}... done\n`)
+      expect(fakePlatform.oauthClient.update.calledOnceWithExactly(id, {redirect_uri: 'https://heroku.com'})).to.equal(true)
     })
   })
 
   context('with no flags', function () {
     it('errors with no changes provided', async function () {
-      const {error} = await runCommand(ClientsUpdate, ['f6e8d969-129f-42d2-854b-c2eca9d5a42e'])
+      const {error} = await runCommand(ClientsUpdate, [id])
 
       expect(error?.message).to.equal('No changes provided.')
+    })
+  })
+
+  describe('--json', function () {
+    it('returns the updated SDK client', async function () {
+      fakePlatform.oauthClient.update.resolves(renamed)
+
+      const {json} = await expectJsonSnapshot<OauthClient>(this, ClientsUpdate, [id, '--name', 'newname'])
+
+      expect(json).to.deep.equal(renamed)
+    })
+
+    it('returns an error document when no changes are provided', async function () {
+      await expectJsonError(ClientsUpdate, [id], 'No changes provided.', {exitCode: 2})
+
+      expect(fakePlatform.oauthClient.update.called).to.equal(false)
     })
   })
 })

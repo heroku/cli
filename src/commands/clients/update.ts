@@ -1,3 +1,5 @@
+import type {OauthClient} from '@heroku/types/3.sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {Args, ux} from '@oclif/core'
@@ -26,6 +28,7 @@ export default class ClientsUpdate extends Command {
     id: Args.string({description: 'ID of the OAuth client', required: true}),
   }
   static description = 'update OAuth client'
+  static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:update 3e304bda-d376-4278-bdea-6d6c08aa1359 --url https://amazing-client.herokuapp.com/auth/heroku/callback'),
   ]
@@ -34,7 +37,7 @@ export default class ClientsUpdate extends Command {
     url: flags.string({description: 'change the client redirect URL'}),
   }
 
-  async run() {
+  async run(): Promise<OauthClient> {
     const {platform} = createSDK(this.heroku)
     const {args, flags} = await this.parse(ClientsUpdate)
     const body = getUpdates(flags)
@@ -43,8 +46,10 @@ export default class ClientsUpdate extends Command {
 
     ux.action.start(`Updating ${color.cyan(args.id)}`)
 
-    await platform.oauthClient.update(args.id, body)
+    const client = await platform.oauthClient.update(args.id, body)
 
     ux.action.stop()
+
+    return client
   }
 }

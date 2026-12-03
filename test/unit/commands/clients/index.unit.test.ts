@@ -1,9 +1,13 @@
+import type {OauthClient} from '@heroku/types/3.sdk'
+
 import {runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
 import * as sinon from 'sinon'
 
 import ClientsIndex from '../../../../src/commands/clients/index.js'
+import {awesomeClient, clientList} from '../../../fixtures/clients/fixtures.js'
+import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 import removeAllWhitespace from '../../../helpers/utils/remove-whitespaces.js'
 
 type FakePlatform = {
@@ -29,14 +33,8 @@ describe('clients', function () {
   })
 
   describe('with clients', function () {
-    const exampleClient1 = {
-      id: 'f6e8d969-129f-42d2-854b-c2eca9d5a42e',
-      name: 'awesome',
-      redirect_uri: 'https://myapp.com',
-    }
-
     it('lists the clients', async function () {
-      fakePlatform.oauthClient.list.resolves([exampleClient1])
+      fakePlatform.oauthClient.list.resolves([awesomeClient])
 
       const {stdout} = await runCommand(ClientsIndex, [])
 
@@ -45,12 +43,12 @@ describe('clients', function () {
       expect(actual).to.include(expected)
     })
 
-    it('lists the clients as json', async function () {
-      fakePlatform.oauthClient.list.resolves([exampleClient1])
+    it('lists the clients alphabetically by name', async function () {
+      fakePlatform.oauthClient.list.resolves(clientList)
 
-      const {stdout} = await runCommand(ClientsIndex, ['--json'])
+      const {stdout} = await runCommand(ClientsIndex, [])
 
-      expect(JSON.parse(stdout)[0]).to.contain(exampleClient1)
+      expect(stdout.indexOf('awesome')).to.be.lessThan(stdout.indexOf('zebra'))
     })
   })
 
@@ -61,6 +59,31 @@ describe('clients', function () {
       const {stdout} = await runCommand(ClientsIndex, [])
 
       expect(stdout).to.equal('No OAuth clients.\n')
+    })
+  })
+
+  describe('--json', function () {
+    it('returns the SDK client list in API order', async function () {
+      fakePlatform.oauthClient.list.resolves(clientList)
+
+      const {json} = await expectJsonSnapshot<OauthClient[]>(this, ClientsIndex)
+
+      expect(json.map(c => c.name)).to.deep.equal(['zebra', 'awesome'])
+    })
+
+    it('returns an empty list without the empty-state message', async function () {
+      fakePlatform.oauthClient.list.resolves([])
+
+      await expectJsonSnapshot<OauthClient[]>(this, ClientsIndex)
+    })
+
+    it('no longer accepts -j', async function () {
+      fakePlatform.oauthClient.list.resolves(clientList)
+
+      const {error} = await runCommand(ClientsIndex, ['-j'])
+
+      expect(error?.message).to.contain('Nonexistent flag: -j')
+      expect(fakePlatform.oauthClient.list.called).to.equal(false)
     })
   })
 })

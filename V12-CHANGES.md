@@ -89,6 +89,14 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
   - `certs:generate` requires `--now`, `--subject`, or at least one of `--owner`, `--country`, `--area`, or `--city`.
   - `certs:add` requires `--domains` when the certificate covers any of the app's domains. Without it, the command fails before uploading anything, with `This certificate covers <hostnames> on <app>. Pass --domains with the hostnames to associate, or --domains '' to associate none. ...`.
 
+## Clients commands
+
+- `clients`, `clients:create`, `clients:destroy`, `clients:info`, `clients:rotate`, and `clients:update` now use the CLI's standard `--json` flag. Setting `HEROKU_CONTENT_TYPE=json` also switches them to JSON output, and errors are printed as a JSON error document.
+- `clients:destroy` and `clients:update` gain `--json`. They return the deleted or updated OAuth client as the API returns it. `clients`, `clients:create`, `clients:info`, and `clients:rotate` return the client list or client as before. `--json` output includes the client `secret` exactly as the API returns it, as the existing `--json` and `--shell` output already did; for `clients:rotate`, that's the new secret.
+- **`-j` short flag removed (breaking)**: `clients`, `clients:create`, `clients:info`, and `clients:rotate` no longer accept `-j`; use `--json`.
+- **`clients --json` output order changes (breaking)**: `--json` returns the SDK result unchanged, so clients are listed in the order the API returns them. Previously the JSON list was sorted by name. The table output is still sorted.
+- **`--shell --json` is rejected (breaking)**: on `clients:create`, `clients:info`, and `clients:rotate`, the two flags can't be combined, and the command fails with `--json=true cannot also be provided when using --shell`. Previously `--json` won and `--shell` was ignored. `--shell` still prints shell format when `HEROKU_CONTENT_TYPE=json` is set.
+
 ## Config commands
 
 - `config`, `config:get`, `config:set` (hidden alias `config:add`), and `config:unset` (alias `config:remove`) now use the CLI's standard `--json` flag. Setting `HEROKU_CONTENT_TYPE=json` also switches them to JSON output, and errors are printed as a JSON error document. `--json` output includes config var values, which are often secrets, exactly as the API returns them:
