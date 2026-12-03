@@ -93,6 +93,10 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 - `data:pg:credentials:url` error messages ("no active credentials", "credential isn't active", "Essential-tier databases don't support named credentials") are now plain text. Previously the app/database name and credential name in these messages were colorized (`color.datastore`, `color.name`) with a `⛁` icon on the database name; the SDK throws plain, uncolored `Error`s instead.
 - `data:pg:credentials:destroy`'s "you must detach the credential" error is now plain text. Previously the credential name and app name(s) in this message were colorized (`color.name`, `color.app`); the SDK throws a plain, uncolored `Error` instead.
 
+## Keys commands
+
+- `keys:remove`'s "key not found" error is now plain text. Previously the key argument and the list of existing keys' comments were colorized (`color.failure`, `color.info`); the SDK's `removeByComment` throws a plain, uncolored `Error` instead. The message wording itself (`SSH Key <key> not found.\nFound keys: <list>.`) and the "No SSH keys on account" error are unchanged.
+
 ## Ps commands
 
 - `ps:type` (aliases `ps:resize`, `dyno:resize`) now reads and resizes the dyno formation through `@heroku/sdk` (`platform.formation.list`, `platform.dyno.scale`) and detects shielded spaces via `platform.app.isShielded` instead of raw `this.heroku.*` calls. These requests previously sent no explicit `Accept` header (`application/vnd.heroku+json; version=3`) and now default to `application/vnd.heroku+json; version=3.sdk`; the schemas are byte-identical, so the rendered tables and the Eco cost message are unchanged.
