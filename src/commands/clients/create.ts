@@ -1,3 +1,5 @@
+import type {OauthClient} from '@heroku/types/3.sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {Args, ux} from '@oclif/core'
@@ -11,17 +13,20 @@ export default class ClientsCreate extends Command {
     redirect_uri: Args.string({description: 'redirect URL of the OAuth client', required: true}),
   }
   static description = 'create a new OAuth client'
+  static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:create "Amazing" https://amazing-client.herokuapp.com/auth/heroku/callback'),
+    color.command('heroku clients:create "Amazing" https://amazing-client.herokuapp.com/auth/heroku/callback --json | jq -r .secret'),
   ]
   static flags = {
-    json: flags.boolean({char: 'j', description: 'output in json format'}),
-    shell: flags.boolean({char: 's', description: 'output in shell format'}),
+    shell: flags.boolean({char: 's', description: 'output in shell format, the default (use to override HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
   }
+  // --shell wins over HEROKU_CONTENT_TYPE=json; `exclusive` rejects --shell with --json.
+  static jsonSuppressedBy: Array<keyof typeof ClientsCreate.flags> = ['shell']
 
-  async run() {
+  async run(): Promise<OauthClient> {
     const {platform} = createSDK(this.heroku)
-    const {args, flags} = await this.parse(ClientsCreate)
+    const {args} = await this.parse(ClientsCreate)
 
     const {name, redirect_uri} = args
     validateURL(redirect_uri)
@@ -32,11 +37,10 @@ export default class ClientsCreate extends Command {
 
     ux.action.stop()
 
-    if (flags.json) {
-      this.logJson(client)
-    } else {
-      ux.stdout(`${color.label('HEROKU_OAUTH_ID')}=${color.name(client.id!)}`)
-      ux.stdout(`${color.label('HEROKU_OAUTH_SECRET')}=${color.info(client.secret!)}`)
-    }
+    // Plain KEY=value lines (no color), so the output is safe to eval.
+    this.log(`HEROKU_OAUTH_ID=${client.id}`)
+    this.log(`HEROKU_OAUTH_SECRET=${client.secret}`)
+
+    return client
   }
 }

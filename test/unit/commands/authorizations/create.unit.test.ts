@@ -2,7 +2,6 @@ import type {OauthAuthorization} from '@heroku/types/3.sdk'
 
 import {captureOutput, runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
-import ansis from 'ansis'
 import {expect} from 'chai'
 import * as sinon from 'sinon'
 
@@ -137,12 +136,11 @@ describe('authorizations:create', function () {
       await expectJsonSnapshot<OauthAuthorization>(this, AuthorizationsCreate, ['--description', 'awesome', '--team', 'my-team'])
     })
 
-    // Asserted via runCommand: oclif's parse-error document under --json serializes the whole
-    // parse context (including Config), which isn't a useful thing to pin here.
     it('rejects --short with --json', async function () {
-      const {error} = await runCommand(AuthorizationsCreate, ['--short', '--json'])
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(AuthorizationsCreate, ['--short'])
 
-      expect(ansis.strip(error?.message ?? '')).to.contain('--json=true cannot also be provided when using --short')
+      expect(exitCode).to.equal(2)
+      expect(json.error.message).to.contain('--json=true cannot also be provided when using --short')
       expect(fakePlatform.oauthAuthorization.create.called).to.equal(false)
     })
   })

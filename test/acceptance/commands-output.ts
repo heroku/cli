@@ -83,7 +83,7 @@ ci:rerun                                       rerun tests against current direc
 ci:run                                         run tests against current directory
 clients                                        list your OAuth clients
 clients:create                                 create a new OAuth client
-clients:destroy                                delete client by ID
+clients:destroy                                destroy an OAuth client
 clients:info                                   show details of an oauth client
 clients:rotate                                 rotate OAuth client secret
 clients:update                                 update OAuth client

@@ -22,20 +22,12 @@ export default class AuthorizationsCreate extends Command {
     short: flags.boolean({char: 'S', description: 'only output token (overrides HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
     team: flags.team({description: 'team to create OAuth authorization on'}),
   }
-  // oclif decides JSON mode by calling jsonEnabled() with no arguments, including after
-  // run() returns (to print the result) and in catch(). Parsed flags aren't visible there,
-  // so run() records --short here. --short with --json is rejected by `exclusive`; this
-  // only makes --short win over HEROKU_CONTENT_TYPE=json, so a script gets the bare token.
-  private short = false
-
-  public jsonEnabled(): boolean {
-    return !this.short && super.jsonEnabled()
-  }
+  // --short wins over HEROKU_CONTENT_TYPE=json; `exclusive` rejects --short with --json.
+  static jsonSuppressedBy: Array<keyof typeof AuthorizationsCreate.flags> = ['short']
 
   async run(): Promise<OauthAuthorization> {
     const {platform} = createSDK(this.heroku)
     const {flags} = await this.parse(AuthorizationsCreate)
-    this.short = flags.short
 
     ux.action.start('Creating OAuth Authorization')
 
