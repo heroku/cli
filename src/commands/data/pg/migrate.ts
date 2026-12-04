@@ -51,7 +51,7 @@ export default class DataPgMigrate extends BaseCommand {
   }
   private advancedDatabases: Array<pg.ExtendedAddonAttachment['addon'] & {attachment_names?: string[], info?: InfoResponse}> = []
   private appName: string | undefined
-  private classicDatabases: Array<pg.ExtendedAddonAttachment['addon'] & {attachment_names?: string[], status?: string, version?: string}> = []
+  private classicDatabases: Array<pg.ExtendedAddonAttachment['addon'] & {attachment_names?: string[], following?: string, status?: string, version?: string}> = []
   private extendedLevelsInfo: ExtendedPostgresLevelInfo[] | undefined
   private methodProvidedViaFlag = false
   private migrationTargets: Array<MigrationResponse> = []
@@ -176,7 +176,7 @@ export default class DataPgMigrate extends BaseCommand {
 
     const selectSource = async (): Promise<string> => {
       const choices: Array<DistinctChoice<{database: string}, ListChoiceMap<{database: string}>>> = []
-      for (const database of this.classicDatabases) {
+      for (const database of this.migratableDatabases()) {
         const name = `${color.datastore(database.name)}${this.versionLabel(database.version)} `
           + `as ${database.attachment_names!.map(name => color.attachment(name)).join(', ')}`
         if (this.migrationTargets.some(migration => migration.source_id === database.id && this.isActiveMigration(migration))) {
@@ -474,6 +474,7 @@ export default class DataPgMigrate extends BaseCommand {
     const sourceInfoPromises = Promise.allSettled(classicDatabases.map(async db => {
       const {body} = await this.dataApi.get<PgDatabaseService>(`/client/v11/databases/${db.id}`)
       db.version = body.postgres_version || undefined
+      db.following = body.following || undefined
       db.status = body.info?.find(info => info.name === 'Status')?.values[0]
     }))
     const [migrationResults, infoResults] = await Promise.all([migrationPromises, infoPromises, sourceInfoPromises])
@@ -526,7 +527,7 @@ export default class DataPgMigrate extends BaseCommand {
     // Update our database lists
     await this.refreshDatabasesAndMigrations()
 
-    const pendingMigrations = this.classicDatabases.filter(db => !this.migrationTargets.some(migration => migration.source_id === db.id && this.isActiveMigration(migration)))
+    const pendingMigrations = this.migratableDatabases().filter(db => !this.migrationTargets.some(migration => migration.source_id === db.id && this.isActiveMigration(migration)))
 
     hux.styledHeader('Configured Migrations')
 
@@ -639,6 +640,11 @@ export default class DataPgMigrate extends BaseCommand {
 
   private methodLabel(migration: MigrationResponse): string | undefined {
     return migration.migration_strategy ? migrationMethodLabels[migration.migration_strategy] : undefined
+  }
+
+  // Followers can't be a migration source, the API rejects them. Their leader must be migrated instead.
+  private migratableDatabases(): typeof this.classicDatabases {
+    return this.classicDatabases.filter(db => !db.following)
   }
 
   private printMigrationDetails(migration: MigrationResponse): void {

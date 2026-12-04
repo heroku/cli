@@ -887,6 +887,57 @@ describe('data:pg:migrate', function () {
     })
   })
 
+  describe('configure a database migration on an app with follower databases', function () {
+    afterEach(function () {
+      nock.cleanAll()
+    })
+
+    it('does not offer followers as source databases', async function () {
+      const herokuApi = nock('https://api.heroku.com')
+        .get('/apps/myapp/addon-attachments')
+        .times(2)
+        .reply(200, [
+          targetAdvancedDbAttachment,
+          nonTargetAdvancedDbAttachment,
+          standardDbAttachment,
+          premiumDbAttachment,
+          privateDbAttachment,
+        ])
+      const dataApi = nock('https://api.data.heroku.com')
+        .get(`/data/postgres/v1/${nonTargetAdvancedDbAttachment.addon.id}/migrations`)
+        .times(2)
+        .reply(404, {id: 'not_found', message: 'Add-on not found'})
+        .get(`/data/postgres/v1/${nonTargetAdvancedDbAttachment.addon.id}/info`)
+        .times(2)
+        .reply(200, nonTargetAdvancedDbInfo)
+        .get(`/client/v11/databases/${standardDbAttachment.addon.id}`)
+        .times(2)
+        .reply(200, {postgres_version: '16.4'})
+        .get(`/client/v11/databases/${premiumDbAttachment.addon.id}`)
+        .times(2)
+        .reply(200, {following: 'postgres://leader.example.com/db', postgres_version: '16.4'})
+        .get(`/client/v11/databases/${privateDbAttachment.addon.id}`)
+        .times(2)
+        .reply(200, {postgres_version: '16.4'})
+      replyWithTargetMigration(dataApi, {}, 2)
+
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\u001B[A\n', // Select source database: > Go back
+        '\u001B[A\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      herokuApi.done()
+      dataApi.done()
+      expect(error).to.be.undefined
+      const sourceDatabaseList = stdout.match(/(?<=Select the source database: \(Use arrow keys\)\n)(.*?)(?=Go back)/s)?.[1]
+      expect(sourceDatabaseList).to.contain(`⛁ ${privateDbAttachment.addon.name} v16.4 as PRIVATE_DB`)
+      expect(sourceDatabaseList).not.to.contain(premiumDbAttachment.addon.name)
+    })
+  })
+
   describe('configure a database migration with a provisioning target database', function () {
     it('allows selecting a target database that is still provisioning', async function () {
       const provisioningAdvancedDbInfo = {...nonTargetAdvancedDbInfo, status: DatabaseStatus.PROVISIONING}
