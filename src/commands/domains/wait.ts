@@ -14,6 +14,10 @@ export default class DomainsWait extends Command {
   }
   static description = 'wait for domain to be active for an app'
   static enableJsonFlag = true
+  static examples = [
+    color.command('heroku domains:wait www.example.com'),
+    color.command("heroku domains:wait --json | jq -r '.[] | [.hostname, .status] | @tsv'"),
+  ]
   static flags = {
     app: flags.app({required: true}),
     remote: flags.remote(),

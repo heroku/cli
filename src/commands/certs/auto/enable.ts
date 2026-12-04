@@ -5,7 +5,7 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {appExtensions, domainExtensions} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
 
-import {formatDomains, withDnsRecordType} from '../../../lib/domains/domains.js'
+import {type DomainWithDnsRecordType, formatDomains, withDnsRecordType} from '../../../lib/domains/domains.js'
 import notify from '../../../lib/notify.js'
 import {createSDK} from '../../../lib/sdk.js'
 import {Domain} from '../../../lib/types/domain.js'
@@ -14,7 +14,7 @@ import {Domain} from '../../../lib/types/domain.js'
  * `dns_record_type` is the record type the DNS table shows for a custom domain; null for Heroku
  * domains and for hostnames it can't classify.
  */
-type AcmEnabled = {app: App; domains: (SdkDomain & {dns_record_type: null | string})[]}
+type AcmEnabled = {app: App; domains: DomainWithDnsRecordType[]}
 
 export default class Enable extends Command {
   static description = 'enable ACM status for an app'

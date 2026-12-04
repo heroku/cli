@@ -184,9 +184,7 @@ describe('domains:add', function () {
     it('returns the created domain', async function () {
       fakePlatform.domain.add.resolves(apexDomain)
 
-      const {stdout} = await expectJsonSnapshot(this, DomainsAdd, ['example.com', '--app', 'myapp'])
-
-      expect(stdout).to.not.contain('Configure your app')
+      await expectJsonSnapshot(this, DomainsAdd, ['example.com', '--app', 'myapp'])
     })
 
     it('returns the final domain with --wait', async function () {
@@ -212,9 +210,11 @@ describe('domains:add', function () {
     })
 
     it('adds the domain without an SNI endpoint, without prompting, when ACM is enabled', async function () {
+      const promptForCertStub = stub(DomainsAdd.prototype, 'promptForCert')
+      let selection: unknown = 'not called'
       fakePlatform.app.info.resolves({acm: true})
       fakePlatform.domain.add.callsFake(async (_app, _hostname, options) => {
-        await options.resolveSniEndpoint([{name: 'cert1', ssl_cert: {}}, {name: 'cert2', ssl_cert: {}}])
+        selection = await options.resolveSniEndpoint([{name: 'cert1', ssl_cert: {}}, {name: 'cert2', ssl_cert: {}}])
         return apexDomain
       })
 
@@ -222,6 +222,8 @@ describe('domains:add', function () {
 
       expect(exitCode).to.equal(undefined)
       expect(json.hostname).to.equal('example.com')
+      expect(selection).to.equal(undefined)
+      expect(promptForCertStub.called).to.equal(false)
     })
 
     it('renders an API error as a JSON error document', async function () {

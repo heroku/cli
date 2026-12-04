@@ -6,13 +6,10 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {ux} from '@oclif/core/ux'
 import {orderBy} from 'natural-orderby'
 
-import {dnsRecordTypeOrNull, withDnsRecordType} from '../../lib/domains/domains.js'
+import {dnsRecordTypeOrNull, type DomainWithDnsRecordType, withDnsRecordType} from '../../lib/domains/domains.js'
 import {createSDK} from '../../lib/sdk.js'
 import parseKeyValue from '../../lib/utils/key-value-parser.js'
 import {huxTableNoWrapOptions} from '../../lib/utils/table-utils.js'
-
-/** An SDK domain plus the record type its DNS needs (see withDnsRecordType). */
-type DomainWithRecordType = SdkDomain & {dns_record_type: null | string}
 
 export default class DomainsIndex extends Command {
   static description = 'list domains for an app'
@@ -31,14 +28,16 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
   static flags = {
     app: flags.app({required: true}),
     columns: flags.string({description: 'only show provided columns (comma-separated)'}),
-    csv: flags.boolean({char: 'c', description: 'output in csv format'}),
+    csv: flags.boolean({char: 'c', description: 'output in csv format', exclusive: ['json']}),
     extended: flags.boolean({char: 'x', description: 'show extra columns'}),
     filter: flags.string({description: 'filter property by partial string matching, ex: name=foo'}),
     'no-wrap': flags.noWrap(),
     remote: flags.remote(),
     sort: flags.string({description: 'sort by property'}),
   }
-  getFilteredDomains = (filterKeyValue: string, domains: Array<Heroku.Domain>) => {
+  // --csv is an output format of its own, so it wins over HEROKU_CONTENT_TYPE=json.
+  static jsonSuppressedBy: Array<keyof typeof DomainsIndex.flags> = ['csv']
+  getFilteredDomains = (filterKeyValue: string, domains: SdkDomain[]) => {
     const filteredInfo = {filteredDomains: domains, size: 0}
     const {key: filterName, value} = parseKeyValue(filterKeyValue)
 
@@ -46,27 +45,15 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
       throw new Error('Filter flag has an invalid value')
     }
 
-    if (filterName === 'Domain Name') {
-      filteredInfo.filteredDomains = domains.filter(domain => domain.hostname!.includes(value))
+    // Each column's text as the table shows it, so an empty cell (a null field) matches nothing.
+    const columnText: Record<string, (domain: SdkDomain) => string> = {
+      'DNS Record Type': domain => dnsRecordTypeOrNull(domain) ?? '',
+      'DNS Target': domain => domain.cname ?? '',
+      'Domain Name': domain => domain.hostname,
+      'SNI Endpoint': domain => domain.sni_endpoint?.name ?? '',
     }
-
-    if (filterName === 'DNS Record Type') {
-      filteredInfo.filteredDomains = domains.filter(domain => {
-        const kind = dnsRecordTypeOrNull(domain) ?? ''
-        return kind.includes(value)
-      })
-    }
-
-    if (filterName === 'DNS Target') {
-      filteredInfo.filteredDomains = domains.filter(domain => domain.cname!.includes(value))
-    }
-
-    if (filterName === 'SNI Endpoint') {
-      filteredInfo.filteredDomains = domains.filter(domain => {
-        if (!domain.sni_endpoint) domain.sni_endpoint = ''
-        return domain.sni_endpoint!.includes(value)
-      })
-    }
+    const text = columnText[filterName]
+    if (text) filteredInfo.filteredDomains = domains.filter(domain => text(domain).includes(value))
 
     filteredInfo.size = filteredInfo.filteredDomains.length
     return filteredInfo
@@ -174,7 +161,7 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
     return confirm({default: false, message: `Display all ${customDomains.length} domains?`, theme: {prefix: '', style: {defaultAnswer: () => '(Y/N)'}}})
   }
 
-  async run(): Promise<DomainWithRecordType[]> {
+  async run(): Promise<DomainWithDnsRecordType[]> {
     const {flags} = await this.parse(DomainsIndex)
     const {platform} = createSDK(this.heroku)
     const sdkDomains = await platform.domain.list(flags.app)
@@ -182,16 +169,15 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
     const result = sdkDomains.map(domain => withDnsRecordType(domain))
     if (this.jsonEnabled()) return result
 
-    const domains = sdkDomains as Heroku.Domain[]
-    const herokuDomain = domains.find((domain: Heroku.Domain) => domain.kind === 'heroku')
-    let customDomains = domains.filter((domain: Heroku.Domain) => domain.kind === 'custom')
+    const herokuDomain = sdkDomains.find(domain => domain.kind === 'heroku')
+    let customDomains = sdkDomains.filter(domain => domain.kind === 'custom')
 
     if (flags.filter) {
       customDomains = this.getFilteredDomains(flags.filter, customDomains).filteredDomains
     }
 
     this.log(hux.styledHeader(`${color.app(flags.app)} Heroku Domain`))
-    this.log(herokuDomain ? color.info(herokuDomain.hostname!) : '')
+    this.log(herokuDomain ? color.info(herokuDomain.hostname) : '')
     if (customDomains.length > 0) {
       this.log()
 
@@ -209,9 +195,9 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
       const sortProperty = flags.sort ? this.mapSortFieldToProperty(flags.sort) : undefined
 
       if (flags.csv) {
-        this.outputCSV(customDomains, tableConfig, sortProperty)
+        this.outputCSV(customDomains as Heroku.Domain[], tableConfig, sortProperty)
       } else {
-        this.log(hux.table(customDomains, tableConfig, {
+        this.log(hux.table(customDomains as Heroku.Domain[], tableConfig, {
           ...huxTableNoWrapOptions(flags['no-wrap']),
           sort: flags.sort,
         }))

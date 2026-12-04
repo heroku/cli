@@ -16,6 +16,14 @@ type FakePlatform = {
   domain: {list: SinonStub}
 }
 
+/** The Domain Name column of the Custom Domains table, top to bottom. */
+function customHostnames(stdout: string): string[] {
+  const start = stdout.indexOf('Custom Domains')
+  if (start === -1) return []
+  const rows = stdout.slice(start).split('\n').slice(1).map(line => line.trim()).filter(line => line && !line.startsWith('─'))
+  return rows.slice(1).map(row => row.split(/\s+/)[0])
+}
+
 function buildFakePlatform(): FakePlatform {
   return {
     domain: {list: stub()},
@@ -204,16 +212,137 @@ describe('domains', function () {
     expect(removeAllWhitespace(stdout)).to.contain(removeAllWhitespace('example.co.nl ALIAS/ANAME nl-target.herokudns.com'))
   })
 
-  it('filters only the custom domains', async function () {
+  describe('--filter', function () {
+    it('matches only custom domains', async function () {
+      fakePlatform.domain.list.resolves(domainList)
+
+      // The Heroku domain matches this, but it isn't a custom domain, so the table doesn't show.
+      const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--filter', 'Domain Name=herokuapp'])
+
+      expect(stdout).to.contain(herokuDomain.hostname)
+      expect(stdout).to.not.contain('Custom Domains')
+    })
+
+    it('matches the DNS record type the table shows', async function () {
+      fakePlatform.domain.list.resolves(domainList)
+
+      const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--filter', 'DNS Record Type=ALIAS'])
+
+      expect(customHostnames(stdout)).to.deep.equal([apexDomain.hostname, publicSuffixApexDomain.hostname])
+    })
+
+    it('matches the SNI endpoint name, skipping domains without one', async function () {
+      fakePlatform.domain.list.resolves(domainList)
+
+      const {error, stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--filter', 'SNI Endpoint=tokyo'])
+
+      expect(error).to.equal(undefined)
+      expect(customHostnames(stdout)).to.deep.equal([wwwDomain.hostname])
+    })
+
+    it('matches the DNS target, skipping domains without one', async function () {
+      const noTarget = {
+        ...apexDomain, cname: null, hostname: 'no-target.example.com', id: '1a2b3c4d-0000-4000-8000-000000000009',
+      }
+      fakePlatform.domain.list.resolves([...domainList, noTarget])
+
+      const {error, stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--filter', 'DNS Target=www-target'])
+
+      expect(error).to.equal(undefined)
+      expect(customHostnames(stdout)).to.deep.equal([wwwDomain.hostname])
+    })
+
+    it('doesn\'t change the domain records', async function () {
+      const domains = structuredClone(domainList)
+      fakePlatform.domain.list.resolves(domains)
+
+      await runCommand(DomainsIndex, ['--app', 'myapp', '--filter', 'SNI Endpoint=tokyo'])
+
+      expect(domains).to.deep.equal(domainList)
+    })
+  })
+
+  it('shows an empty DNS Record Type cell for a hostname it can\'t classify', async function () {
+    const unclassifiable = {...apexDomain, cname: 'localhost-target.herokudns.com', hostname: 'localhost'}
+    fakePlatform.domain.list.resolves([herokuDomain, unclassifiable])
+
+    const {error, stdout} = await runCommand(DomainsIndex, ['--app', 'myapp'])
+
+    expect(error).to.equal(undefined)
+    expect(removeAllWhitespace(stdout)).to.contain(removeAllWhitespace('localhost localhost-target.herokudns.com'))
+  })
+
+  it('sorts by --sort', async function () {
     fakePlatform.domain.list.resolves(domainList)
 
-    const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--filter', 'DNS Record Type=ALIAS'])
+    const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--sort', 'Domain Name'])
+
+    // API order is www, example.com, example.co.nl.
+    expect(customHostnames(stdout)).to.deep.equal([publicSuffixApexDomain.hostname, apexDomain.hostname, wwwDomain.hostname])
+  })
+
+  it('shows only the --columns given', async function () {
+    fakePlatform.domain.list.resolves(domainList)
+
+    const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--columns', 'Domain Name'])
     const customSection = stdout.slice(stdout.indexOf('Custom Domains'))
 
-    expect(customSection).to.contain('example.com')
-    expect(customSection).to.contain('example.co.nl')
-    expect(customSection).to.not.contain('www.example.com')
-    expect(customSection).to.not.contain(herokuDomain.hostname)
+    expect(customSection).to.contain('Domain Name')
+    expect(customSection).to.not.contain('DNS Target')
+    expect(customSection).to.not.contain(wwwDomain.cname)
+  })
+
+  describe('--csv', function () {
+    const csv = [
+      'Domain Name,DNS Record Type,DNS Target,SNI Endpoint',
+      'www.example.com,CNAME,www-target.herokudns.com,tokyo-1234',
+      'example.com,ALIAS/ANAME,apex-target.herokudns.com,',
+      'example.co.nl,ALIAS/ANAME,nl-target.herokudns.com,',
+    ].join('\n')
+
+    it('prints the custom domains as CSV', async function () {
+      fakePlatform.domain.list.resolves(domainList)
+
+      const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--csv'])
+
+      expect(stdout).to.contain(csv)
+    })
+
+    it('prints CSV when HEROKU_CONTENT_TYPE=json is set', async function () {
+      fakePlatform.domain.list.resolves(domainList)
+      const previous = process.env.HEROKU_CONTENT_TYPE
+      process.env.HEROKU_CONTENT_TYPE = 'json'
+
+      try {
+        const {stdout} = await runCommand(DomainsIndex, ['--app', 'myapp', '--csv'])
+
+        expect(stdout).to.contain(csv)
+      } finally {
+        if (previous === undefined) delete process.env.HEROKU_CONTENT_TYPE
+        else process.env.HEROKU_CONTENT_TYPE = previous
+      }
+    })
+
+    it('can\'t be used with --json', async function () {
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(DomainsIndex, ['--app', 'myapp', '--csv'])
+
+      expect(exitCode).to.equal(2)
+      expect(json.error.message).to.contain('--json=true cannot also be provided when using --csv')
+      expect(fakePlatform.domain.list.called).to.equal(false)
+    })
+  })
+
+  it('shows only the Heroku domain when the over-100 prompt is declined', async function () {
+    // eslint-disable-next-line unicorn/no-new-array
+    fakePlatform.domain.list.resolves([herokuDomain, ...new Array(101).fill(apexDomain)])
+    confirmStub.resolves(false)
+
+    const {error, stdout} = await runCommand(DomainsIndex, ['--app', 'myapp'])
+
+    expect(error).to.equal(undefined)
+    expect(confirmStub.calledOnce).to.equal(true)
+    expect(stdout).to.contain(herokuDomain.hostname)
+    expect(stdout).to.not.contain('Custom Domains')
   })
 
   it('rejects -j', async function () {
@@ -242,7 +371,7 @@ describe('domains', function () {
 
       const plain = await runCommandJson(DomainsIndex, ['--app', 'myapp'])
       const shaped = await runCommandJson(DomainsIndex, [
-        '--app', 'myapp', '--filter', 'Domain Name=www', '--sort', 'Domain Name', '--columns', 'Domain Name', '--csv', '--extended', '--no-wrap',
+        '--app', 'myapp', '--filter', 'Domain Name=www', '--sort', 'Domain Name', '--columns', 'Domain Name', '--extended', '--no-wrap',
       ])
 
       expect(shaped.exitCode).to.equal(undefined)

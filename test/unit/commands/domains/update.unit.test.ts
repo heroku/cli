@@ -59,7 +59,10 @@ describe('domains:update', function () {
     const {error, stderr} = await runCommand(DomainsUpdate, ['example.com', '--cert', 'nope', '--app', 'myapp'])
 
     expect(error?.message).to.equal("Couldn't find that SNI endpoint.")
+    // The API error itself, not a ux.error wrapper: oclif exits 1 for it, where ux.error exited 2.
+    expect(error).to.not.have.nested.property('oclif.exit')
     expect(stderr).to.contain('Updating example.com to use nope certificate...')
+    expect(stderr).to.not.contain('done')
   })
 
   describe('--json', function () {

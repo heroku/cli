@@ -12,7 +12,10 @@ export default class DomainsUpdate extends Command {
   }
   static description = 'update a domain to use a different SSL certificate on an app'
   static enableJsonFlag = true
-  static examples = [`${color.command('heroku domains:update www.example.com --cert mycert')}`]
+  static examples = [
+    color.command('heroku domains:update www.example.com --cert mycert'),
+    color.command("heroku domains:update www.example.com --cert mycert --json | jq -r '.sni_endpoint.name'"),
+  ]
   static flags = {
     app: flags.app({required: true}),
     cert: flags.string({

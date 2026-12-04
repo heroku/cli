@@ -1,3 +1,5 @@
+import type {Domain as SdkDomain} from '@heroku/types/3.sdk'
+
 import * as Heroku from '@heroku-cli/schema'
 import {color, hux} from '@heroku/heroku-cli-util'
 import {parse} from 'tldts'
@@ -33,8 +35,14 @@ export function formatDomains(domains: Required<Heroku.Domain>[], message: strin
   ].join('\n')
 }
 
+/** The DNS record a custom domain needs: CNAME for a subdomain, ALIAS/ANAME for a root domain. */
+export type DnsRecordType = 'ALIAS/ANAME' | 'CNAME'
+
+/** A domain with the `dns_record_type` field, the `--json` shape shared by the domains and certs commands. */
+export type DomainWithDnsRecordType<T extends Pick<Heroku.Domain, 'hostname' | 'kind'> = SdkDomain> = T & {dns_record_type: DnsRecordType | null}
+
 /** The DNS record type a custom domain needs: CNAME for a subdomain, ALIAS/ANAME for a root domain. */
-export function dnsRecordType(domain: Pick<Heroku.Domain, 'hostname'> & {hostname: string}) {
+export function dnsRecordType(domain: Pick<Heroku.Domain, 'hostname'> & {hostname: string}): DnsRecordType {
   // Wildcard domains (*.example.com) are always treated as subdomains (CNAME)
   // This must be checked before parsing since wildcards aren't valid hostnames
   if (domain.hostname.includes('*')) {
@@ -56,7 +64,7 @@ export function dnsRecordType(domain: Pick<Heroku.Domain, 'hostname'> & {hostnam
 }
 
 /** dnsRecordType for a custom domain; null for a Heroku domain (no DNS to configure) or a hostname it can't classify. */
-export function dnsRecordTypeOrNull(domain: Pick<Heroku.Domain, 'hostname' | 'kind'>): null | string {
+export function dnsRecordTypeOrNull(domain: Pick<Heroku.Domain, 'hostname' | 'kind'>): DnsRecordType | null {
   if (domain.kind !== 'custom' || !domain.hostname) return null
   try {
     return dnsRecordType({hostname: domain.hostname})
@@ -65,7 +73,7 @@ export function dnsRecordTypeOrNull(domain: Pick<Heroku.Domain, 'hostname' | 'ki
   }
 }
 
-/** The domain with `dns_record_type` added, the `--json` shape shared by the domains and certs commands. */
-export function withDnsRecordType<T extends Pick<Heroku.Domain, 'hostname' | 'kind'>>(domain: T): T & {dns_record_type: null | string} {
+/** The domain with `dns_record_type` added. */
+export function withDnsRecordType<T extends Pick<Heroku.Domain, 'hostname' | 'kind'>>(domain: T): DomainWithDnsRecordType<T> {
   return {...domain, dns_record_type: dnsRecordTypeOrNull(domain)}
 }

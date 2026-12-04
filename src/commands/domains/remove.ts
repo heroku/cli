@@ -12,7 +12,10 @@ export default class DomainsRemove extends Command {
   }
   static description = 'remove a domain from an app'
   static enableJsonFlag = true
-  static examples = [`${color.command('heroku domains:remove www.example.com')}`]
+  static examples = [
+    color.command('heroku domains:remove www.example.com'),
+    color.command("heroku domains:remove www.example.com --json | jq -r '.hostname'"),
+  ]
   static flags = {
     app: flags.app({required: true}),
     remote: flags.remote(),

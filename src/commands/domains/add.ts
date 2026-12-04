@@ -27,7 +27,10 @@ export default class DomainsAdd extends Command {
   ]
   static flags = {
     app: flags.app({required: true}),
-    cert: flags.string({char: 'c', description: 'the name of the SSL cert you want to use for this domain'}),
+    cert: flags.string({
+      char: 'c',
+      description: 'the name of the SSL cert you want to use for this domain. Required with --json when the app has more than one SNI endpoint and ACM is off',
+    }),
     remote: flags.remote(),
     wait: flags.boolean(),
   }
@@ -79,8 +82,6 @@ export default class DomainsAdd extends Command {
   }
 
   async run(): Promise<Domain> {
-    const inquirer = await lazyModuleLoader.loadInquirer()
-
     const {args, flags} = await this.parse(DomainsAdd)
     const {hostname} = args
 
@@ -113,6 +114,7 @@ export default class DomainsAdd extends Command {
         }
 
         ux.action.stop('resolving SNI endpoint')
+        const inquirer = await lazyModuleLoader.loadInquirer()
         const certSelection = await this.certSelect(certs, inquirer)
         ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
 
