@@ -14,7 +14,12 @@ describe('escapeControlCharacters', function () {
     ['c1\u009B', String.raw`c1\u009b`],
     ['bidi\u202Eevil', String.raw`bidi\u202eevil`],
     ['isolate\u2066x\u2069', String.raw`isolate\u2066x\u2069`],
+    ['mark\u200Ex\u200F\u061C', String.raw`mark\u200ex\u200f\u061c`],
+    ['zero\u200Bwidth\u200D\u2060\uFEFF', String.raw`zero\u200bwidth\u200d\u2060\ufeff`],
+    ['line\u2028para\u2029', String.raw`line\u2028para\u2029`],
+    ['tag\u{E0041}\u{E007F}', String.raw`tag\u{e0041}\u{e007f}`],
     ['unicode é ✓', 'unicode é ✓'],
+    ['emoji 👍', 'emoji 👍'],
   ]) {
     it(`escapes ${JSON.stringify(input)}`, function () {
       expect(escapeControlCharacters(input)).to.equal(expected)

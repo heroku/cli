@@ -3,6 +3,7 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {HerokuSDK} from '@heroku/sdk'
 import {Args, ux} from '@oclif/core'
 
+import {escapeControlCharacters} from '../../lib/config/escape.js'
 import {parse, quote} from '../../lib/config/quote.js'
 import {EditorFactory} from '../../lib/config/util.js'
 import {lazyModuleLoader} from '../../lib/lazy-module-loader.js'
@@ -137,11 +138,11 @@ function showDiff(from: Config, to: Config, _: any) {
   for (const k of allKeys(from, to, _)) {
     if (from[k] === to[k]) continue
     if (k in from) {
-      ux.stdout(color.red(`- ${k}=${quote(from[k])}`))
+      ux.stdout(color.red(`- ${escapeControlCharacters(`${k}=${quote(from[k])}`)}`))
     }
 
     if (k in to) {
-      ux.stdout(color.green(`+ ${k}=${quote(to[k])}`))
+      ux.stdout(color.green(`+ ${escapeControlCharacters(`${k}=${quote(to[k])}`)}`))
     }
   }
 }
