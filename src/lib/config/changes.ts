@@ -1,11 +1,9 @@
-import type {HerokuSDK} from '@heroku/sdk'
 import type {ConfigVar, Release} from '@heroku/types/3.sdk'
 
 import {color, hux} from '@heroku/heroku-cli-util'
 
+import {escapeControlCharacters} from './escape.js'
 import {quote} from './quote.js'
-
-type Platform = HerokuSDK['platform']
 
 /** The releases around a config update: the newest one before it, and the newest one after it. */
 export interface ConfigReleases {
@@ -13,22 +11,6 @@ export interface ConfigReleases {
   after?: Release
   /** The newest release before the update, or undefined if it couldn't be read. */
   before?: Release
-}
-
-/**
- * The app's newest release, or undefined when the app has none or the lookup fails. Config
- * commands use it only to label their output, so a failed lookup mustn't fail a command whose
- * update already landed.
- */
-export async function latestRelease(platform: Platform, app: string): Promise<Release | undefined> {
-  try {
-    const [release] = await platform
-      .withHeaders({Range: 'version ..; order=desc,max=1'})
-      .release.list(app)
-    return release
-  } catch {
-    return undefined
-  }
 }
 
 /**
@@ -101,7 +83,8 @@ function header({after, before}: ConfigReleases): string {
  * The changes an update made to `keys`, as diff lines under a header naming the releases before and
  * after it: `- KEY=old` in red, `+ KEY=new` in green, and `  KEY=value` for a key left unchanged.
  * Values are quoted as `config --shell` and `config:edit` quote them, so a multi-line value stays on
- * one line. A closing line says when the new values take effect.
+ * one line, and control characters are escaped (see {@link escapeControlCharacters}). A closing line
+ * says when the new values take effect.
  */
 export interface ConfigChange {
   /** The app's config vars after the update. */
@@ -115,6 +98,10 @@ export interface ConfigChange {
   releases: ConfigReleases
 }
 
+function line(key: string, value: string): string {
+  return escapeControlCharacters(`${key}=${quote(value)}`)
+}
+
 export function formatConfigChanges({after, before, created, keys, releases}: ConfigChange): string {
   const unique = [...new Set(keys)]
   if (!created) {
@@ -126,12 +113,12 @@ export function formatConfigChanges({after, before, created, keys, releases}: Co
     const was = configValue(before, key)
     const now = configValue(after, key)
     if (was === now) {
-      if (now !== undefined) lines.push(`  ${key}=${quote(now)}`)
+      if (now !== undefined) lines.push(`  ${line(key, now)}`)
       continue
     }
 
-    if (was !== undefined) lines.push(color.red(`- ${key}=${quote(was)}`))
-    if (now !== undefined) lines.push(color.green(`+ ${key}=${quote(now)}`))
+    if (was !== undefined) lines.push(color.red(`- ${line(key, was)}`))
+    if (now !== undefined) lines.push(color.green(`+ ${line(key, now)}`))
   }
 
   return [hux.styledHeader(header(releases)), ...lines, '', restartNote(releases)].join('\n')

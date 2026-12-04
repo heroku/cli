@@ -56,6 +56,33 @@ RACK_ENV=production
 `)
   })
 
+  it('escapes control characters in the values it shows', async function () {
+    fakePlatform.configVar.infoForApp.resolves({BANNER: '\u001B[2Jhi'})
+
+    const {stdout} = await runCommand(ConfigIndex, ['--app=myapp'], undefined, {stripAnsi: false})
+
+    expect(stdout).to.include(String.raw`\u001b[2Jhi`)
+    expect(stdout).to.not.include('\u001B[2J')
+  })
+
+  it('prints --shell lines for names a shell can\'t set, and warns about them', async function () {
+    fakePlatform.configVar.infoForApp.resolves({'1ST': 'a', FOO: 'b', 'MY-VAR': 'c'})
+
+    const {stderr, stdout} = await runCommand(ConfigIndex, ['--app=myapp', '--shell'])
+
+    expect(stdout).to.equal('1ST=a\nFOO=b\nMY-VAR=c\n')
+    expect(ansis.strip(stderr)).to.include("1ST, MY-VAR aren't valid shell variable names.")
+  })
+
+  it('keeps control characters in --shell values', async function () {
+    fakePlatform.configVar.infoForApp.resolves({TAB: 'a\u001Bb'})
+
+    const {stderr, stdout} = await runCommand(ConfigIndex, ['--app=myapp', '--shell'], undefined, {stripAnsi: false})
+
+    expect(stdout).to.equal('TAB=a\u001Bb\n')
+    expect(stderr).to.equal('')
+  })
+
   it('no longer accepts -j', async function () {
     const {error} = await runCommand(ConfigIndex, ['--app=myapp', '-j'])
 

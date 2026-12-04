@@ -5,10 +5,9 @@ import * as color from '@heroku/heroku-cli-util/color'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
-import {
-  createdRelease, formatConfigChanges, latestRelease, releaseStatus,
-} from '../../lib/config/changes.js'
+import {createdRelease, formatConfigChanges, releaseStatus} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
+import {latestRelease} from '../../lib/releases/releases.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc

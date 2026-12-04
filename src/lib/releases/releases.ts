@@ -3,6 +3,22 @@ import {Release} from '@heroku/types/3.sdk'
 
 type Platform = HerokuSDK['platform']
 
+/**
+ * The app's newest release, or undefined when the app has none or the lookup fails. It's meant for
+ * labeling output after a change, such as `config:set` naming the release it created: by then the
+ * change has landed, so a failed lookup mustn't fail the command.
+ */
+export async function latestRelease(platform: Platform, app: string): Promise<Release | undefined> {
+  try {
+    const [release] = await platform
+      .withHeaders({Range: 'version ..; order=desc,max=1'})
+      .release.list(app)
+    return release
+  } catch {
+    return undefined
+  }
+}
+
 export const findRelease = async function (platform: Platform, app: string, search: (releases: Release[]) => Release) {
   const releases = await platform
     .withHeaders({Range: 'version ..; max=10, order=desc'})

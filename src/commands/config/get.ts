@@ -3,17 +3,24 @@ import type {ConfigVar} from '@heroku/types/3.sdk'
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {Args} from '@oclif/core'
+import tsheredoc from 'tsheredoc'
 
 import {configValue} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
-import {quote} from '../../lib/config/quote.js'
+import {quote, shellNameWarning} from '../../lib/config/quote.js'
 import {createSDK} from '../../lib/sdk.js'
+
+const heredoc = tsheredoc
 
 export class ConfigGet extends Command {
   static args = {
     KEY: Args.string({description: 'key name of the config var value', required: true}),
   }
-  static description = 'display one or more config values for an app'
+  static description = heredoc`
+    display one or more config values for an app
+
+    Values are printed exactly as they're set, so the output can be used in scripts. With --shell, each one is printed as a KEY=value line with the value quoted for a POSIX shell. See config --help.
+  `
   static enableJsonFlag = true
   static examples = [
     `${color.command('heroku config:get RAILS_ENV')}
@@ -43,6 +50,9 @@ production`,
       const value = configValue(config, key) ?? ''
       this.log(flags.shell ? `${key}=${quote(value)}` : value)
     }
+
+    const warning = flags.shell ? shellNameWarning(keys) : undefined
+    if (warning) this.warn(warning)
 
     // The app's config vars, restricted to the requested keys. Keys that aren't set are omitted.
     return Object.fromEntries(keys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]))

@@ -61,6 +61,31 @@ describe('config:get', function () {
     expect(stdout).to.equal('\n')
   })
 
+  it('prints a value exactly as it is set, control characters and all', async function () {
+    fakePlatform.configVar.infoForApp.resolves({BANNER: '\u001B[2Jhi'})
+
+    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', 'BANNER'], undefined, {stripAnsi: false})
+
+    expect(stdout).to.equal('\u001B[2Jhi\n')
+  })
+
+  it('warns when a --shell name can\'t be set by a shell', async function () {
+    fakePlatform.configVar.infoForApp.resolves({'MY-VAR': 'c'})
+
+    const {stderr, stdout} = await runCommand(ConfigGet, ['--app=myapp', '--shell', 'MY-VAR'])
+
+    expect(stdout).to.equal('MY-VAR=c\n')
+    expect(ansis.strip(stderr)).to.include("MY-VAR isn't a valid shell variable name.")
+  })
+
+  it('doesn\'t warn about names without --shell', async function () {
+    fakePlatform.configVar.infoForApp.resolves({'MY-VAR': 'c'})
+
+    const {stderr} = await runCommand(ConfigGet, ['--app=myapp', 'MY-VAR'])
+
+    expect(stderr).to.equal('')
+  })
+
   it('no longer accepts -j', async function () {
     const {error} = await runCommand(ConfigGet, ['--app=myapp', '-j', 'RACK_ENV'])
 

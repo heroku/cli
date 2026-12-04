@@ -4,7 +4,8 @@ import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
 import tsheredoc from 'tsheredoc'
 
-import {quote} from '../../lib/config/quote.js'
+import {escapeControlCharacters} from '../../lib/config/escape.js'
+import {quote, shellNameWarning} from '../../lib/config/quote.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
@@ -14,9 +15,13 @@ export class ConfigIndex extends Command {
     display the config vars for an app
 
     These are the values in the app's latest release. Dynos that haven't restarted on that release yet still use the previous values.
+
+    With --shell, each config var is printed as a KEY=value line, with the value quoted for a POSIX shell. The output works as a .env file, or can be loaded into a shell with eval. Config var names can contain -, ., :, [ and ], or start with a digit. A shell can't set those names, so the command warns about them, but still prints them for .env loaders.
   `
   static enableJsonFlag = true
   static examples = [
+    color.command('heroku config --shell > .env'),
+    color.command('set -a; eval "$(heroku config --shell)"; set +a'),
     color.command('heroku config --json | jq -r .DATABASE_URL'),
   ]
   static flags = {
@@ -34,9 +39,11 @@ export class ConfigIndex extends Command {
     const config = await platform.configVar.infoForApp(flags.app)
     if (flags.shell) {
       for (const [k, v] of Object.entries(config)) this.log(`${k}=${quote(v)}`)
+      const warning = shellNameWarning(Object.keys(config))
+      if (warning) this.warn(warning)
     } else {
       this.log(hux.styledHeader(`${color.app(flags.app)} Config Vars`))
-      const coloredConfig = Object.fromEntries(Object.entries(config).map(([key, value]) => [color.name(key), value]))
+      const coloredConfig = Object.fromEntries(Object.entries(config).map(([key, value]) => [color.name(key), escapeControlCharacters(value)]))
       this.log(hux.styledObject(coloredConfig))
     }
 

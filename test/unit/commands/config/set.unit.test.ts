@@ -130,6 +130,16 @@ describe('config:set', function () {
     expect(ansis.strip(stdout)).to.include(String.raw`+ SSL_KEY="-----BEGIN PRIVATE KEY-----\nMIIEvQ\n-----END PRIVATE KEY-----"`)
   })
 
+  it('escapes control characters in the values it shows', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, BANNER: '\u001B[2Jhi'})
+
+    const {stdout} = await runCommand(ConfigSet, ['BANNER=\u001B[2Jhi', '--app', 'myapp'], undefined, {stripAnsi: false})
+
+    expect(stdout).to.include(String.raw`+ BANNER='\u001b[2Jhi'`)
+    expect(stdout).to.not.include('\u001B[2J')
+    expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {BANNER: '\u001B[2Jhi'})).to.equal(true)
+  })
+
   it('sets a config var with an "=" in it', async function () {
     fakePlatform.configVar.update.resolves({...configBefore, RACK_ENV: 'production=foo'})
 
