@@ -1,0 +1,10 @@
+{
+  "config:get --json returns the requested config var": {
+    "RACK_ENV": "production"
+  },
+  "config:get --json returns the requested config vars, keeping empty values and omitting ones that aren't set": {
+    "EMPTY_VAR": "",
+    "RACK_ENV": "production"
+  },
+  "config:get --json returns {} when none of the requested config vars are set": {}
+}

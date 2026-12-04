@@ -25,7 +25,12 @@ $ heroku COMMAND --prompt
 $ heroku config:set --prompt
 Enter key: DATABASE_URL
 Enter value: postgres://...
-Setting DATABASE_URL and restarting example-app... done
+Setting DATABASE_URL on example-app... done, v10
+=== Changes from v9 to v10
+
++ DATABASE_URL='postgres://...'
+
+Running dynos keep the v9 values until they restart on v10, which happens automatically.
 ```
 
 ## Additional Reading

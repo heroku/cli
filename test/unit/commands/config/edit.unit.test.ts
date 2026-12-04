@@ -144,5 +144,19 @@ describe('config:edit', function () {
         expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {FIRST: 'a', SECOND: '2'})).to.be.true
       })
     })
+
+    describe('showing the changes', function () {
+      it('escapes control characters in the values it shows', async function () {
+        editedConfig = 'BANNER=plain\n'
+        fakePlatform.configVar.infoForApp.resolves({BANNER: '\u001B[2Jhi'})
+        fakePlatform.configVar.update.resolves({BANNER: 'plain'})
+
+        const {stdout} = await runCommand(Cmd, ['--app=myapp'], undefined, {stripAnsi: false})
+
+        expect(stdout).to.include(String.raw`- BANNER='\u001b[2Jhi'`)
+        expect(stdout).to.not.include('\u001B[2J')
+        expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {BANNER: 'plain'})).to.be.true
+      })
+    })
   })
 })

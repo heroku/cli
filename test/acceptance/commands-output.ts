@@ -90,7 +90,7 @@ clients:update                                 update OAuth client
 commands                                       list all heroku commands.
 config                                         display the config vars for an app
 config:edit                                    interactively edit config vars
-config:get                                     display a single config value for an app
+config:get                                     display one or more config values for an app
 config:remove                                  unset one or more config vars
 config:set                                     set one or more config vars
 config:unset                                   unset one or more config vars
