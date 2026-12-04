@@ -20,7 +20,8 @@ type FakePlatform = {
 function customHostnames(stdout: string): string[] {
   const start = stdout.indexOf('Custom Domains')
   if (start === -1) return []
-  const rows = stdout.slice(start).split('\n').slice(1).map(line => line.trim()).filter(line => line && !line.startsWith('─'))
+  // The separator row is box-drawing (─) on a Unicode terminal and ASCII (-) in CI.
+  const rows = stdout.slice(start).split('\n').slice(1).map(line => line.trim()).filter(line => line && !/^[─-]+$/.test(line))
   return rows.slice(1).map(row => row.split(/\s+/)[0])
 }
 
