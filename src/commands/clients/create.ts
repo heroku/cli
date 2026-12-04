@@ -16,24 +16,17 @@ export default class ClientsCreate extends Command {
   static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:create "Amazing" https://amazing-client.herokuapp.com/auth/heroku/callback'),
+    color.command('heroku clients:create "Amazing" https://amazing-client.herokuapp.com/auth/heroku/callback --json | jq -r .secret'),
   ]
   static flags = {
-    shell: flags.boolean({char: 's', description: 'output in shell format (overrides HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
+    shell: flags.boolean({char: 's', description: 'output in shell format, the default (use to override HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
   }
-  // oclif decides JSON mode by calling jsonEnabled() with no arguments, including after
-  // run() returns (to print the result) and in catch(). Parsed flags aren't visible there,
-  // so run() records --shell here. --shell with --json is rejected by `exclusive`; this
-  // only makes --shell win over HEROKU_CONTENT_TYPE=json.
-  private shell = false
-
-  public jsonEnabled(): boolean {
-    return !this.shell && super.jsonEnabled()
-  }
+  // --shell wins over HEROKU_CONTENT_TYPE=json; `exclusive` rejects --shell with --json.
+  static jsonSuppressedBy: Array<keyof typeof ClientsCreate.flags> = ['shell']
 
   async run(): Promise<OauthClient> {
     const {platform} = createSDK(this.heroku)
-    const {args, flags} = await this.parse(ClientsCreate)
-    this.shell = flags.shell
+    const {args} = await this.parse(ClientsCreate)
 
     const {name, redirect_uri} = args
     validateURL(redirect_uri)
@@ -44,9 +37,9 @@ export default class ClientsCreate extends Command {
 
     ux.action.stop()
 
-    // Shell format is the default human output, so --shell only matters for HEROKU_CONTENT_TYPE=json.
-    this.log(`${color.label('HEROKU_OAUTH_ID')}=${color.name(client.id)}`)
-    this.log(`${color.label('HEROKU_OAUTH_SECRET')}=${color.info(client.secret)}`)
+    // Plain KEY=value lines (no color), so the output is safe to eval.
+    this.log(`HEROKU_OAUTH_ID=${client.id}`)
+    this.log(`HEROKU_OAUTH_SECRET=${client.secret}`)
 
     return client
   }

@@ -14,26 +14,19 @@ export default class ClientsRotate extends Command {
   static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:rotate 36120128-fee7-455e-8b7f-807aee130946'),
+    color.command('heroku clients:rotate 36120128-fee7-455e-8b7f-807aee130946 --shell'),
   ]
   static flags = {
     shell: flags.boolean({char: 's', description: 'output in shell format (overrides HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
   }
-  // oclif decides JSON mode by calling jsonEnabled() with no arguments, including after
-  // run() returns (to print the result) and in catch(). Parsed flags aren't visible there,
-  // so run() records --shell here. --shell with --json is rejected by `exclusive`; this
-  // only makes --shell win over HEROKU_CONTENT_TYPE=json.
-  private shell = false
-
-  public jsonEnabled(): boolean {
-    return !this.shell && super.jsonEnabled()
-  }
+  // --shell wins over HEROKU_CONTENT_TYPE=json; `exclusive` rejects --shell with --json.
+  static jsonSuppressedBy: Array<keyof typeof ClientsRotate.flags> = ['shell']
 
   async run(): Promise<OauthClient> {
     const {platform} = createSDK(this.heroku)
     const {args, flags} = await this.parse(ClientsRotate)
-    this.shell = flags.shell
 
-    ux.action.start(`Updating ${color.name(args.id)}`)
+    ux.action.start(`Rotating secret for ${color.name(args.id)}`)
 
     const client = await platform.oauthClient.rotateCredentials(args.id)
 

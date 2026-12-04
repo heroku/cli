@@ -31,10 +31,11 @@ export default class ClientsUpdate extends Command {
   static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:update 3e304bda-d376-4278-bdea-6d6c08aa1359 --url https://amazing-client.herokuapp.com/auth/heroku/callback'),
+    color.command('heroku clients:update 3e304bda-d376-4278-bdea-6d6c08aa1359 --name "Amazing" --json'),
   ]
   static flags = {
     name: flags.string({char: 'n', description: 'change the client name'}),
-    url: flags.string({description: 'change the client redirect URL'}),
+    url: flags.string({description: 'change the client redirect URL (redirect_uri)'}),
   }
 
   async run(): Promise<OauthClient> {
@@ -44,7 +45,7 @@ export default class ClientsUpdate extends Command {
 
     if (isEmpty(body)) this.error('No changes provided.')
 
-    ux.action.start(`Updating ${color.cyan(args.id)}`)
+    ux.action.start(`Updating ${color.name(args.id)}`)
 
     const client = await platform.oauthClient.update(args.id, body)
 

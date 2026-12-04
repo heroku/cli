@@ -62,6 +62,17 @@ describe('clients:update', function () {
       const {error} = await runCommand(ClientsUpdate, [id])
 
       expect(error?.message).to.equal('No changes provided.')
+      expect(error?.oclif?.exit).to.equal(2)
+      expect(fakePlatform.oauthClient.update.called).to.equal(false)
+    })
+  })
+
+  context('with an insecure url', function () {
+    it('rejects the url before calling the API', async function () {
+      const {error} = await runCommand(ClientsUpdate, [id, '--url', 'http://myapp.com'])
+
+      expect(error?.message).to.contain('Unsupported callback URL')
+      expect(fakePlatform.oauthClient.update.called).to.equal(false)
     })
   })
 
@@ -78,6 +89,12 @@ describe('clients:update', function () {
       await expectJsonError(ClientsUpdate, [id], 'No changes provided.', {exitCode: 2})
 
       expect(fakePlatform.oauthClient.update.called).to.equal(false)
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.oauthClient.update.rejects(new Error('Couldn\'t find that OAuth client.'))
+
+      await expectJsonError(ClientsUpdate, [id, '--name', 'newname'], 'Couldn\'t find that OAuth client.')
     })
   })
 })

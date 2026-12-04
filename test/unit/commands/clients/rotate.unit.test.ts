@@ -8,7 +8,7 @@ import * as sinon from 'sinon'
 
 import ClientsRotate from '../../../../src/commands/clients/rotate.js'
 import {awesomeClient} from '../../../fixtures/clients/fixtures.js'
-import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 import {getConfig} from '../../../helpers/test-instances.js'
 
 type FakePlatform = {
@@ -40,7 +40,7 @@ describe('clients:rotate', function () {
   it('returns the client info', async function () {
     const {stderr, stdout} = await runCommand(ClientsRotate, [id])
 
-    expect(stderr).to.contain('Updating f6e8d969-129f-42d2-854b-c2eca9d5a42e... done\n')
+    expect(stderr).to.contain('Rotating secret for f6e8d969-129f-42d2-854b-c2eca9d5a42e... done\n')
     expect(stdout).to.contain('=== awesome\n')
     expect(stdout).to.contain('id:           f6e8d969-129f-42d2-854b-c2eca9d5a42e\n')
     expect(stdout).to.contain('name:         awesome\n')
@@ -53,7 +53,7 @@ describe('clients:rotate', function () {
     it('returns the client info as shell', async function () {
       const {stderr, stdout} = await runCommand(ClientsRotate, [id, '--shell'])
 
-      expect(stderr).to.contain('Updating f6e8d969-129f-42d2-854b-c2eca9d5a42e... done\n')
+      expect(stderr).to.contain('Rotating secret for f6e8d969-129f-42d2-854b-c2eca9d5a42e... done\n')
       expect(stdout).to.equal('HEROKU_OAUTH_ID=f6e8d969-129f-42d2-854b-c2eca9d5a42e\nHEROKU_OAUTH_SECRET=fake-rotated-secret-9999\n')
     })
   })
@@ -72,13 +72,18 @@ describe('clients:rotate', function () {
       expect(fakePlatform.oauthClient.rotateCredentials.called).to.equal(false)
     })
 
-    // Asserted via runCommand: oclif's parse-error document under --json serializes the whole
-    // parse context (including Config), which isn't a useful thing to pin here.
     it('rejects --shell with --json', async function () {
-      const {error} = await runCommand(ClientsRotate, [id, '--shell', '--json'])
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(ClientsRotate, [id, '--shell'])
 
-      expect(ansis.strip(error?.message ?? '')).to.contain('--json=true cannot also be provided when using --shell')
+      expect(exitCode).to.equal(2)
+      expect(json.error.message).to.contain('--json=true cannot also be provided when using --shell')
       expect(fakePlatform.oauthClient.rotateCredentials.called).to.equal(false)
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.oauthClient.rotateCredentials.rejects(new Error('Couldn\'t find that OAuth client.'))
+
+      await expectJsonError(ClientsRotate, [id], 'Couldn\'t find that OAuth client.')
     })
   })
 

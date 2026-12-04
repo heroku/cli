@@ -10,7 +10,7 @@ export default class ClientsDestroy extends Command {
   static args = {
     id: Args.string({description: 'ID of the OAuth client', required: true}),
   }
-  static description = 'delete client by ID'
+  static description = 'destroy an OAuth client'
   static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:destroy 36120128-fee7-455e-8b7f-807aee130946'),

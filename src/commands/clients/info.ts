@@ -10,28 +10,22 @@ export default class ClientsInfo extends Command {
   static args = {
     id: Args.string({description: 'ID of the OAuth client', required: true}),
   }
-  static description = 'show details of an oauth client'
+  static description = 'show details of an OAuth client'
   static enableJsonFlag = true
   static examples = [
     color.command('heroku clients:info 36120128-fee7-455e-8b7f-807aee130946'),
+    color.command('heroku clients:info 36120128-fee7-455e-8b7f-807aee130946 --shell'),
+    color.command('heroku clients:info 36120128-fee7-455e-8b7f-807aee130946 --json | jq -r .secret'),
   ]
   static flags = {
     shell: flags.boolean({char: 's', description: 'output in shell format (overrides HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
   }
-  // oclif decides JSON mode by calling jsonEnabled() with no arguments, including after
-  // run() returns (to print the result) and in catch(). Parsed flags aren't visible there,
-  // so run() records --shell here. --shell with --json is rejected by `exclusive`; this
-  // only makes --shell win over HEROKU_CONTENT_TYPE=json.
-  private shell = false
-
-  public jsonEnabled(): boolean {
-    return !this.shell && super.jsonEnabled()
-  }
+  // --shell wins over HEROKU_CONTENT_TYPE=json; `exclusive` rejects --shell with --json.
+  static jsonSuppressedBy: Array<keyof typeof ClientsInfo.flags> = ['shell']
 
   async run(): Promise<OauthClient> {
     const {platform} = createSDK(this.heroku)
     const {args, flags} = await this.parse(ClientsInfo)
-    this.shell = flags.shell
 
     const client = await platform.oauthClient.info(args.id)
 

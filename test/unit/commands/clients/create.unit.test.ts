@@ -8,7 +8,7 @@ import * as sinon from 'sinon'
 
 import ClientsCreate from '../../../../src/commands/clients/create.js'
 import {awesomeClient} from '../../../fixtures/clients/fixtures.js'
-import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 import {getConfig} from '../../../helpers/test-instances.js'
 
 type FakePlatform = {
@@ -72,13 +72,18 @@ describe('clients:create', function () {
       expect(fakePlatform.oauthClient.create.called).to.equal(false)
     })
 
-    // Asserted via runCommand: oclif's parse-error document under --json serializes the whole
-    // parse context (including Config), which isn't a useful thing to pin here.
     it('rejects --shell with --json', async function () {
-      const {error} = await runCommand(ClientsCreate, ['awesome', 'https://myapp.com', '--shell', '--json'])
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(ClientsCreate, ['awesome', 'https://myapp.com', '--shell'])
 
-      expect(ansis.strip(error?.message ?? '')).to.contain('--json=true cannot also be provided when using --shell')
+      expect(exitCode).to.equal(2)
+      expect(json.error.message).to.contain('--json=true cannot also be provided when using --shell')
       expect(fakePlatform.oauthClient.create.called).to.equal(false)
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.oauthClient.create.rejects(new Error('Couldn\'t find that OAuth client.'))
+
+      await expectJsonError(ClientsCreate, ['awesome', 'https://myapp.com'], 'Couldn\'t find that OAuth client.')
     })
   })
 

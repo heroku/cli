@@ -7,7 +7,7 @@ import * as sinon from 'sinon'
 
 import ClientsDestroy from '../../../../src/commands/clients/destroy.js'
 import {awesomeClient} from '../../../fixtures/clients/fixtures.js'
-import {expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 
 type FakePlatform = {
   oauthClient: {delete: sinon.SinonStub}
@@ -47,6 +47,12 @@ describe('clients:destroy', function () {
       const {json} = await expectJsonSnapshot<OauthClient>(this, ClientsDestroy, [id])
 
       expect(json).to.deep.equal(awesomeClient)
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.oauthClient.delete.rejects(new Error('Couldn\'t find that OAuth client.'))
+
+      await expectJsonError(ClientsDestroy, [id], 'Couldn\'t find that OAuth client.')
     })
   })
 })

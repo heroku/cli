@@ -10,6 +10,7 @@ export default class ClientsIndex extends Command {
   static enableJsonFlag = true
   static examples = [
     color.command('heroku clients'),
+    color.command("heroku clients --json | jq -r '.[].id'"),
   ]
 
   async run(): Promise<OauthClient[]> {
