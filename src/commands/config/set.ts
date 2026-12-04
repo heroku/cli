@@ -6,11 +6,9 @@ import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
-import {
-  configReleases, createdRelease, formatConfigChanges, releaseStatus,
-} from '../../lib/config/changes.js'
+import {ConfigChange, formatConfigChanges, releaseStatus} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
-import {latestRelease} from '../../lib/releases/releases.js'
+import {configUpdateResult, updateConfigVars} from '../../lib/config/update.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
@@ -68,27 +66,17 @@ Running dynos keep the v10 values until they restart on v11, which happens autom
     const keys = Object.keys(vars)
     ux.action.start(`Setting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)
 
-    let before: ConfigVar
-    let configVar: ConfigVar
-    let previous: Release | undefined
+    let change: ConfigChange
     try {
-      // Read first: once the update lands, the previous values are only in the previous release.
-      [before, previous] = await Promise.all([platform.configVar.infoForApp(flags.app), latestRelease(platform, flags.app)])
-      configVar = await platform.configVar.update(flags.app, vars)
+      change = await updateConfigVars(platform, flags.app, vars)
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error
     }
 
-    const created = createdRelease(keys, before, configVar)
-    const releases = configReleases(previous, await latestRelease(platform, flags.app), created)
-    ux.action.stop(releaseStatus(releases, created))
-    this.log(formatConfigChanges({
-      after: configVar, before, created, keys, releases,
-    }))
+    ux.action.stop(releaseStatus(change.releases, change.created))
+    this.log(formatConfigChanges(change))
     await this.config.runHook('recache', {app: flags.app, type: 'config'})
-    // `release` is the release this update created: omitted when it created none, or when it can't be
-    // told apart from another release (see ConfigReleases).
-    return created && releases.after ? {configVar, release: releases.after} : {configVar}
+    return configUpdateResult(change)
   }
 }

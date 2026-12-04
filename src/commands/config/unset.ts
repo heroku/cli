@@ -6,11 +6,9 @@ import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
-import {
-  configReleases, createdRelease, formatConfigChanges, releaseStatus,
-} from '../../lib/config/changes.js'
+import {ConfigChange, formatConfigChanges, releaseStatus} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
-import {latestRelease} from '../../lib/releases/releases.js'
+import {configUpdateResult, updateConfigVars} from '../../lib/config/update.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
@@ -59,27 +57,16 @@ Running dynos keep the v9 values until they restart on v10, which happens automa
 
     ux.action.start(`Unsetting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)
 
-    let before: ConfigVar
-    let configVar: ConfigVar
-    let previous: Release | undefined
+    let change: ConfigChange
     try {
-      // Read first: once the update lands, the previous values are only in the previous release.
-      [before, previous] = await Promise.all([platform.configVar.infoForApp(flags.app), latestRelease(platform, flags.app)])
-      // body will be like {FOO: null, BAR: null}
-      configVar = await platform.configVar.update(flags.app, Object.fromEntries(keys.map(key => [key, null])))
+      change = await updateConfigVars(platform, flags.app, Object.fromEntries(keys.map(key => [key, null])))
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error
     }
 
-    const created = createdRelease(keys, before, configVar)
-    const releases = configReleases(previous, await latestRelease(platform, flags.app), created)
-    ux.action.stop(releaseStatus(releases, created))
-    this.log(formatConfigChanges({
-      after: configVar, before, created, keys, releases,
-    }))
-    // `release` is the release this update created: omitted when it created none, or when it can't be
-    // told apart from another release (see ConfigReleases).
-    return created && releases.after ? {configVar, release: releases.after} : {configVar}
+    ux.action.stop(releaseStatus(change.releases, change.created))
+    this.log(formatConfigChanges(change))
+    return configUpdateResult(change)
   }
 }
