@@ -45,12 +45,29 @@ describe('config:get', function () {
     expect(fakePlatform.configVar.infoForApp.calledOnceWithExactly('myapp')).to.equal(true)
   })
 
+  it('prints one line per key, in the order given, with an empty line for a key that isn\'t set', async function () {
+    fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
+
+    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', 'RACK_ENV', 'MISSING', 'LANG'])
+
+    expect(stdout).to.equal('production\n\nen_US.UTF-8\n')
+    expect(fakePlatform.configVar.infoForApp.calledOnceWithExactly('myapp')).to.equal(true)
+  })
+
   it('--shell', async function () {
     fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
 
     const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '-s', 'RACK_ENV'])
 
     expect(stdout).to.equal('RACK_ENV=production\n')
+  })
+
+  it('--shell with several keys', async function () {
+    fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
+
+    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '-s', 'LANG', 'RACK_ENV'])
+
+    expect(stdout).to.equal('LANG=en_US.UTF-8\nRACK_ENV=production\n')
   })
 
   it('missing', async function () {

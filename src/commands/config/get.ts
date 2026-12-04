@@ -14,12 +14,12 @@ const heredoc = tsheredoc
 
 export class ConfigGet extends Command {
   static args = {
-    KEY: Args.string({description: 'key name of the config var value', required: true}),
+    KEY: Args.string({description: 'name of the config var to display; pass more than one to display several', required: true}),
   }
   static description = heredoc`
     display one or more config values for an app
 
-    Values are printed exactly as they're set, so the output can be used in scripts. With --shell, each one is printed as a KEY=value line with the value quoted for a POSIX shell. See config --help.
+    Values are printed one per line, in the order the keys are given, with an empty line for a key that isn't set. They're printed exactly as they're set, so the output can be used in scripts. With --shell, each one is printed as a KEY=value line with the value quoted for a POSIX shell. See config --help.
   `
   static enableJsonFlag = true
   static examples = [
