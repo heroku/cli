@@ -63,6 +63,7 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
   - `certs:auto:enable` returns `{app, domains}`. Each domain gains `dns_record_type` (`CNAME` or `ALIAS/ANAME`), the record type its DNS needs; it's `null` for Heroku-managed domains and for hostnames it can't classify.
   - `certs:auto:disable` and `certs:auto:refresh` return the app.
 - `certs:add` gains `--domains <hostnames>`, a comma-separated list of the app's domains to associate the certificate with, instead of the prompt. `--domains ''` associates none. Each hostname must be one of the app's domains and covered by the certificate; otherwise the command fails before uploading anything and names the hostnames that don't qualify.
+- `certs:auto:enable` no longer fails after enabling ACM when a custom domain's hostname can't be classified as a subdomain or root domain; its DNS table shows an empty record type for that domain.
 - `certs:auto --wait` now fails (non-zero exit) when waiting for the certificates fails. Previously it printed `!` and continued, exiting 0.
 - `certs:remove`, `certs:update`, and `certs:auto:disable` list `--confirm` in their help. The flag was already accepted but hidden.
 - `certs:generate` prints its next-step hints through the CLI's logger instead of writing to stderr directly. Without `--json`, they still appear on stderr.
@@ -129,6 +130,18 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 ## Data commands
 - `data:pg:credentials:url` error messages ("no active credentials", "credential isn't active", "Essential-tier databases don't support named credentials") are now plain text. Previously the app/database name and credential name in these messages were colorized (`color.datastore`, `color.name`) with a `⛁` icon on the database name; the SDK throws plain, uncolored `Error`s instead.
 - `data:pg:credentials:destroy`'s "you must detach the credential" error is now plain text. Previously the credential name and app name(s) in this message were colorized (`color.name`, `color.app`); the SDK throws a plain, uncolored `Error` instead.
+
+## Domains commands
+
+- `domains`, `domains:add`, `domains:clear`, `domains:info`, `domains:remove`, `domains:update`, and `domains:wait` support `--json`. Setting `HEROKU_CONTENT_TYPE=json` also switches them to JSON output, and errors are printed as a JSON error document. Each returns the API's records unchanged, except `domains` adds `dns_record_type`:
+  - `domains` returns every domain on the app, Heroku and custom, in API order (`[]` when there are none). Each gains `dns_record_type`, the DNS record type the domain needs: `CNAME` for a subdomain, `ALIAS/ANAME` for a root domain, and `null` for the Heroku domain and for hostnames it can't classify. `certs:auto:enable --json` returns the same field. `--filter`, `--sort`, `--columns`, `--csv`, `--extended`, and `--no-wrap` shape only the table; filter the JSON with `jq`, for example `heroku domains --json | jq '.[] | select(.kind == "custom")'`.
+  - `domains:add` returns the domain, in its final state with `--wait`. `domains:info` returns the domain; its `app` is the API's `{id, name}` object, not the name the human output shows. `domains:update` returns the updated domain, and `domains:remove` returns the removed domain.
+  - `domains:wait` returns the domains it waited for, in their final state.
+  - `domains:clear` returns `{app}`, the app it cleared; the API returns nothing for this.
+- **(breaking)** `domains` and `domains:add` no longer accept `-j`. Use `--json`.
+- **(breaking)** `domains` decides whether a hostname is a root domain using the Public Suffix List, as `certs:auto:enable` does. The "DNS Record Type" column shows `ALIAS/ANAME` instead of `ALIAS or ANAME`, so `--filter 'DNS Record Type=ALIAS or ANAME'` no longer matches; filter on `ALIAS` or `ANAME` instead. Some root domains under multi-part public suffixes (for example `example.co.nl`, `example.com.de`, or `example.eu.org`) were shown as `CNAME` and now show `ALIAS/ANAME`, the record type they need. A hostname it can't classify shows an empty cell.
+- `domains --filter` matches only custom domains. Previously the Heroku domain could appear in the Custom Domains table when it matched the filter.
+- With `--json`, `domains` doesn't ask before listing more than 100 domains, and `domains:add` doesn't prompt for an SNI endpoint. When the app has more than one SNI endpoint, Automated Certificate Management is off, and `--cert` isn't given, `domains:add` fails before adding the domain, with `<app> has more than one SNI endpoint. Pass --cert with the one to use for <hostname> (<names>); commands don't prompt with --json.`
 
 ## Keys commands
 

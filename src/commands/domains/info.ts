@@ -1,3 +1,5 @@
+import type {Domain} from '@heroku/types/3.sdk'
+
 import {Command, flags} from '@heroku-cli/command'
 import {hux} from '@heroku/heroku-cli-util'
 import * as color from '@heroku/heroku-cli-util/color'
@@ -10,15 +12,17 @@ export default class DomainsInfo extends Command {
     hostname: Args.string({description: 'unique identifier of the domain or full hostname', required: true}),
   }
   static description = 'show detailed information for a domain on an app'
+  static enableJsonFlag = true
   static examples = [
     color.command('heroku domains:info www.example.com'),
+    color.command('heroku domains:info www.example.com --json'),
   ]
   static flags = {
     app: flags.app({required: true}),
     remote: flags.remote(),
   }
 
-  async run() {
+  async run(): Promise<Domain> {
     const {args, flags} = await this.parse(DomainsInfo)
     const {platform} = createSDK(this.heroku)
     const res = await platform.domain.info(flags.app, args.hostname)
@@ -27,5 +31,6 @@ export default class DomainsInfo extends Command {
       app: res.app && res.app.name,
     }
     this.log(hux.styledObject(domain))
+    return res
   }
 }

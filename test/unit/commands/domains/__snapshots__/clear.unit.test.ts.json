@@ -1,0 +1,5 @@
+{
+  "domains:clear --json returns the app it cleared": {
+    "app": "myapp"
+  }
+}

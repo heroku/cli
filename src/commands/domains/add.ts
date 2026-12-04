@@ -1,4 +1,4 @@
-import type {SniEndpoint} from '@heroku/types/3.sdk'
+import type {Domain, SniEndpoint} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
@@ -20,11 +20,14 @@ export default class DomainsAdd extends Command {
     hostname: Args.string({description: 'unique identifier of the domain or full hostname', required: true}),
   }
   static description = 'add a domain to an app'
-  static examples = [`${color.command('heroku domains:add www.example.com')}`]
+  static enableJsonFlag = true
+  static examples = [
+    color.command('heroku domains:add www.example.com'),
+    color.command('heroku domains:add www.example.com --cert my-cert --wait --json'),
+  ]
   static flags = {
     app: flags.app({required: true}),
     cert: flags.string({char: 'c', description: 'the name of the SSL cert you want to use for this domain'}),
-    json: flags.boolean({char: 'j', description: 'output in json format'}),
     remote: flags.remote(),
     wait: flags.boolean(),
   }
@@ -75,7 +78,7 @@ export default class DomainsAdd extends Command {
     return selection.cert
   }
 
-  async run() {
+  async run(): Promise<Domain> {
     const inquirer = await lazyModuleLoader.loadInquirer()
 
     const {args, flags} = await this.parse(DomainsAdd)
@@ -103,6 +106,12 @@ export default class DomainsAdd extends Command {
           return
         }
 
+        // Runs before the domain is created, so failing here under --json changes nothing.
+        if (this.jsonEnabled()) {
+          const names = certs.map(cert => cert.name).join(', ')
+          throw new Error(`${flags.app} has more than one SNI endpoint. Pass --cert with the one to use for ${hostname} (${names}); commands don't prompt with --json.`)
+        }
+
         ux.action.stop('resolving SNI endpoint')
         const certSelection = await this.certSelect(certs, inquirer)
         ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
@@ -114,18 +123,16 @@ export default class DomainsAdd extends Command {
     })
     ux.action.stop()
 
-    if (flags.json) {
-      this.logJson(domain)
-    } else {
-      ux.stdout(`Configure your app's DNS provider to point to the DNS Target ${color.name(domain.cname || '')}.
+    this.log(`Configure your app's DNS provider to point to the DNS Target ${color.name(domain.cname || '')}.
     For help, see ${color.info('https://devcenter.heroku.com/articles/custom-domains')}`)
 
-      if (!flags.wait && domain.status !== 'succeeded' && domain.status !== 'none') {
-        ux.stdout('')
-        ux.stdout(`The domain ${color.name(hostname)} has been enqueued for addition`)
-        const command = `heroku domains:wait ${quote(hostname)}`
-        ux.stdout(`Run ${color.code(command)} to wait for completion`)
-      }
+    if (!flags.wait && domain.status !== 'succeeded' && domain.status !== 'none') {
+      this.log('')
+      this.log(`The domain ${color.name(hostname)} has been enqueued for addition`)
+      const command = `heroku domains:wait ${quote(hostname)}`
+      this.log(`Run ${color.code(command)} to wait for completion`)
     }
+
+    return domain
   }
 }

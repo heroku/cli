@@ -4,6 +4,8 @@ import {expect} from 'chai'
 import {restore, SinonStub, stub} from 'sinon'
 
 import DomainsInfo from '../../../../src/commands/domains/info.js'
+import {wwwDomain} from '../../../fixtures/domains/fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 
 type FakePlatform = {
   domain: {info: SinonStub}
@@ -58,5 +60,21 @@ describe('domains:info', function () {
     expect(stdout).to.contain('kind:              custom')
     expect(stdout).to.contain('status:            pending')
     expect(stdout).to.contain('updated_at:        2012-01-01T12:00:00Z')
+  })
+
+  describe('--json', function () {
+    it('returns the domain as the API does, with its app object', async function () {
+      fakePlatform.domain.info.resolves(wwwDomain)
+
+      const {json} = await expectJsonSnapshot<{app: unknown}>(this, DomainsInfo, ['www.example.com', '--app', 'myapp'])
+
+      expect(json.app).to.deep.equal(wwwDomain.app)
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.domain.info.rejects(new Error("Couldn't find that domain."))
+
+      await expectJsonError(DomainsInfo, ['www.example.com', '--app', 'myapp'], "Couldn't find that domain.")
+    })
   })
 })

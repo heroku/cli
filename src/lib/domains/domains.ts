@@ -4,7 +4,7 @@ import {parse} from 'tldts'
 
 export function formatDomains(domains: Required<Heroku.Domain>[], message: string): string {
   domains = domains.filter(domain => domain.kind === 'custom')
-  const domains_with_type: (Required<Heroku.Domain> & {type: string})[] = domains.map(domain => ({...domain, type: dnsRecordType(domain)}))
+  const domains_with_type: (Required<Heroku.Domain> & {type: string})[] = domains.map(domain => ({...domain, type: dnsRecordTypeOrNull(domain) ?? ''}))
 
   if (domains_with_type.length === 0) {
     return hux.styledHeader(`${message}  Add a custom domain to your app by running ${color.code('heroku domains:add <yourdomain.com>')}`)
@@ -53,4 +53,19 @@ export function dnsRecordType(domain: Pick<Heroku.Domain, 'hostname'> & {hostnam
   // Empty string subdomain means root domain → ALIAS/ANAME
   // Non-empty subdomain means has subdomain → CNAME
   return result.subdomain ? 'CNAME' : 'ALIAS/ANAME'
+}
+
+/** dnsRecordType for a custom domain; null for a Heroku domain (no DNS to configure) or a hostname it can't classify. */
+export function dnsRecordTypeOrNull(domain: Pick<Heroku.Domain, 'hostname' | 'kind'>): null | string {
+  if (domain.kind !== 'custom' || !domain.hostname) return null
+  try {
+    return dnsRecordType({hostname: domain.hostname})
+  } catch {
+    return null
+  }
+}
+
+/** The domain with `dns_record_type` added, the `--json` shape shared by the domains and certs commands. */
+export function withDnsRecordType<T extends Pick<Heroku.Domain, 'hostname' | 'kind'>>(domain: T): T & {dns_record_type: null | string} {
+  return {...domain, dns_record_type: dnsRecordTypeOrNull(domain)}
 }

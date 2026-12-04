@@ -6,6 +6,8 @@ import {expect} from 'chai'
 import {restore, SinonStub, stub} from 'sinon'
 
 import DomainsAdd from '../../../../src/commands/domains/add.js'
+import {apexDomain, wwwDomain} from '../../../fixtures/domains/fixtures.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 
 type FakePlatform = {
   app: {info: SinonStub}
@@ -168,6 +170,64 @@ describe('domains:add', function () {
       } finally {
         promptForCertStub.restore()
       }
+    })
+  })
+
+  it('rejects -j', async function () {
+    const {error} = await runCommand(DomainsAdd, ['example.com', '--app', 'myapp', '-j'])
+
+    expect(error?.message).to.contain('Nonexistent flag: -j')
+    expect(fakePlatform.domain.add.called).to.equal(false)
+  })
+
+  describe('--json', function () {
+    it('returns the created domain', async function () {
+      fakePlatform.domain.add.resolves(apexDomain)
+
+      const {stdout} = await expectJsonSnapshot(this, DomainsAdd, ['example.com', '--app', 'myapp'])
+
+      expect(stdout).to.not.contain('Configure your app')
+    })
+
+    it('returns the final domain with --wait', async function () {
+      fakePlatform.domain.add.resolves(wwwDomain)
+
+      await expectJsonSnapshot(this, DomainsAdd, ['www.example.com', '--app', 'myapp', '--cert', 'tokyo-1234', '--wait'])
+
+      expect(fakePlatform.domain.add.firstCall.args[2]).to.include({sniEndpoint: 'tokyo-1234', wait: true})
+    })
+
+    it('fails asking for --cert instead of prompting for an SNI endpoint', async function () {
+      const promptForCertStub = stub(DomainsAdd.prototype, 'promptForCert')
+      fakePlatform.app.info.resolves({acm: false})
+      fakePlatform.domain.add.callsFake(async (_app, _hostname, options) => {
+        await options.resolveSniEndpoint([{name: 'cert1', ssl_cert: {}}, {name: 'cert2', ssl_cert: {}}])
+        return apexDomain
+      })
+
+      const message = "myapp has more than one SNI endpoint. Pass --cert with the one to use for example.com (cert1, cert2); commands don't prompt with --json."
+      await expectJsonError(DomainsAdd, ['example.com', '--app', 'myapp'], message)
+
+      expect(promptForCertStub.called).to.equal(false)
+    })
+
+    it('adds the domain without an SNI endpoint, without prompting, when ACM is enabled', async function () {
+      fakePlatform.app.info.resolves({acm: true})
+      fakePlatform.domain.add.callsFake(async (_app, _hostname, options) => {
+        await options.resolveSniEndpoint([{name: 'cert1', ssl_cert: {}}, {name: 'cert2', ssl_cert: {}}])
+        return apexDomain
+      })
+
+      const {exitCode, json} = await runCommandJson<{hostname: string}>(DomainsAdd, ['example.com', '--app', 'myapp'])
+
+      expect(exitCode).to.equal(undefined)
+      expect(json.hostname).to.equal('example.com')
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.domain.add.rejects(new Error('example.com is currently in use by another app.'))
+
+      await expectJsonError(DomainsAdd, ['example.com', '--app', 'myapp'], 'example.com is currently in use by another app.')
     })
   })
 })

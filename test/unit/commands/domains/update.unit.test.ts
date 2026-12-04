@@ -4,6 +4,8 @@ import {expect} from 'chai'
 import {restore, SinonStub, stub} from 'sinon'
 
 import DomainsUpdate from '../../../../src/commands/domains/update.js'
+import {wwwDomain} from '../../../fixtures/domains/fixtures.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 
 type FakePlatform = {
   domain: {update: SinonStub}
@@ -49,5 +51,28 @@ describe('domains:update', function () {
 
     expect(stderr).to.contain('Updating example.com to use sniendpoint-id certificate... done')
     expect(fakePlatform.domain.update.calledOnceWithExactly('myapp', 'example.com', {sni_endpoint: 'sniendpoint-id'})).to.equal(true)
+  })
+
+  it('fails when the API rejects the update', async function () {
+    fakePlatform.domain.update.rejects(new Error("Couldn't find that SNI endpoint."))
+
+    const {error, stderr} = await runCommand(DomainsUpdate, ['example.com', '--cert', 'nope', '--app', 'myapp'])
+
+    expect(error?.message).to.equal("Couldn't find that SNI endpoint.")
+    expect(stderr).to.contain('Updating example.com to use nope certificate...')
+  })
+
+  describe('--json', function () {
+    it('returns the updated domain', async function () {
+      fakePlatform.domain.update.resolves(wwwDomain)
+
+      await expectJsonSnapshot(this, DomainsUpdate, ['www.example.com', '--cert', 'tokyo-1234', '--app', 'myapp'])
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.domain.update.rejects(new Error("Couldn't find that SNI endpoint."))
+
+      await expectJsonError(DomainsUpdate, ['www.example.com', '--cert', 'nope', '--app', 'myapp'], "Couldn't find that SNI endpoint.")
+    })
   })
 })
