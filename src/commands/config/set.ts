@@ -1,32 +1,41 @@
+import type {ConfigVar, Release} from '@heroku/types/3.sdk'
+
 import {Command, flags} from '@heroku-cli/command'
-import {color, hux} from '@heroku/heroku-cli-util'
-import {HerokuSDK} from '@heroku/sdk'
+import {color} from '@heroku/heroku-cli-util'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
+import {
+  changedKeys, formatConfigChanges, latestRelease, releaseStatus,
+} from '../../lib/config/changes.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
 
-type Platform = HerokuSDK['platform']
-
-const lastRelease = async (platform: Platform, app: string) => {
-  const releases = await platform
-    .withHeaders({Range: 'version ..; order=desc,max=1'})
-    .release.list(app)
-  return releases[0]
-}
-
 export default class Set extends Command {
-  static description = 'set one or more config vars'
+  static description = heredoc`
+    set one or more config vars
+
+    Changing config vars creates a new release. Dynos read config vars when they start, so running dynos keep the previous values until they restart on the new release. The platform restarts them automatically, after the release phase succeeds if the app has one.
+  `
+  static enableJsonFlag = true
   static examples = [heredoc(`
 ${color.command('heroku config:set RAILS_ENV=staging')}
-Setting config vars and restarting example... done, v10
-RAILS_ENV: staging)`), heredoc(`
+Setting RAILS_ENV on example... done, v10
+=== Changes from v9 to v10
+
+- RAILS_ENV=production
++ RAILS_ENV=staging
+
+Running dynos keep the v9 values until they restart on v10, which happens automatically.`), heredoc(`
 ${color.command('heroku config:set RAILS_ENV=staging RACK_ENV=staging')}
-Setting config vars and restarting example... done, v11
-RAILS_ENV: staging
-RACK_ENV:  staging`)]
+Setting RAILS_ENV, RACK_ENV on example... done, v11
+=== Changes from v10 to v11
+
+  RAILS_ENV=staging
++ RACK_ENV=staging
+
+Running dynos keep the v10 values until they restart on v11, which happens automatically.`), color.command('heroku config:set RAILS_ENV=staging --json | jq .release.version')]
   static flags = {
     app: flags.app({required: true}),
     remote: flags.remote(),
@@ -34,7 +43,7 @@ RACK_ENV:  staging`)]
   static hiddenAliases = ['config:add']
   static strict = false
 
-  async run() {
+  async run(): Promise<{configVar: ConfigVar, release: Release}> {
     const {platform} = createSDK(this.heroku)
     const {argv: _argv, flags} = await this.parse(Set)
     const argv = _argv as string[]
@@ -53,23 +62,25 @@ RACK_ENV:  staging`)]
       vars[v.slice(0, idx)] = v.slice(idx + 1)
     })
 
-    const varsCopy = argv.map((v: string) => color.name(v.split('=')[0])).join(', ')
-    ux.action.start(`Setting ${varsCopy} and restarting ${color.app(flags.app)}`)
+    const keys = Object.keys(vars)
+    ux.action.start(`Setting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)
 
-    let config: Awaited<ReturnType<typeof platform.configVar.update>>
+    let before: ConfigVar
+    let configVar: ConfigVar
+    let release: Release
     try {
-      config = await platform.configVar.update(flags.app, vars)
-      const release = await lastRelease(platform, flags.app)
-      ux.action.stop(`done, ${color.name('v' + release.version)}`)
+      // Read first: once the update lands, the previous values are only in the previous release.
+      before = await platform.configVar.infoForApp(flags.app)
+      configVar = await platform.configVar.update(flags.app, vars)
+      release = await latestRelease(platform, flags.app)
+      ux.action.stop(releaseStatus(release, changedKeys(keys, before, configVar).length > 0))
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error
     }
 
-    config = Object.fromEntries(Object.entries(config)
-      .filter(([k]) => vars[k])
-      .map(([k, v]) => [color.name(k), v]))
-    this.log(hux.styledObject(config))
+    this.log(formatConfigChanges(keys, before, configVar, release))
     await this.config.runHook('recache', {app: flags.app, type: 'config'})
+    return {configVar, release}
   }
 }

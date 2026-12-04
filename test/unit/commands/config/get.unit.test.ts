@@ -1,9 +1,14 @@
-import {runCommand} from '@heroku-cli/test-utils'
+import type {ConfigVar} from '@heroku/types/3.sdk'
+
+import {captureOutput, runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
+import ansis from 'ansis'
 import {expect} from 'chai'
 import * as sinon from 'sinon'
 
 import {ConfigGet} from '../../../../src/commands/config/get.js'
+import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {getConfig} from '../../../helpers/test-instances.js'
 
 type FakePlatform = {
   configVar: {
@@ -56,39 +61,73 @@ describe('config', function () {
     expect(stdout).to.equal('\n')
   })
 
-  it('--json with unset var', async function () {
-    fakePlatform.configVar.infoForApp.resolves({EMPTY_VAR: '', RACK_ENV: 'production'})
+  it('no longer accepts -j', async function () {
+    const {error} = await runCommand(ConfigGet, ['--app=myapp', '-j', 'RACK_ENV'])
 
-    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '--json', 'MISSING'])
-
-    expect(JSON.parse(stdout)).to.deep.equal({key: 'MISSING', value: null})
+    expect(error?.message).to.contain('Nonexistent flag: -j')
   })
 
-  it('--json with empty string var', async function () {
-    fakePlatform.configVar.infoForApp.resolves({EMPTY_VAR: '', RACK_ENV: 'production'})
+  context('with --shell and HEROKU_CONTENT_TYPE=json', function () {
+    let previous: string | undefined
 
-    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '--json', 'EMPTY_VAR'])
+    beforeEach(function () {
+      previous = process.env.HEROKU_CONTENT_TYPE
+      process.env.HEROKU_CONTENT_TYPE = 'json'
+    })
 
-    expect(JSON.parse(stdout)).to.deep.equal({key: 'EMPTY_VAR', value: ''})
+    afterEach(function () {
+      if (previous === undefined) delete process.env.HEROKU_CONTENT_TYPE
+      else process.env.HEROKU_CONTENT_TYPE = previous
+    })
+
+    it('prints shell lines, not JSON', async function () {
+      fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
+      const cmd = new ConfigGet(['--app=myapp', '--shell', 'RACK_ENV'], await getConfig()) as unknown as {_run(): Promise<unknown>}
+
+      const {stdout} = await captureOutput(async () => {
+        await cmd._run()
+      })
+
+      expect(stdout).to.equal('RACK_ENV=production\n')
+    })
   })
 
-  it('--json with normal var', async function () {
-    fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
+  describe('--json', function () {
+    it('returns the requested config var', async function () {
+      fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
 
-    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '--json', 'RACK_ENV'])
+      const {json} = await expectJsonSnapshot<ConfigVar>(this, ConfigGet, ['--app=myapp', 'RACK_ENV'])
 
-    expect(JSON.parse(stdout)).to.deep.equal({key: 'RACK_ENV', value: 'production'})
-  })
+      expect(json).to.deep.equal({RACK_ENV: 'production'})
+    })
 
-  it('--json with multiple vars', async function () {
-    fakePlatform.configVar.infoForApp.resolves({EMPTY_VAR: '', RACK_ENV: 'production'})
+    it('returns the requested config vars, keeping empty values and omitting ones that aren\'t set', async function () {
+      fakePlatform.configVar.infoForApp.resolves({EMPTY_VAR: '', LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
 
-    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '--json', 'MISSING', 'EMPTY_VAR', 'RACK_ENV'])
+      const {json} = await expectJsonSnapshot<ConfigVar>(this, ConfigGet, ['--app=myapp', 'MISSING', 'EMPTY_VAR', 'RACK_ENV'])
 
-    expect(JSON.parse(stdout)).to.deep.equal([
-      {key: 'MISSING', value: null},
-      {key: 'EMPTY_VAR', value: ''},
-      {key: 'RACK_ENV', value: 'production'},
-    ])
+      expect(json).to.deep.equal({EMPTY_VAR: '', RACK_ENV: 'production'})
+    })
+
+    it('returns {} when none of the requested config vars are set', async function () {
+      fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8'})
+
+      await expectJsonSnapshot<ConfigVar>(this, ConfigGet, ['--app=myapp', 'MISSING'])
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.configVar.infoForApp.rejects(new Error('Couldn\'t find that app.'))
+
+      await expectJsonError(ConfigGet, ['--app=myapp', 'RACK_ENV'], 'Couldn\'t find that app.')
+    })
+
+    // Asserted via runCommand: oclif's parse-error document under --json serializes the whole
+    // parse context (including Config), which isn't a useful thing to pin here.
+    it('rejects --shell with --json', async function () {
+      const {error} = await runCommand(ConfigGet, ['--app=myapp', '--shell', '--json', 'RACK_ENV'])
+
+      expect(ansis.strip(error?.message ?? '')).to.contain('--json=true cannot also be provided when using --shell')
+      expect(fakePlatform.configVar.infoForApp.called).to.equal(false)
+    })
   })
 })
