@@ -97,18 +97,34 @@ export interface ConfigChange {
   releases: ConfigReleases
 }
 
-function line(key: string, value: string): string {
-  return escapeControlCharacters(`${key}=${quote(value)}`)
+/**
+ * Whether `config:set` and `config:unset` show values: when the output is a terminal, or when asked
+ * to with `--show-values`. Otherwise they show only the names, because their output usually ends up
+ * in CI logs and agent transcripts, and config vars are often secrets.
+ */
+export function showValues(requested: boolean): boolean {
+  return requested || Boolean(process.stdout.isTTY)
+}
+
+/** The note printed in place of the values when {@link showValues} is false. */
+export const HIDDEN_VALUES_NOTE = "Values aren't shown because the output isn't a terminal. Use --show-values to show them."
+
+function line(key: string, value: string | undefined): string {
+  return escapeControlCharacters(value === undefined ? key : `${key}=${quote(value)}`)
 }
 
 /**
  * The changes an update made to `keys`, as diff lines under a header naming the releases before and
  * after it: `- KEY=old` in red, `+ KEY=new` in green, and `  KEY=value` for a key left unchanged.
  * Values are quoted as `config --shell` and `config:edit` quote them, so a multi-line value stays on
- * one line, and control characters are escaped (see {@link escapeControlCharacters}). A closing line
+ * one line, and control characters are escaped (see {@link escapeControlCharacters}). Without
+ * `showValues`, the lines have only the names (`- KEY`, `+ KEY`) and a note says why. A closing line
  * says when the new values take effect.
  */
-export function formatConfigChanges({after, before, created, keys, releases}: ConfigChange): string {
+export function formatConfigChanges(
+  {after, before, created, keys, releases}: ConfigChange,
+  {showValues}: {showValues: boolean},
+): string {
   const unique = [...new Set(keys)]
   if (!created) {
     return `No changes to ${unique.map(key => color.name(key)).join(', ')}, so no new release was created.`
@@ -119,13 +135,14 @@ export function formatConfigChanges({after, before, created, keys, releases}: Co
     const was = configValue(before, key)
     const now = configValue(after, key)
     if (was === now) {
-      if (now !== undefined) lines.push(`  ${line(key, now)}`)
+      if (now !== undefined) lines.push(`  ${line(key, showValues ? now : undefined)}`)
       continue
     }
 
-    if (was !== undefined) lines.push(color.red(`- ${line(key, was)}`))
-    if (now !== undefined) lines.push(color.green(`+ ${line(key, now)}`))
+    if (was !== undefined) lines.push(color.red(`- ${line(key, showValues ? was : undefined)}`))
+    if (now !== undefined) lines.push(color.green(`+ ${line(key, showValues ? now : undefined)}`))
   }
 
-  return [hux.styledHeader(header(releases)), ...lines, '', restartNote(releases)].join('\n')
+  const notes = showValues ? [restartNote(releases)] : [HIDDEN_VALUES_NOTE, restartNote(releases)]
+  return [hux.styledHeader(header(releases)), ...lines, '', ...notes].join('\n')
 }

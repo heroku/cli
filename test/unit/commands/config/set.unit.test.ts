@@ -11,6 +11,7 @@ import tsheredoc from 'tsheredoc'
 import ConfigSet from '../../../../src/commands/config/set.js'
 import {configBefore, configRelease, previousRelease} from '../../../fixtures/config/fixtures.js'
 import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
+import {setStdoutIsTTY} from '../../../helpers/stdout-tty.js'
 
 const heredoc = tsheredoc
 
@@ -51,8 +52,10 @@ function stubReleases(platform: FakePlatform, before: Release[], after: Release[
 
 describe('config:set', function () {
   let fakePlatform: FakePlatform
+  let restoreStdoutIsTTY: () => void
 
   beforeEach(function () {
+    restoreStdoutIsTTY = setStdoutIsTTY(true)
     fakePlatform = buildFakePlatform()
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
     fakePlatform.configVar.infoForApp.resolves(configBefore)
@@ -61,6 +64,7 @@ describe('config:set', function () {
 
   afterEach(function () {
     sinon.restore()
+    restoreStdoutIsTTY()
   })
 
   it('shows the change from the previous release to the new one', async function () {
@@ -342,6 +346,53 @@ describe('config:set', function () {
 
     expect(ansis.strip(error?.message || '')).to.equal('WRONG is invalid. Must be in the format FOO=bar.')
     expect(error?.oclif?.exit).to.equal(1)
+  })
+
+  describe('when the output isn\'t a terminal', function () {
+    beforeEach(function () {
+      setStdoutIsTTY(false)
+    })
+
+    it('shows only the names of the config vars it changed', async function () {
+      fakePlatform.configVar.update.resolves({...configBefore, NEW_FLAG: 'on', RAILS_ENV: 'staging'})
+
+      const {stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', 'NEW_FLAG=on', 'LANG=en_US.UTF-8', '--app', 'myapp'])
+
+      expect(ansis.strip(stdout)).to.equal(heredoc`
+        === Changes from v9 to v10
+
+        - RAILS_ENV
+        + RAILS_ENV
+        + NEW_FLAG
+          LANG
+
+        Values aren't shown because the output isn't a terminal. Use --show-values to show them.
+        Running dynos keep the v9 values until they restart on v10, which happens automatically.
+      `)
+    })
+
+    it('shows the values with --show-values', async function () {
+      fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+
+      const {stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--show-values', '--app', 'myapp'])
+
+      expect(ansis.strip(stdout)).to.equal(heredoc`
+        === Changes from v9 to v10
+
+        - RAILS_ENV=production
+        + RAILS_ENV=staging
+
+        Running dynos keep the v9 values until they restart on v10, which happens automatically.
+      `)
+    })
+  })
+
+  it('rejects --show-values with a value, without calling the API', async function () {
+    const {error} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--show-values=true', '--app', 'myapp'])
+
+    expect(error?.message).to.equal("--show-values doesn't take a value. Use --show-values on its own.")
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
   })
 
   describe('--json', function () {

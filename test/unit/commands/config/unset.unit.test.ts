@@ -10,6 +10,7 @@ import tsheredoc from 'tsheredoc'
 import {ConfigUnset} from '../../../../src/commands/config/unset.js'
 import {configBefore, configRelease, previousRelease} from '../../../fixtures/config/fixtures.js'
 import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {setStdoutIsTTY} from '../../../helpers/stdout-tty.js'
 
 const heredoc = tsheredoc
 
@@ -52,8 +53,10 @@ function stubReleases(platform: FakePlatform, before: Release[], after: Release[
 
 describe('config:unset', function () {
   let fakePlatform: FakePlatform
+  let restoreStdoutIsTTY: () => void
 
   beforeEach(function () {
+    restoreStdoutIsTTY = setStdoutIsTTY(true)
     fakePlatform = buildFakePlatform()
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
     fakePlatform.configVar.infoForApp.resolves(configBefore)
@@ -62,6 +65,7 @@ describe('config:unset', function () {
 
   afterEach(function () {
     sinon.restore()
+    restoreStdoutIsTTY()
   })
 
   it('removes 2 config vars and shows their previous values', async function () {
@@ -202,6 +206,45 @@ describe('config:unset', function () {
     const {error} = await runCommand(ConfigUnset, ['-amyapp'])
 
     expect(error?.message).to.contain('Missing 1 required arg:\nKEY')
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
+  })
+
+  describe('when the output isn\'t a terminal', function () {
+    beforeEach(function () {
+      setStdoutIsTTY(false)
+    })
+
+    it('shows only the names of the config vars it removed', async function () {
+      fakePlatform.configVar.update.resolves({RAILS_ENV: configBefore.RAILS_ENV})
+
+      const {stdout} = await runCommand(ConfigUnset, ['-amyapp', 'LANG', 'DATABASE_URL'])
+
+      expect(ansis.strip(stdout)).to.equal(heredoc`
+        === Changes from v9 to v10
+
+        - LANG
+        - DATABASE_URL
+
+        Values aren't shown because the output isn't a terminal. Use --show-values to show them.
+        Running dynos keep the v9 values until they restart on v10, which happens automatically.
+      `)
+    })
+
+    it('shows the values with --show-values', async function () {
+      fakePlatform.configVar.update.resolves({RAILS_ENV: configBefore.RAILS_ENV})
+
+      const {stdout} = await runCommand(ConfigUnset, ['-amyapp', '--show-values', 'LANG'])
+
+      expect(ansis.strip(stdout)).to.include('- LANG=en_US.UTF-8')
+      expect(ansis.strip(stdout)).to.not.include("Values aren't shown")
+    })
+  })
+
+  it('rejects --show-values with a value, without calling the API', async function () {
+    const {error} = await runCommand(ConfigUnset, ['-amyapp', 'LANG', '--show-values=true'])
+
+    expect(error?.message).to.equal("--show-values doesn't take a value. Use --show-values on its own.")
     expect(error?.oclif?.exit).to.equal(2)
     expect(fakePlatform.configVar.update.called).to.equal(false)
   })
