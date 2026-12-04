@@ -181,6 +181,23 @@ describe('config:unset', function () {
     expect(fakePlatform.configVar.update.called).to.equal(false)
   })
 
+  it('rejects --prompt with a value, without calling the API', async function () {
+    const {error} = await runCommand(ConfigUnset, ['-amyapp', 'FOO', '--prompt=true'])
+
+    expect(error?.message).to.equal("--prompt doesn't take a value. Use --prompt on its own.")
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
+  })
+
+  it('says no release was created when none of the keys were set, even if another release landed', async function () {
+    fakePlatform.configVar.update.resolves(configBefore)
+
+    const {stderr, stdout} = await runCommand(ConfigUnset, ['-amyapp', 'MISSING'])
+
+    expect(stderr).to.include('done, no changes (still v10)')
+    expect(ansis.strip(stdout)).to.equal('No changes to MISSING, so no new release was created.\n')
+  })
+
   it('errors without args', async function () {
     const {error} = await runCommand(ConfigUnset, ['-amyapp'])
 

@@ -16,12 +16,11 @@ export class ConfigIndex extends Command {
 
     These are the values in the app's latest release. Dynos that haven't restarted on that release yet still use the previous values.
 
-    With --shell, each config var is printed as a KEY=value line, with the value quoted for a POSIX shell. The output works as a .env file, or can be loaded into a shell with eval. Config var names can contain -, ., :, [ and ], or start with a digit. A shell can't set those names, so the command warns about them, but still prints them for .env loaders.
+    With --shell, each config var is printed as a KEY=value line with the value quoted, for use as a .env file. Don't load the output into a shell with eval or source: anyone who can set the app's config vars controls what that runs, and values with newlines don't survive it. Config var names can contain -, ., :, [ and ], or start with a digit, and the command warns about names that aren't valid shell variable names.
   `
   static enableJsonFlag = true
   static examples = [
     color.command('heroku config --shell > .env'),
-    color.command('set -a; eval "$(heroku config --shell)"; set +a'),
     color.command('heroku config --json | jq -r .DATABASE_URL'),
   ]
   static flags = {

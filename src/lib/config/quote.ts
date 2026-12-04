@@ -17,23 +17,25 @@ export function quote(s: string): string {
 }
 
 /**
- * Whether a POSIX shell can assign `name` as a variable. Config var names can also contain `-`, `.`,
- * `:`, `[` and `]`, or start with a digit. `.env` loaders accept those, but a shell can't set them.
+ * Whether `name` is a valid POSIX shell variable name. Config var names can also contain `-`, `.`,
+ * `:`, `[` and `]`, or start with a digit.
  */
 export function isShellName(name: string): boolean {
   return /^[A-Z_a-z]\w*$/.test(name)
 }
 
 /**
- * A warning for `--shell` output that includes names a shell can't assign, or undefined when every
- * name is fine. The lines are still printed, because `.env` loaders accept those names.
+ * A warning for `--shell` output that includes names that aren't valid shell variable names, or
+ * undefined when every name is valid. The lines are still printed, for `.env` loaders that accept
+ * those names. Evaluated by a shell, such a line can run code: bash and zsh read `A[x]=1` as an
+ * array assignment and evaluate the subscript.
  */
 export function shellNameWarning(names: string[]): string | undefined {
   const invalid = names.filter(name => !isShellName(name))
   if (invalid.length === 0) return undefined
   const list = invalid.map(name => color.name(name)).join(', ')
-  const [notValid, it] = invalid.length === 1 ? ["isn't a valid shell variable name", 'it'] : ["aren't valid shell variable names", 'them']
-  return `${list} ${notValid}. .env loaders accept ${it}, but a shell can't set ${it} with eval or source.`
+  const notValid = invalid.length === 1 ? "isn't a valid shell variable name" : "aren't valid shell variable names"
+  return `${list} ${notValid}. Use this output as a .env file. Don't load it into a shell with eval or source.`
 }
 
 export function parse(a: string): string {

@@ -5,9 +5,9 @@ import * as color from '@heroku/heroku-cli-util/color'
 import {Args} from '@oclif/core'
 import tsheredoc from 'tsheredoc'
 
-import {configValue} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
 import {quote, shellNameWarning} from '../../lib/config/quote.js'
+import {configValue} from '../../lib/config/values.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
@@ -19,7 +19,7 @@ export class ConfigGet extends Command {
   static description = heredoc`
     display one or more config values for an app
 
-    Values are printed one per line, in the order the keys are given, with an empty line for a key that isn't set. They're printed exactly as they're set, so the output can be used in scripts. With --shell, each one is printed as a KEY=value line with the value quoted for a POSIX shell. See config --help.
+    Values are printed one per line, in the order the keys are given, with an empty line for a key that isn't set. They're printed exactly as they're set, so the output can be used in scripts. With --shell, each one is printed as a KEY=value line with the value quoted, as in a .env file. See config --help.
   `
   static enableJsonFlag = true
   static examples = [
@@ -36,7 +36,7 @@ production`,
   static jsonSuppressedBy: Array<keyof typeof ConfigGet.flags> = ['shell']
 
   async run(): Promise<ConfigVar> {
-    const withValue = booleanFlagWithValue(this.argv, ['json', 'shell'])
+    const withValue = booleanFlagWithValue(this.argv, ['json', 'shell', 'prompt'])
     if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
 
     const {platform} = createSDK(this.heroku)

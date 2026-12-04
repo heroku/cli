@@ -82,10 +82,10 @@ describe('shellNameWarning', function () {
   })
 
   it('names one invalid name', function () {
-    expect(ansis.strip(shellNameWarning(['FOO', 'MY-VAR'])!)).to.equal("MY-VAR isn't a valid shell variable name. .env loaders accept it, but a shell can't set it with eval or source.")
+    expect(ansis.strip(shellNameWarning(['FOO', 'MY-VAR'])!)).to.equal("MY-VAR isn't a valid shell variable name. Use this output as a .env file. Don't load it into a shell with eval or source.")
   })
 
   it('names several invalid names', function () {
-    expect(ansis.strip(shellNameWarning(['a.b', 'FOO', '1X'])!)).to.equal("a.b, 1X aren't valid shell variable names. .env loaders accept them, but a shell can't set them with eval or source.")
+    expect(ansis.strip(shellNameWarning(['a.b', 'FOO', '1X'])!)).to.equal("a.b, 1X aren't valid shell variable names. Use this output as a .env file. Don't load it into a shell with eval or source.")
   })
 })

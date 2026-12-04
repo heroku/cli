@@ -150,7 +150,7 @@ describe('config:get', function () {
     expect(stdout).to.equal('constructor=\n')
   })
 
-  for (const flag of ['--json=true', '--shell=true']) {
+  for (const flag of ['--json=true', '--shell=true', '--prompt=true']) {
     it(`rejects ${flag}, without calling the API`, async function () {
       const name = flag.slice(2, flag.indexOf('='))
       const {error} = await runCommand(ConfigGet, ['--app=myapp', 'RACK_ENV', flag])

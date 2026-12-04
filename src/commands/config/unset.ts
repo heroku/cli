@@ -6,7 +6,9 @@ import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
-import {createdRelease, formatConfigChanges, releaseStatus} from '../../lib/config/changes.js'
+import {
+  configReleases, createdRelease, formatConfigChanges, releaseStatus,
+} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
 import {latestRelease} from '../../lib/releases/releases.js'
 import {createSDK} from '../../lib/sdk.js'
@@ -48,7 +50,7 @@ Running dynos keep the v9 values until they restart on v10, which happens automa
   }
 
   async run(): Promise<{configVar: ConfigVar, release?: Release}> {
-    const withValue = booleanFlagWithValue(this.argv, ['json'])
+    const withValue = booleanFlagWithValue(this.argv, ['json', 'prompt'])
     if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
 
     const {platform} = createSDK(this.heroku)
@@ -70,13 +72,14 @@ Running dynos keep the v9 values until they restart on v10, which happens automa
       throw error
     }
 
-    const releases = {after: await latestRelease(platform, flags.app), before: previous}
-    const created = createdRelease(releases, keys, before, configVar)
+    const created = createdRelease(keys, before, configVar)
+    const releases = configReleases(previous, await latestRelease(platform, flags.app), created)
     ux.action.stop(releaseStatus(releases, created))
     this.log(formatConfigChanges({
       after: configVar, before, created, keys, releases,
     }))
-    // `release` is the release this update created: omitted when it created none, or it couldn't be read.
+    // `release` is the release this update created: omitted when it created none, or when it can't be
+    // told apart from another release (see ConfigReleases).
     return created && releases.after ? {configVar, release: releases.after} : {configVar}
   }
 }

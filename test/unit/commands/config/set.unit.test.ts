@@ -221,26 +221,43 @@ describe('config:set', function () {
     expect(ansis.strip(stdout)).to.include('Running dynos keep the previous values until they restart on the new release')
   })
 
-  it('names only the new release when the lookup before the update fails', async function () {
+  it('leaves out the release when the lookup before the update fails', async function () {
     fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
     fakePlatform.release.list.onFirstCall().rejects(new Error('Release lookup failed'))
 
     const {stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
 
-    expect(stderr).to.include('done, v10')
-    expect(ansis.strip(stdout)).to.include('=== Changes in v10\n')
-    expect(ansis.strip(stdout)).to.include('Running dynos keep the previous values until they restart on v10, which happens automatically.')
+    // Without the release before the update, the newest release after it could be someone else's.
+    expect(stderr).to.include('Setting RAILS_ENV on ⬢ myapp... done\n')
+    expect(ansis.strip(stdout)).to.equal(heredoc`
+      === Changes
+
+      - RAILS_ENV=production
+      + RAILS_ENV=staging
+
+      Running dynos keep the previous values until they restart on the new release, which happens automatically.
+    `)
   })
 
-  it('reports the release when another change to the same key landed between the read and the update', async function () {
-    // The read saw RAILS_ENV=production, someone else changed it, and this update set it back: the
-    // values match, but the release versions show the update created v10.
+  it('leaves out the release when another release landed while the command ran', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+    stubReleases(fakePlatform, [previousRelease], [{...configRelease, version: 11}])
+
+    const {stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
+
+    expect(stderr).to.include('Setting RAILS_ENV on ⬢ myapp... done\n')
+    expect(ansis.strip(stdout)).to.include('=== Changes\n\n- RAILS_ENV=production\n+ RAILS_ENV=staging\n')
+    expect(ansis.strip(stdout)).to.include('Running dynos keep the previous values until they restart on the new release')
+  })
+
+  it('says no release was created when the values were already set, even if another release landed', async function () {
+    // Someone else's deploy or config change created v10 while the command ran.
     fakePlatform.configVar.update.resolves(configBefore)
 
     const {stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=production', '--app', 'myapp'])
 
-    expect(stderr).to.include('done, v10')
-    expect(ansis.strip(stdout)).to.include('=== Changes from v9 to v10\n\n  RAILS_ENV=production\n')
+    expect(stderr).to.include('done, no changes (still v10)')
+    expect(ansis.strip(stdout)).to.equal('No changes to RAILS_ENV, so no new release was created.\n')
   })
 
   it('reads a key named after an Object.prototype member as unset', async function () {
@@ -249,6 +266,17 @@ describe('config:set', function () {
     const {stdout} = await runCommand(ConfigSet, ['constructor=x', '--app', 'myapp'])
 
     expect(ansis.strip(stdout)).to.include('=== Changes from v9 to v10\n\n+ constructor=x\n\n')
+  })
+
+  it('sets a config var named __proto__', async function () {
+    fakePlatform.configVar.update.resolves(Object.fromEntries([...Object.entries(configBefore), ['__proto__', 'x']]))
+
+    const {stdout} = await runCommand(ConfigSet, ['__proto__=x', '--app', 'myapp'])
+
+    const [, body] = fakePlatform.configVar.update.firstCall.args
+    expect(Object.keys(body)).to.deep.equal(['__proto__'])
+    expect(Object.getOwnPropertyDescriptor(body, '__proto__')?.value).to.equal('x')
+    expect(ansis.strip(stdout)).to.include('+ __proto__=x\n')
   })
 
   it('says when the release phase failed', async function () {
@@ -266,6 +294,14 @@ describe('config:set', function () {
     expect(error?.message).to.equal("--json doesn't take a value. Use --json on its own.")
     expect(error?.oclif?.exit).to.equal(2)
     expect(fakePlatform.configVar.infoForApp.called).to.equal(false)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
+  })
+
+  it('rejects --prompt with a value, without calling the API', async function () {
+    const {error} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--prompt=true', '--app', 'myapp'])
+
+    expect(error?.message).to.equal("--prompt doesn't take a value. Use --prompt on its own.")
+    expect(error?.oclif?.exit).to.equal(2)
     expect(fakePlatform.configVar.update.called).to.equal(false)
   })
 
@@ -325,6 +361,15 @@ describe('config:set', function () {
       const {json} = await expectJsonSnapshot<{configVar: ConfigVar, release?: Release}>(this, ConfigSet, ['RAILS_ENV=production', '--app', 'myapp'])
 
       expect(json).to.deep.equal({configVar: configBefore})
+    })
+
+    it('omits release when another release landed while the command ran', async function () {
+      fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+      stubReleases(fakePlatform, [previousRelease], [{...configRelease, version: 11}])
+
+      const {json} = await runCommandJson<{configVar: ConfigVar, release?: Release}>(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
+
+      expect(json).to.deep.equal({configVar: {...configBefore, RAILS_ENV: 'staging'}})
     })
 
     it('omits release when the release lookup after the update fails', async function () {

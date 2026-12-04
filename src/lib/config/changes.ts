@@ -4,21 +4,17 @@ import {color, hux} from '@heroku/heroku-cli-util'
 
 import {escapeControlCharacters} from './escape.js'
 import {quote} from './quote.js'
-
-/** The releases around a config update: the newest one before it, and the newest one after it. */
-export interface ConfigReleases {
-  /** The newest release after the update, or undefined if it couldn't be read. */
-  after?: Release
-  /** The newest release before the update, or undefined if it couldn't be read. */
-  before?: Release
-}
+import {configValue} from './values.js'
 
 /**
- * `config[key]`, or undefined when the key isn't set. Config vars are a plain object, so a bare
- * lookup of a key like `constructor` would return the Object.prototype member.
+ * The releases around a config update: the newest one before it, and the one it created. When the
+ * update created a release, `after` is set only when it's the release right after `before`. If
+ * another release landed in between, or `before` couldn't be read, the newest release may be someone
+ * else's, so neither is set. When the update created none, `after` is the app's current release.
  */
-export function configValue(config: ConfigVar, key: string): string | undefined {
-  return Object.hasOwn(config, key) ? config[key] : undefined
+export interface ConfigReleases {
+  after?: Release
+  before?: Release
 }
 
 /** The keys whose values differ between `before` and `after`. */
@@ -29,12 +25,24 @@ export function changedKeys(keys: string[], before: ConfigVar, after: ConfigVar)
 /**
  * Whether the update created a release. The platform creates one only when an update changes a
  * value: setting a var to the value it already has, or unsetting one that isn't set, creates none.
- * Comparing release versions stays right when someone else changes the same keys at the same
- * time; comparing values is the fallback when either release couldn't be read.
+ * The values decide it, not the release versions, because anything else that lands while the
+ * command runs (a deploy, another config change) also creates a release. The one case this gets
+ * wrong is someone else changing the same key while the command runs, and the command setting it
+ * back to the value it read.
  */
-export function createdRelease(releases: ConfigReleases, keys: string[], before: ConfigVar, after: ConfigVar): boolean {
-  if (releases.before && releases.after) return releases.after.version > releases.before.version
+export function createdRelease(keys: string[], before: ConfigVar, after: ConfigVar): boolean {
   return changedKeys(keys, before, after).length > 0
+}
+
+/**
+ * The {@link ConfigReleases} for an update, from the newest release read before it and the newest
+ * read after it, either undefined if it couldn't be read.
+ */
+export function configReleases(before: Release | undefined, after: Release | undefined, created: boolean): ConfigReleases {
+  if (!created) return {after, before}
+  if (!after) return {before}
+  if (before && after.version === before.version + 1) return {after, before}
+  return {}
 }
 
 function version(release: Release): string {
@@ -74,18 +82,9 @@ export function restartNote({after, before}: ConfigReleases): string {
 }
 
 function header({after, before}: ConfigReleases): string {
-  if (before && after) return `Changes from ${version(before)} to ${version(after)}`
-  if (after) return `Changes in ${version(after)}`
-  return 'Changes'
+  return before && after ? `Changes from ${version(before)} to ${version(after)}` : 'Changes'
 }
 
-/**
- * The changes an update made to `keys`, as diff lines under a header naming the releases before and
- * after it: `- KEY=old` in red, `+ KEY=new` in green, and `  KEY=value` for a key left unchanged.
- * Values are quoted as `config --shell` and `config:edit` quote them, so a multi-line value stays on
- * one line, and control characters are escaped (see {@link escapeControlCharacters}). A closing line
- * says when the new values take effect.
- */
 export interface ConfigChange {
   /** The app's config vars after the update. */
   after: ConfigVar
@@ -102,6 +101,13 @@ function line(key: string, value: string): string {
   return escapeControlCharacters(`${key}=${quote(value)}`)
 }
 
+/**
+ * The changes an update made to `keys`, as diff lines under a header naming the releases before and
+ * after it: `- KEY=old` in red, `+ KEY=new` in green, and `  KEY=value` for a key left unchanged.
+ * Values are quoted as `config --shell` and `config:edit` quote them, so a multi-line value stays on
+ * one line, and control characters are escaped (see {@link escapeControlCharacters}). A closing line
+ * says when the new values take effect.
+ */
 export function formatConfigChanges({after, before, created, keys, releases}: ConfigChange): string {
   const unique = [...new Set(keys)]
   if (!created) {

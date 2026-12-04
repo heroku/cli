@@ -6,7 +6,9 @@ import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
-import {createdRelease, formatConfigChanges, releaseStatus} from '../../lib/config/changes.js'
+import {
+  configReleases, createdRelease, formatConfigChanges, releaseStatus,
+} from '../../lib/config/changes.js'
 import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
 import {latestRelease} from '../../lib/releases/releases.js'
 import {createSDK} from '../../lib/sdk.js'
@@ -47,21 +49,21 @@ Running dynos keep the v10 values until they restart on v11, which happens autom
   static hiddenAliases = ['config:add']
 
   async run(): Promise<{configVar: ConfigVar, release?: Release}> {
-    const withValue = booleanFlagWithValue(this.argv, ['json'])
+    const withValue = booleanFlagWithValue(this.argv, ['json', 'prompt'])
     if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
 
     const {platform} = createSDK(this.heroku)
     const {args, flags} = await this.parse(Set)
 
-    const vars: Record<string, string> = {}
-    for (const v of args['KEY=VALUE']) {
+    // Object.fromEntries, not assignment, so a key like __proto__ is kept as a key.
+    const vars: Record<string, string> = Object.fromEntries(args['KEY=VALUE'].map(v => {
       const idx = v.indexOf('=')
       if (idx === -1) {
         ux.error(`${color.name(v)} is invalid. Must be in the format ${color.code('FOO=bar')}.`, {exit: 1})
       }
 
-      vars[v.slice(0, idx)] = v.slice(idx + 1)
-    }
+      return [v.slice(0, idx), v.slice(idx + 1)]
+    }))
 
     const keys = Object.keys(vars)
     ux.action.start(`Setting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)
@@ -78,14 +80,15 @@ Running dynos keep the v10 values until they restart on v11, which happens autom
       throw error
     }
 
-    const releases = {after: await latestRelease(platform, flags.app), before: previous}
-    const created = createdRelease(releases, keys, before, configVar)
+    const created = createdRelease(keys, before, configVar)
+    const releases = configReleases(previous, await latestRelease(platform, flags.app), created)
     ux.action.stop(releaseStatus(releases, created))
     this.log(formatConfigChanges({
       after: configVar, before, created, keys, releases,
     }))
     await this.config.runHook('recache', {app: flags.app, type: 'config'})
-    // `release` is the release this update created: omitted when it created none, or it couldn't be read.
+    // `release` is the release this update created: omitted when it created none, or when it can't be
+    // told apart from another release (see ConfigReleases).
     return created && releases.after ? {configVar, release: releases.after} : {configVar}
   }
 }
