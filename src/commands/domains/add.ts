@@ -1,9 +1,8 @@
-import type {Domain, SniEndpoint} from '@heroku/types/3.sdk'
+import type {SniEndpoint} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
-import {appExtensions, domainExtensions} from '@heroku/sdk/extensions/platform'
-import {App} from '@heroku/types/3.sdk'
+import {domainExtensions, type DomainWithDnsRecordType, SniEndpointAmbiguousError} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
 import {quote} from '../../lib/config/quote.js'
@@ -13,6 +12,16 @@ import {createSDK} from '../../lib/sdk.js'
 type CertChoice = {
   name: string;
   value: null | string | undefined;
+}
+
+/**
+ * SniEndpointAmbiguousError, reworded for the CLI's flags. Keeps its `id` and `statusCode`,
+ * so the --json error document still identifies it, and the SDK error as `cause`.
+ */
+function withCertFlagHint(error: SniEndpointAmbiguousError, hostname: string): Error {
+  const names = error.matches.map(endpoint => endpoint.name).join(', ')
+  const message = `${error.appIdentity} has more than one SNI endpoint. Pass --cert with the one to use for ${hostname} (${names}), or --no-cert for none; commands don't prompt with --json.`
+  return Object.assign(new Error(message, {cause: error}), {id: error.id, statusCode: error.statusCode})
 }
 
 export default class DomainsAdd extends Command {
@@ -87,11 +96,11 @@ export default class DomainsAdd extends Command {
     return selection.cert
   }
 
-  async run(): Promise<Domain> {
+  async run(): Promise<DomainWithDnsRecordType> {
     const {args, flags} = await this.parse(DomainsAdd)
     const {hostname} = args
 
-    const {platform} = createSDK(this.heroku, {extensions: [appExtensions, domainExtensions]})
+    const {platform} = createSDK(this.heroku, {extensions: [domainExtensions]})
 
     ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
 
@@ -105,32 +114,22 @@ export default class DomainsAdd extends Command {
         },
         onStop: () => ux.action.stop(),
       },
-      resolveSniEndpoint: async (certs: SniEndpoint[]) => {
-        // Only reached with more than one SNI endpoint; with --no-cert, choose none without asking.
-        if (flags['no-cert']) return null
+      // The SDK calls this only with more than one SNI endpoint and ACM off. Commands don't
+      // prompt with --json, so there the SDK throws SniEndpointAmbiguousError instead.
+      resolveSniEndpoint: this.jsonEnabled()
+        ? undefined
+        : async (certs: SniEndpoint[]) => {
+          ux.action.stop('resolving SNI endpoint')
+          const inquirer = await lazyModuleLoader.loadInquirer()
+          const certSelection = await this.certSelect(certs, inquirer)
+          ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
 
-        // When ACM is enabled a custom SNI endpoint can't be attached, so skip
-        // the (useless) chooser and leave the SNI endpoint unset (W-17760520).
-        const {acm} = await platform.app.info(flags.app) as App
-        if (acm) {
-          return
-        }
-
-        // Runs before the domain is created, so failing here under --json changes nothing.
-        if (this.jsonEnabled()) {
-          const names = certs.map(cert => cert.name).join(', ')
-          throw new Error(`${flags.app} has more than one SNI endpoint. Pass --cert with the one to use for ${hostname} (${names}), or --no-cert for none; commands don't prompt with --json.`)
-        }
-
-        ux.action.stop('resolving SNI endpoint')
-        const inquirer = await lazyModuleLoader.loadInquirer()
-        const certSelection = await this.certSelect(certs, inquirer)
-        ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
-
-        return certSelection
-      },
-      sniEndpoint: flags.cert,
+          return certSelection
+        },
+      sniEndpoint: flags['no-cert'] ? null : flags.cert,
       wait: flags.wait,
+    }).catch((error: unknown) => {
+      throw error instanceof SniEndpointAmbiguousError ? withCertFlagHint(error, hostname) : error
     })
     ux.action.stop()
 

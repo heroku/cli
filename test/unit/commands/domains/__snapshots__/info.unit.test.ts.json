@@ -16,6 +16,7 @@
       "name": "tokyo-1234"
     },
     "status": "succeeded",
-    "updated_at": "2026-01-04T03:04:05Z"
+    "updated_at": "2026-01-04T03:04:05Z",
+    "dns_record_type": "CNAME"
   }
 }

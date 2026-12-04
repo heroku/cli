@@ -1,8 +1,6 @@
-import type {Domain} from '@heroku/types/3.sdk'
-
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
-import {domainExtensions} from '@heroku/sdk/extensions/platform'
+import {domainExtensions, type DomainWithDnsRecordType} from '@heroku/sdk/extensions/platform'
 import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 
@@ -23,7 +21,7 @@ export default class DomainsWait extends Command {
     remote: flags.remote(),
   }
 
-  async run(): Promise<Domain[]> {
+  async run(): Promise<DomainWithDnsRecordType[]> {
     const {args, flags} = await this.parse(DomainsWait)
     const {platform} = createSDK(this.heroku, {extensions: [domainExtensions]})
 

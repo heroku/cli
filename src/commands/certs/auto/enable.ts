@@ -2,10 +2,11 @@ import type {App, Domain as SdkDomain} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
-import {appExtensions, domainExtensions} from '@heroku/sdk/extensions/platform'
+import {appExtensions, domainExtensions, type DomainWithDnsRecordType} from '@heroku/sdk/extensions/platform'
+import {withDnsRecordType} from '@heroku/sdk/resources/platform/domain'
 import {ux} from '@oclif/core/ux'
 
-import {type DomainWithDnsRecordType, formatDomains, withDnsRecordType} from '../../../lib/domains/domains.js'
+import {formatDomains} from '../../../lib/domains/domains.js'
 import notify from '../../../lib/notify.js'
 import {createSDK} from '../../../lib/sdk.js'
 import {Domain} from '../../../lib/types/domain.js'

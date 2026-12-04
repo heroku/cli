@@ -3,10 +3,11 @@ import type {Domain as SdkDomain} from '@heroku/types/3.sdk'
 import {Command, flags} from '@heroku-cli/command'
 import * as Heroku from '@heroku-cli/schema'
 import {color, hux} from '@heroku/heroku-cli-util'
+import {type DomainWithDnsRecordType} from '@heroku/sdk/extensions/platform'
+import {dnsRecordType, withDnsRecordType} from '@heroku/sdk/resources/platform/domain'
 import {ux} from '@oclif/core/ux'
 import {orderBy} from 'natural-orderby'
 
-import {dnsRecordTypeOrNull, type DomainWithDnsRecordType, withDnsRecordType} from '../../lib/domains/domains.js'
 import {createSDK} from '../../lib/sdk.js'
 import parseKeyValue from '../../lib/utils/key-value-parser.js'
 import {huxTableNoWrapOptions} from '../../lib/utils/table-utils.js'
@@ -47,7 +48,7 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
 
     // Each column's text as the table shows it, so an empty cell (a null field) matches nothing.
     const columnText: Record<string, (domain: SdkDomain) => string> = {
-      'DNS Record Type': domain => dnsRecordTypeOrNull(domain) ?? '',
+      'DNS Record Type': domain => dnsRecordType(domain) ?? '',
       'DNS Target': domain => domain.cname ?? '',
       'Domain Name': domain => domain.hostname,
       'SNI Endpoint': domain => domain.sni_endpoint?.name ?? '',
@@ -111,7 +112,7 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
         header: 'Domain Name',
       },
       kind: {
-        get: (domain: Heroku.Domain) => dnsRecordTypeOrNull(domain) ?? '',
+        get: (domain: SdkDomain) => dnsRecordType(domain) ?? '',
         header: 'DNS Record Type',
       },
       // eslint-disable-next-line perfectionist/sort-objects

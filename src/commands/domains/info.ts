@@ -1,8 +1,9 @@
-import type {Domain} from '@heroku/types/3.sdk'
+import type {DomainWithDnsRecordType} from '@heroku/sdk/extensions/platform'
 
 import {Command, flags} from '@heroku-cli/command'
 import {hux} from '@heroku/heroku-cli-util'
 import * as color from '@heroku/heroku-cli-util/color'
+import {withDnsRecordType} from '@heroku/sdk/resources/platform/domain'
 import {Args} from '@oclif/core'
 
 import {createSDK} from '../../lib/sdk.js'
@@ -22,7 +23,7 @@ export default class DomainsInfo extends Command {
     remote: flags.remote(),
   }
 
-  async run(): Promise<Domain> {
+  async run(): Promise<DomainWithDnsRecordType> {
     const {args, flags} = await this.parse(DomainsInfo)
     const {platform} = createSDK(this.heroku)
     const res = await platform.domain.info(flags.app, args.hostname)
@@ -31,6 +32,6 @@ export default class DomainsInfo extends Command {
       app: res.app && res.app.name,
     }
     this.log(hux.styledObject(domain))
-    return res
+    return withDnsRecordType(res)
   }
 }
