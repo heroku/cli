@@ -2,8 +2,7 @@ import type {SniEndpoint} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
-import {appExtensions, domainExtensions} from '@heroku/sdk/extensions/platform'
-import {App} from '@heroku/types/3.sdk'
+import {domainExtensions, type DomainWithDnsRecordType, SniEndpointAmbiguousError} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
 import {quote} from '../../lib/config/quote.js'
@@ -15,16 +14,38 @@ type CertChoice = {
   value: null | string | undefined;
 }
 
+/**
+ * SniEndpointAmbiguousError, reworded for the CLI's flags. Keeps its `id` and `statusCode`,
+ * so the --json error document still identifies it, and the SDK error as `cause`.
+ */
+function withCertFlagHint(error: SniEndpointAmbiguousError, hostname: string): Error {
+  const names = error.matches.map(endpoint => endpoint.name).join(', ')
+  const message = `${error.appIdentity} has more than one SNI endpoint. Pass --cert with the one to use for ${hostname} (${names}), or --no-cert for none; commands don't prompt with --json.`
+  return Object.assign(new Error(message, {cause: error}), {id: error.id, statusCode: error.statusCode})
+}
+
 export default class DomainsAdd extends Command {
   static args = {
     hostname: Args.string({description: 'unique identifier of the domain or full hostname', required: true}),
   }
   static description = 'add a domain to an app'
-  static examples = [`${color.command('heroku domains:add www.example.com')}`]
+  static enableJsonFlag = true
+  static examples = [
+    color.command('heroku domains:add www.example.com'),
+    color.command('heroku domains:add www.example.com --cert my-cert --wait --json'),
+    color.command('heroku domains:add www.example.com --no-cert --json'),
+  ]
   static flags = {
     app: flags.app({required: true}),
-    cert: flags.string({char: 'c', description: 'the name of the SSL cert you want to use for this domain'}),
-    json: flags.boolean({char: 'j', description: 'output in json format'}),
+    cert: flags.string({
+      char: 'c',
+      description: 'the name of the SSL cert you want to use for this domain. With --json, --cert or --no-cert is required when the app has more than one SNI endpoint and ACM is off',
+      exclusive: ['no-cert'],
+    }),
+    'no-cert': flags.boolean({
+      description: 'add the domain without an SNI endpoint, without prompting',
+      exclusive: ['cert'],
+    }),
     remote: flags.remote(),
     wait: flags.boolean(),
   }
@@ -75,13 +96,11 @@ export default class DomainsAdd extends Command {
     return selection.cert
   }
 
-  async run() {
-    const inquirer = await lazyModuleLoader.loadInquirer()
-
+  async run(): Promise<DomainWithDnsRecordType> {
     const {args, flags} = await this.parse(DomainsAdd)
     const {hostname} = args
 
-    const {platform} = createSDK(this.heroku, {extensions: [appExtensions, domainExtensions]})
+    const {platform} = createSDK(this.heroku, {extensions: [domainExtensions]})
 
     ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
 
@@ -95,37 +114,35 @@ export default class DomainsAdd extends Command {
         },
         onStop: () => ux.action.stop(),
       },
-      resolveSniEndpoint: async (certs: SniEndpoint[]) => {
-        // When ACM is enabled a custom SNI endpoint can't be attached, so skip
-        // the (useless) chooser and leave the SNI endpoint unset (W-17760520).
-        const {acm} = await platform.app.info(flags.app) as App
-        if (acm) {
-          return
-        }
+      // The SDK calls this only with more than one SNI endpoint and ACM off. Commands don't
+      // prompt with --json, so there the SDK throws SniEndpointAmbiguousError instead.
+      resolveSniEndpoint: this.jsonEnabled()
+        ? undefined
+        : async (certs: SniEndpoint[]) => {
+          ux.action.stop('resolving SNI endpoint')
+          const inquirer = await lazyModuleLoader.loadInquirer()
+          const certSelection = await this.certSelect(certs, inquirer)
+          ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
 
-        ux.action.stop('resolving SNI endpoint')
-        const certSelection = await this.certSelect(certs, inquirer)
-        ux.action.start(`Adding ${color.name(hostname)} to ${color.app(flags.app)}`)
-
-        return certSelection
-      },
-      sniEndpoint: flags.cert,
+          return certSelection
+        },
+      sniEndpoint: flags['no-cert'] ? null : flags.cert,
       wait: flags.wait,
+    }).catch((error: unknown) => {
+      throw error instanceof SniEndpointAmbiguousError ? withCertFlagHint(error, hostname) : error
     })
     ux.action.stop()
 
-    if (flags.json) {
-      this.logJson(domain)
-    } else {
-      ux.stdout(`Configure your app's DNS provider to point to the DNS Target ${color.name(domain.cname || '')}.
+    this.log(`Configure your app's DNS provider to point to the DNS Target ${color.name(domain.cname || '')}.
     For help, see ${color.info('https://devcenter.heroku.com/articles/custom-domains')}`)
 
-      if (!flags.wait && domain.status !== 'succeeded' && domain.status !== 'none') {
-        ux.stdout('')
-        ux.stdout(`The domain ${color.name(hostname)} has been enqueued for addition`)
-        const command = `heroku domains:wait ${quote(hostname)}`
-        ux.stdout(`Run ${color.code(command)} to wait for completion`)
-      }
+    if (!flags.wait && domain.status !== 'succeeded' && domain.status !== 'none') {
+      this.log('')
+      this.log(`The domain ${color.name(hostname)} has been enqueued for addition`)
+      const command = `heroku domains:wait ${quote(hostname)}`
+      this.log(`Run ${color.code(command)} to wait for completion`)
     }
+
+    return domain
   }
 }

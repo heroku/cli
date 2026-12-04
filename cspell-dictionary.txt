@@ -440,7 +440,6 @@ unstubbed
 usename
 userid
 usesysid
-urijs
 uxxxxxxxxx
 vcpu
 VERSINFO

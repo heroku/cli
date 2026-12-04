@@ -1,0 +1,41 @@
+{
+  "domains:clear --json returns the deleted domains": [
+    {
+      "acm_status": null,
+      "acm_status_reason": null,
+      "app": {
+        "id": "01234567-89ab-cdef-0123-456789abcdef",
+        "name": "myapp"
+      },
+      "cname": "apex-target.herokudns.com",
+      "created_at": "2026-01-03T03:04:05Z",
+      "hostname": "example.com",
+      "id": "1a2b3c4d-0000-4000-8000-000000000002",
+      "kind": "custom",
+      "sni_endpoint": null,
+      "status": "pending",
+      "updated_at": "2026-01-03T03:04:05Z",
+      "dns_record_type": "ALIAS/ANAME"
+    },
+    {
+      "acm_status": null,
+      "acm_status_reason": null,
+      "app": {
+        "id": "01234567-89ab-cdef-0123-456789abcdef",
+        "name": "myapp"
+      },
+      "cname": "www-target.herokudns.com",
+      "created_at": "2026-01-04T03:04:05Z",
+      "hostname": "www.example.com",
+      "id": "1a2b3c4d-0000-4000-8000-000000000003",
+      "kind": "custom",
+      "sni_endpoint": {
+        "id": "5e6f7a8b-0000-4000-8000-000000000001",
+        "name": "tokyo-1234"
+      },
+      "status": "succeeded",
+      "updated_at": "2026-01-04T03:04:05Z",
+      "dns_record_type": "CNAME"
+    }
+  ]
+}

@@ -86,6 +86,22 @@ describe('heroku certs:auto:enable', function () {
     expect(actual).to.include(expectedRow)
   })
 
+  it('shows an empty Record Type for a changed domain it can\'t classify, instead of failing', async function () {
+    fakePlatform.app.enableACM.resolves({acm: true})
+    fakePlatform.domain.list.onFirstCall().resolves([
+      {cname: 'haiku.not-stable-dns.heroku.com', hostname: 'localhost', kind: 'custom'},
+    ])
+    fakePlatform.domain.list.onSecondCall().resolves([
+      {cname: 'localhost.herokudns.com', hostname: 'localhost', kind: 'custom'},
+    ])
+
+    const {error, stdout} = await runCommand(Cmd, ['--app', 'example'])
+
+    expect(error).to.equal(undefined)
+    expect(stdout).to.include("Update your application's DNS settings as follows")
+    expect(removeAllWhitespace(stdout)).to.include(removeAllWhitespace('localhost localhost.herokudns.com'))
+  })
+
   it('enables acm with no domains', async function () {
     fakePlatform.app.enableACM.resolves({acm: true})
     fakePlatform.domain.list.resolves([])

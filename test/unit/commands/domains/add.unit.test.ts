@@ -1,23 +1,26 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
-import {CreateAndWaitOptions} from '@heroku/sdk/extensions/platform'
-import {Domain} from '@heroku/types/3.sdk'
+import {CreateAndWaitOptions, SniEndpointAmbiguousError} from '@heroku/sdk/extensions/platform'
+import {withDnsRecordType} from '@heroku/sdk/resources/platform/domain'
+import {Domain, SniEndpoint} from '@heroku/types/3.sdk'
 import {expect} from 'chai'
 import {restore, SinonStub, stub} from 'sinon'
 
 import DomainsAdd from '../../../../src/commands/domains/add.js'
+import {apexDomain, wwwDomain} from '../../../fixtures/domains/fixtures.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 
 type FakePlatform = {
-  app: {info: SinonStub}
   domain: {add: SinonStub}
 }
 
 function buildFakePlatform(): FakePlatform {
   return {
-    app: {info: stub()},
     domain: {add: stub()},
   }
 }
+
+const twoEndpoints = [{id: 'sni-1', name: 'cert1'}, {id: 'sni-2', name: 'cert2'}] as SniEndpoint[]
 
 describe('domains:add', function () {
   let fakePlatform: FakePlatform
@@ -124,7 +127,6 @@ describe('domains:add', function () {
       })
 
       it('adds the domain to the app', async function () {
-        fakePlatform.app.info.resolves({acm: false})
         fakePlatform.domain.add.callsFake(async (_app, _hostname, options) => {
           await options.resolveSniEndpoint(certsResponse)
           return domainsResponseWithEndpoint
@@ -145,29 +147,77 @@ describe('domains:add', function () {
     })
   })
 
-  describe('adding a domain to an app with ACM enabled', function () {
-    const certsResponse = [
-      {name: 'cert1', ssl_cert: {cert_domains: ['foo.com']}},
-      {name: 'cert2', ssl_cert: {cert_domains: ['bar.com']}},
-    ]
+  it('passes sniEndpoint null with --no-cert, so the SDK neither lists endpoints nor asks', async function () {
+    fakePlatform.domain.add.resolves(domainsResponse)
 
-    it('skips the SNI chooser and leaves sni_endpoint unset', async function () {
+    const {stderr} = await runCommand(DomainsAdd, ['example.com', '--app', 'myapp', '--no-cert'])
+
+    expect(stderr).to.contain('Adding example.com to ⬢ myapp... done')
+    expect(fakePlatform.domain.add.firstCall.args[2].sniEndpoint).to.equal(null)
+  })
+
+  it('rejects -j', async function () {
+    const {error} = await runCommand(DomainsAdd, ['example.com', '--app', 'myapp', '-j'])
+
+    expect(error?.message).to.contain('Nonexistent flag: -j')
+    expect(fakePlatform.domain.add.called).to.equal(false)
+  })
+
+  describe('--json', function () {
+    it('returns the created domain', async function () {
+      fakePlatform.domain.add.resolves(withDnsRecordType(apexDomain))
+
+      await expectJsonSnapshot(this, DomainsAdd, ['example.com', '--app', 'myapp'])
+    })
+
+    it('returns the final domain with --wait', async function () {
+      fakePlatform.domain.add.resolves(withDnsRecordType(wwwDomain))
+
+      await expectJsonSnapshot(this, DomainsAdd, ['www.example.com', '--app', 'myapp', '--cert', 'tokyo-1234', '--wait'])
+
+      expect(fakePlatform.domain.add.firstCall.args[2]).to.include({sniEndpoint: 'tokyo-1234', wait: true})
+    })
+
+    it('passes no resolver, so the SDK fails instead of prompting, and asks for --cert or --no-cert', async function () {
       const promptForCertStub = stub(DomainsAdd.prototype, 'promptForCert')
-      fakePlatform.app.info.resolves({acm: true})
-      let resolvedSelection: unknown = 'unset'
-      fakePlatform.domain.add.callsFake(async (_app, _hostname, options) => {
-        resolvedSelection = await options.resolveSniEndpoint(certsResponse)
-        return domainsResponse
-      })
+      fakePlatform.domain.add.rejects(new SniEndpointAmbiguousError('myapp', twoEndpoints))
 
-      try {
-        const {stderr} = await runCommand(DomainsAdd, ['example.com', '--app', 'myapp'])
-        expect(stderr).to.contain('Adding example.com to ⬢ myapp... done')
-        expect(promptForCertStub.called).to.equal(false)
-        expect(resolvedSelection).to.be.undefined
-      } finally {
-        promptForCertStub.restore()
-      }
+      const {exitCode, json} = await runCommandJson<{error: {id: string; message: string; statusCode: number}}>(DomainsAdd, ['example.com', '--app', 'myapp'])
+
+      expect(exitCode).to.equal(1)
+      expect(json.error).to.include({
+        id: 'multiple_matches',
+        message: "myapp has more than one SNI endpoint. Pass --cert with the one to use for example.com (cert1, cert2), or --no-cert for none; commands don't prompt with --json.",
+        statusCode: 422,
+      })
+      expect(fakePlatform.domain.add.firstCall.args[2].resolveSniEndpoint).to.equal(undefined)
+      expect(promptForCertStub.called).to.equal(false)
+    })
+
+    it('adds the domain without an SNI endpoint with --no-cert, passing sniEndpoint null', async function () {
+      fakePlatform.domain.add.resolves(apexDomain)
+
+      const {exitCode, json} = await runCommandJson<{hostname: string}>(DomainsAdd, ['example.com', '--app', 'myapp', '--no-cert'])
+
+      expect(exitCode).to.equal(undefined)
+      expect(json.hostname).to.equal('example.com')
+      const options = fakePlatform.domain.add.firstCall.args[2]
+      expect(options.sniEndpoint).to.equal(null)
+      expect(options.resolveSniEndpoint).to.equal(undefined)
+    })
+
+    it('rejects --cert with --no-cert', async function () {
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(DomainsAdd, ['example.com', '--app', 'myapp', '--cert', 'cert1', '--no-cert'])
+
+      expect(exitCode).to.equal(2)
+      expect(json.error.message).to.contain('cannot also be provided when using')
+      expect(fakePlatform.domain.add.called).to.equal(false)
+    })
+
+    it('renders an API error as a JSON error document', async function () {
+      fakePlatform.domain.add.rejects(new Error('example.com is currently in use by another app.'))
+
+      await expectJsonError(DomainsAdd, ['example.com', '--app', 'myapp'], 'example.com is currently in use by another app.')
     })
   })
 })
