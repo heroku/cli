@@ -38,6 +38,9 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
   }
   // --csv is an output format of its own, so it wins over HEROKU_CONTENT_TYPE=json.
   static jsonSuppressedBy: Array<keyof typeof DomainsIndex.flags> = ['csv']
+  // A cell's text as the table shows it: the column's getter if it has one, else the field.
+  cellText = (domain: Heroku.Domain | SdkDomain, key: string, config?: {get?: (domain: Heroku.Domain | SdkDomain) => string | undefined}): string =>
+    config?.get?.(domain) ?? (domain as Record<string, string | undefined>)[key] ?? ''
   getFilteredDomains = (filterKeyValue: string, domains: SdkDomain[]) => {
     const filteredInfo = {filteredDomains: domains, size: 0}
     const {key: filterName, value} = parseKeyValue(filterKeyValue)
@@ -46,15 +49,12 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
       throw new Error('Filter flag has an invalid value')
     }
 
-    // Each column's text as the table shows it, so an empty cell (a null field) matches nothing.
-    const columnText: Record<string, (domain: SdkDomain) => string> = {
-      'DNS Record Type': domain => dnsRecordType(domain) ?? '',
-      'DNS Target': domain => domain.cname ?? '',
-      'Domain Name': domain => domain.hostname,
-      'SNI Endpoint': domain => domain.sni_endpoint?.name ?? '',
+    // Match the text the table shows, so an empty cell (a null field) matches nothing.
+    const column = Object.entries(this.tableConfig(true, false)).find(([, config]) => config.header === filterName)
+    if (column) {
+      const [key, config] = column
+      filteredInfo.filteredDomains = domains.filter(domain => this.cellText(domain, key, config).includes(value))
     }
-    const text = columnText[filterName]
-    if (text) filteredInfo.filteredDomains = domains.filter(domain => text(domain).includes(value))
 
     filteredInfo.size = filteredInfo.filteredDomains.length
     return filteredInfo
@@ -82,10 +82,7 @@ www.example.com  CNAME            www.example.herokudns.com`, color.command("her
     return headerToPropertyMap[sortField] || sortField
   }
   outputCSV = (customDomains: Heroku.Domain[], tableConfig: Record<string, any>, sortProperty?: string) => {
-    const getValue = (domain: Heroku.Domain, key: string, config?: Record<string, any>) => {
-      const columnConfig = config ?? tableConfig[key]
-      return columnConfig?.get?.(domain) ?? domain[key] ?? ''
-    }
+    const getValue = (domain: Heroku.Domain, key: string, config?: Record<string, any>) => this.cellText(domain, key, config ?? tableConfig[key])
 
     const escapeCSV = (value: string) => {
       const needsEscaping = /["\n\r,]/.test(value)
