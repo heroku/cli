@@ -12,6 +12,9 @@ describe('quote', function () {
     ['a\'bc', '"a\'bc"'],
     ['a\nb\nc', String.raw`"a\nb\nc"`],
     [String.raw`foo\nb:ar\bz`, String.raw`'foo\nb:ar\bz'`],
+    ["it's!", '"it\'s!"'],
+    ["it's $HOME `x` \"q\"", String.raw`"it's \$HOME \`x\` \"q\""`],
+    [String.raw`it's \n`, String.raw`"it's \\n"`],
   ]) {
     it(`${a}===${b}`, function () {
       expect(quote(a)).to.eq(b)
@@ -24,6 +27,11 @@ describe('quote', function () {
     'a\'bc',
     'a\nb\nc',
     String.raw`foo\nb:ar\bz`,
+    "it's!",
+    "it's $HOME `x` \"q\"",
+    String.raw`it's \n`,
+    String.raw`it's \\`,
+    "it's\nmulti\\nline",
   ]) {
     it(`parses "${s}"`, function () {
       expect(parse(quote(s))).to.eq(s)
