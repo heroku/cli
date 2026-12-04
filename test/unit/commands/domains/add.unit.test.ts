@@ -203,7 +203,7 @@ describe('domains:add', function () {
         return apexDomain
       })
 
-      const message = "myapp has more than one SNI endpoint. Pass --cert with the one to use for example.com (cert1, cert2); commands don't prompt with --json."
+      const message = "myapp has more than one SNI endpoint. Pass --cert with the one to use for example.com (cert1, cert2), or --no-cert for none; commands don't prompt with --json."
       await expectJsonError(DomainsAdd, ['example.com', '--app', 'myapp'], message)
 
       expect(promptForCertStub.called).to.equal(false)
@@ -224,6 +224,32 @@ describe('domains:add', function () {
       expect(json.hostname).to.equal('example.com')
       expect(selection).to.equal(undefined)
       expect(promptForCertStub.called).to.equal(false)
+    })
+
+    it('adds the domain without an SNI endpoint, without prompting or checking ACM, with --no-cert', async function () {
+      const promptForCertStub = stub(DomainsAdd.prototype, 'promptForCert')
+      let selection: unknown = 'not called'
+      fakePlatform.domain.add.callsFake(async (_app, _hostname, options) => {
+        selection = await options.resolveSniEndpoint([{name: 'cert1', ssl_cert: {}}, {name: 'cert2', ssl_cert: {}}])
+        return apexDomain
+      })
+
+      const {exitCode, json} = await runCommandJson<{hostname: string}>(DomainsAdd, ['example.com', '--app', 'myapp', '--no-cert'])
+
+      expect(exitCode).to.equal(undefined)
+      expect(json.hostname).to.equal('example.com')
+      expect(selection).to.equal(null)
+      expect(fakePlatform.domain.add.firstCall.args[2].sniEndpoint).to.equal(undefined)
+      expect(fakePlatform.app.info.called).to.equal(false)
+      expect(promptForCertStub.called).to.equal(false)
+    })
+
+    it('rejects --cert with --no-cert', async function () {
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(DomainsAdd, ['example.com', '--app', 'myapp', '--cert', 'cert1', '--no-cert'])
+
+      expect(exitCode).to.equal(2)
+      expect(json.error.message).to.contain('cannot also be provided when using')
+      expect(fakePlatform.domain.add.called).to.equal(false)
     })
 
     it('renders an API error as a JSON error document', async function () {

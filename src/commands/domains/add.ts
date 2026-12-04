@@ -24,12 +24,18 @@ export default class DomainsAdd extends Command {
   static examples = [
     color.command('heroku domains:add www.example.com'),
     color.command('heroku domains:add www.example.com --cert my-cert --wait --json'),
+    color.command('heroku domains:add www.example.com --no-cert --json'),
   ]
   static flags = {
     app: flags.app({required: true}),
     cert: flags.string({
       char: 'c',
-      description: 'the name of the SSL cert you want to use for this domain. Required with --json when the app has more than one SNI endpoint and ACM is off',
+      description: 'the name of the SSL cert you want to use for this domain. With --json, --cert or --no-cert is required when the app has more than one SNI endpoint and ACM is off',
+      exclusive: ['no-cert'],
+    }),
+    'no-cert': flags.boolean({
+      description: 'add the domain without an SNI endpoint, without prompting',
+      exclusive: ['cert'],
     }),
     remote: flags.remote(),
     wait: flags.boolean(),
@@ -100,6 +106,9 @@ export default class DomainsAdd extends Command {
         onStop: () => ux.action.stop(),
       },
       resolveSniEndpoint: async (certs: SniEndpoint[]) => {
+        // Only reached with more than one SNI endpoint; with --no-cert, choose none without asking.
+        if (flags['no-cert']) return null
+
         // When ACM is enabled a custom SNI endpoint can't be attached, so skip
         // the (useless) chooser and leave the SNI endpoint unset (W-17760520).
         const {acm} = await platform.app.info(flags.app) as App
@@ -110,7 +119,7 @@ export default class DomainsAdd extends Command {
         // Runs before the domain is created, so failing here under --json changes nothing.
         if (this.jsonEnabled()) {
           const names = certs.map(cert => cert.name).join(', ')
-          throw new Error(`${flags.app} has more than one SNI endpoint. Pass --cert with the one to use for ${hostname} (${names}); commands don't prompt with --json.`)
+          throw new Error(`${flags.app} has more than one SNI endpoint. Pass --cert with the one to use for ${hostname} (${names}), or --no-cert for none; commands don't prompt with --json.`)
         }
 
         ux.action.stop('resolving SNI endpoint')

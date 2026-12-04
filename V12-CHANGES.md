@@ -144,7 +144,8 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 - `domains --filter` matches only custom domains. Previously the Heroku domain could appear in the Custom Domains table when it matched the filter. The filter is a case-sensitive substring match on the column's text as the table shows it.
 - `domains --filter 'SNI Endpoint=<name>'` matches the SNI endpoint's name, and `--filter 'DNS Target=<target>'` skips domains without one. Previously both failed with a TypeError.
 - When `domains:update` fails, the spinner ends with `!` instead of `done`, and the command exits with status 1 instead of 2.
-- With `--json`, `domains` doesn't ask before listing more than 100 domains, and `domains:add` doesn't prompt for an SNI endpoint. When the app has more than one SNI endpoint, Automated Certificate Management is off, and `--cert` isn't given, `domains:add` fails before adding the domain, with `<app> has more than one SNI endpoint. Pass --cert with the one to use for <hostname> (<names>); commands don't prompt with --json.`
+- With `--json`, `domains` doesn't ask before listing more than 100 domains, and `domains:add` doesn't prompt for an SNI endpoint. When the app has more than one SNI endpoint, Automated Certificate Management is off, and neither `--cert` nor `--no-cert` is given, `domains:add` fails before adding the domain, with `<app> has more than one SNI endpoint. Pass --cert with the one to use for <hostname> (<names>), or --no-cert for none; commands don't prompt with --json.`
+- `domains:add --no-cert` adds the domain without an SNI endpoint and doesn't prompt for one, with or without `--json`. It can't be combined with `--cert`.
 
 ## Keys commands
 
