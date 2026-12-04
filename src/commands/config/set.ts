@@ -6,8 +6,9 @@ import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
 import {
-  changedKeys, formatConfigChanges, latestRelease, releaseStatus,
+  createdRelease, formatConfigChanges, latestRelease, releaseStatus,
 } from '../../lib/config/changes.js'
+import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
@@ -43,7 +44,10 @@ Running dynos keep the v10 values until they restart on v11, which happens autom
   static hiddenAliases = ['config:add']
   static strict = false
 
-  async run(): Promise<{configVar: ConfigVar, release: Release}> {
+  async run(): Promise<{configVar: ConfigVar, release?: Release}> {
+    const withValue = booleanFlagWithValue(this.argv, ['json'])
+    if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
+
     const {platform} = createSDK(this.heroku)
     const {argv: _argv, flags} = await this.parse(Set)
     const argv = _argv as string[]
@@ -67,20 +71,24 @@ Running dynos keep the v10 values until they restart on v11, which happens autom
 
     let before: ConfigVar
     let configVar: ConfigVar
-    let release: Release
+    let previous: Release | undefined
     try {
       // Read first: once the update lands, the previous values are only in the previous release.
-      before = await platform.configVar.infoForApp(flags.app)
+      [before, previous] = await Promise.all([platform.configVar.infoForApp(flags.app), latestRelease(platform, flags.app)])
       configVar = await platform.configVar.update(flags.app, vars)
-      release = await latestRelease(platform, flags.app)
-      ux.action.stop(releaseStatus(release, changedKeys(keys, before, configVar).length > 0))
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error
     }
 
-    this.log(formatConfigChanges(keys, before, configVar, release))
+    const releases = {after: await latestRelease(platform, flags.app), before: previous}
+    const created = createdRelease(releases, keys, before, configVar)
+    ux.action.stop(releaseStatus(releases, created))
+    this.log(formatConfigChanges({
+      after: configVar, before, created, keys, releases,
+    }))
     await this.config.runHook('recache', {app: flags.app, type: 'config'})
-    return {configVar, release}
+    // `release` is the release this update created: omitted when it created none, or it couldn't be read.
+    return created && releases.after ? {configVar, release: releases.after} : {configVar}
   }
 }

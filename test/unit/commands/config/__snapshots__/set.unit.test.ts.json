@@ -1,4 +1,11 @@
 {
+  "config:set --json omits release when the update created none": {
+    "configVar": {
+      "DATABASE_URL": "postgres://user:pass@ec2-1-2-3-4.compute-1.amazonaws.com:5432/d8abc",
+      "LANG": "en_US.UTF-8",
+      "RAILS_ENV": "production"
+    }
+  },
   "config:set --json returns every config var on the app after the update, and the release it created": {
     "configVar": {
       "DATABASE_URL": "postgres://user:pass@ec2-1-2-3-4.compute-1.amazonaws.com:5432/d8abc",

@@ -7,7 +7,7 @@ import {expect} from 'chai'
 import * as sinon from 'sinon'
 
 import {ConfigGet} from '../../../../src/commands/config/get.js'
-import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 import {getConfig} from '../../../helpers/test-instances.js'
 
 type FakePlatform = {
@@ -24,7 +24,7 @@ function buildFakePlatform(): FakePlatform {
   }
 }
 
-describe('config', function () {
+describe('config:get', function () {
   let fakePlatform: FakePlatform
 
   beforeEach(function () {
@@ -92,6 +92,33 @@ describe('config', function () {
     })
   })
 
+  it('prints an empty line for a key named after an Object.prototype member', async function () {
+    fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8'})
+
+    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', 'constructor'])
+
+    expect(stdout).to.equal('\n')
+  })
+
+  it('prints an empty value in --shell format for a key that isn\'t set', async function () {
+    fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8'})
+
+    const {stdout} = await runCommand(ConfigGet, ['--app=myapp', '--shell', 'constructor'])
+
+    expect(stdout).to.equal('constructor=\n')
+  })
+
+  for (const flag of ['--json=true', '--shell=true']) {
+    it(`rejects ${flag}, without calling the API`, async function () {
+      const name = flag.slice(2, flag.indexOf('='))
+      const {error} = await runCommand(ConfigGet, ['--app=myapp', 'RACK_ENV', flag])
+
+      expect(error?.message).to.equal(`--${name} doesn't take a value. Use --${name} on its own.`)
+      expect(error?.oclif?.exit).to.equal(2)
+      expect(fakePlatform.configVar.infoForApp.called).to.equal(false)
+    })
+  }
+
   describe('--json', function () {
     it('returns the requested config var', async function () {
       fakePlatform.configVar.infoForApp.resolves({LANG: 'en_US.UTF-8', RACK_ENV: 'production'})
@@ -121,12 +148,11 @@ describe('config', function () {
       await expectJsonError(ConfigGet, ['--app=myapp', 'RACK_ENV'], 'Couldn\'t find that app.')
     })
 
-    // Asserted via runCommand: oclif's parse-error document under --json serializes the whole
-    // parse context (including Config), which isn't a useful thing to pin here.
-    it('rejects --shell with --json', async function () {
-      const {error} = await runCommand(ConfigGet, ['--app=myapp', '--shell', '--json', 'RACK_ENV'])
+    it('rejects --shell with --json as a JSON error document', async function () {
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(ConfigGet, ['--app=myapp', '--shell', 'RACK_ENV'])
 
-      expect(ansis.strip(error?.message ?? '')).to.contain('--json=true cannot also be provided when using --shell')
+      expect(ansis.strip(json.error.message)).to.contain('--json=true cannot also be provided when using --shell')
+      expect(exitCode).to.equal(2)
       expect(fakePlatform.configVar.infoForApp.called).to.equal(false)
     })
   })

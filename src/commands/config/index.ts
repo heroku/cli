@@ -24,20 +24,13 @@ export class ConfigIndex extends Command {
     remote: flags.remote(),
     shell: flags.boolean({char: 's', description: 'output config vars in shell format (overrides HEROKU_CONTENT_TYPE=json)', exclusive: ['json']}),
   }
-  // oclif decides JSON mode by calling jsonEnabled() with no arguments, including after run()
-  // returns (to print the result) and in catch(). Parsed flags aren't visible there, so run()
-  // records --shell here. --shell with --json is rejected by `exclusive`; this only makes --shell
-  // win over HEROKU_CONTENT_TYPE=json, so `heroku config --shell > .env` still writes shell lines.
-  private shell = false
-
-  public jsonEnabled(): boolean {
-    return !this.shell && super.jsonEnabled()
-  }
+  // --shell with --json is rejected by `exclusive`; this makes --shell win over HEROKU_CONTENT_TYPE=json,
+  // so `heroku config --shell > .env` still writes shell lines.
+  static jsonSuppressedBy: Array<keyof typeof ConfigIndex.flags> = ['shell']
 
   async run(): Promise<ConfigVar> {
     const {platform} = createSDK(this.heroku)
     const {flags} = await this.parse(ConfigIndex)
-    this.shell = flags.shell
     const config = await platform.configVar.infoForApp(flags.app)
     if (flags.shell) {
       for (const [k, v] of Object.entries(config)) this.log(`${k}=${quote(v)}`)

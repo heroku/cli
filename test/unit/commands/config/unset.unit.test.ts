@@ -8,7 +8,7 @@ import * as sinon from 'sinon'
 import tsheredoc from 'tsheredoc'
 
 import {ConfigUnset} from '../../../../src/commands/config/unset.js'
-import {configBefore, configRelease} from '../../../fixtures/config/fixtures.js'
+import {configBefore, configRelease, previousRelease} from '../../../fixtures/config/fixtures.js'
 import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
 
 const heredoc = tsheredoc
@@ -41,6 +41,15 @@ function buildFakePlatform(): FakePlatform {
 
 const withoutLang: ConfigVar = {DATABASE_URL: configBefore.DATABASE_URL, RAILS_ENV: configBefore.RAILS_ENV}
 
+/**
+ * Each run reads the newest release before the update and again after it, so odd calls return
+ * `before` and even calls `after`. expectJsonSnapshot runs the command twice.
+ */
+function stubReleases(platform: FakePlatform, before: Release[], after: Release[]): void {
+  const {list} = platform.release
+  list.callsFake(async () => (list.callCount % 2 === 1 ? before : after))
+}
+
 describe('config:unset', function () {
   let fakePlatform: FakePlatform
 
@@ -48,7 +57,7 @@ describe('config:unset', function () {
     fakePlatform = buildFakePlatform()
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
     fakePlatform.configVar.infoForApp.resolves(configBefore)
-    fakePlatform.release.list.resolves([configRelease])
+    stubReleases(fakePlatform, [previousRelease], [configRelease])
   })
 
   afterEach(function () {
@@ -74,9 +83,13 @@ describe('config:unset', function () {
       DATABASE_URL: null,
       LANG: null,
     })).to.equal(true)
-    expect(fakePlatform.withHeaders.calledOnceWithExactly({Range: 'version ..; order=desc,max=1'})).to.equal(true)
-    expect(fakePlatform.release.list.calledOnceWithExactly('myapp')).to.equal(true)
-    sinon.assert.callOrder(fakePlatform.configVar.infoForApp, fakePlatform.configVar.update, fakePlatform.release.list)
+    expect(fakePlatform.withHeaders.calledTwice).to.equal(true)
+    expect(fakePlatform.withHeaders.alwaysCalledWithExactly({Range: 'version ..; order=desc,max=1'})).to.equal(true)
+    expect(fakePlatform.release.list.calledTwice).to.equal(true)
+    expect(fakePlatform.release.list.alwaysCalledWithExactly('myapp')).to.equal(true)
+    expect(fakePlatform.configVar.infoForApp.calledBefore(fakePlatform.configVar.update)).to.equal(true)
+    expect(fakePlatform.release.list.firstCall.calledBefore(fakePlatform.configVar.update.firstCall)).to.equal(true)
+    expect(fakePlatform.release.list.secondCall.calledAfter(fakePlatform.configVar.update.firstCall)).to.equal(true)
   })
 
   it('lists a key that wasn\'t set without a line, alongside one it removed', async function () {
@@ -94,12 +107,13 @@ describe('config:unset', function () {
   })
 
   it('says no release was created when none of the keys were set', async function () {
+    stubReleases(fakePlatform, [previousRelease], [previousRelease])
     fakePlatform.configVar.update.resolves(configBefore)
 
     const {stderr, stdout} = await runCommand(ConfigUnset, ['-amyapp', 'MISSING'])
 
     expect(ansis.strip(stdout)).to.equal('No changes to MISSING, so no new release was created.\n')
-    expect(stderr).to.include('done, no changes (still v10)')
+    expect(stderr).to.include('done, no changes (still v9)')
   })
 
   it('ends the action with ! when reading the config vars fails, without updating them', async function () {
@@ -123,16 +137,48 @@ describe('config:unset', function () {
     expect(stdout).to.equal('')
   })
 
-  it('ends the action with ! when the release lookup fails', async function () {
+  it('still reports the change when the release lookup after the update fails', async function () {
     fakePlatform.configVar.update.resolves(withoutLang)
-    fakePlatform.release.list.rejects(new Error('Release lookup failed'))
+    fakePlatform.release.list.onSecondCall().rejects(new Error('Release lookup failed'))
 
     const {error, stderr, stdout} = await runCommand(ConfigUnset, ['-amyapp', 'LANG'])
 
-    expect(error?.message).to.include('Release lookup failed')
-    expect(stderr).to.include('!')
-    expect(stderr).not.to.include('done')
-    expect(stdout).to.equal('')
+    expect(error).to.equal(undefined)
+    expect(stderr).to.include('Unsetting LANG on ⬢ myapp... done\n')
+    expect(ansis.strip(stdout)).to.equal(heredoc`
+      === Changes
+
+      - LANG=en_US.UTF-8
+
+      Running dynos keep the v9 values until they restart on the new release, which happens automatically.
+    `)
+  })
+
+  it('names each key once when it is given twice', async function () {
+    fakePlatform.configVar.update.resolves(withoutLang)
+
+    const {stderr, stdout} = await runCommand(ConfigUnset, ['-amyapp', 'LANG', 'LANG'])
+
+    expect(stderr).to.include('Unsetting LANG on ⬢ myapp')
+    expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {LANG: null})).to.equal(true)
+    expect(ansis.strip(stdout).match(/- LANG=/g)).to.have.length(1)
+  })
+
+  it('treats a key named after an Object.prototype member as unset', async function () {
+    fakePlatform.configVar.update.resolves(configBefore)
+    stubReleases(fakePlatform, [previousRelease], [previousRelease])
+
+    const {stdout} = await runCommand(ConfigUnset, ['-amyapp', 'toString'])
+
+    expect(ansis.strip(stdout)).to.equal('No changes to toString, so no new release was created.\n')
+  })
+
+  it('rejects --json with a value, without calling the API', async function () {
+    const {error} = await runCommand(ConfigUnset, ['-amyapp', 'LANG', '--json=true'])
+
+    expect(error?.message).to.equal("--json doesn't take a value. Use --json on its own.")
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
   })
 
   it('errors without args', async function () {
@@ -150,6 +196,15 @@ describe('config:unset', function () {
       expect(json.configVar).to.deep.equal(withoutLang)
       expect(json.configVar).to.not.have.property('LANG')
       expect(json.release.version).to.equal(10)
+    })
+
+    it('omits release when none of the keys were set', async function () {
+      fakePlatform.configVar.update.resolves(configBefore)
+      stubReleases(fakePlatform, [previousRelease], [previousRelease])
+
+      const {json} = await expectJsonSnapshot<{configVar: ConfigVar, release?: Release}>(this, ConfigUnset, ['MISSING', '--app', 'myapp'])
+
+      expect(json).to.deep.equal({configVar: configBefore})
     })
 
     it('renders an API error as a JSON error document', async function () {

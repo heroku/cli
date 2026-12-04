@@ -1,4 +1,11 @@
 {
+  "config:unset --json omits release when none of the keys were set": {
+    "configVar": {
+      "DATABASE_URL": "postgres://user:pass@ec2-1-2-3-4.compute-1.amazonaws.com:5432/d8abc",
+      "LANG": "en_US.UTF-8",
+      "RAILS_ENV": "production"
+    }
+  },
   "config:unset --json returns the config vars left on the app, and the release it created": {
     "configVar": {
       "DATABASE_URL": "postgres://user:pass@ec2-1-2-3-4.compute-1.amazonaws.com:5432/d8abc",

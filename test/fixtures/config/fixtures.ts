@@ -25,3 +25,11 @@ export const configRelease = {
   user: {email: 'developer@example.com', id: 'd7760946-8565-43f7-b4c0-7abf654c3a3c'},
   version: 10,
 } satisfies Release
+
+/** The app's newest release before the test's update. */
+export const previousRelease = {
+  ...configRelease,
+  description: 'Deploy 3f2a1b0c',
+  id: '9c0d1e2f-3a4b-4c5d-8e6f-7a8b9c0d1e2f',
+  version: 9,
+} satisfies Release

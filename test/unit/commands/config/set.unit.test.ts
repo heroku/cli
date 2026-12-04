@@ -9,8 +9,8 @@ import * as sinon from 'sinon'
 import tsheredoc from 'tsheredoc'
 
 import ConfigSet from '../../../../src/commands/config/set.js'
-import {configBefore, configRelease} from '../../../fixtures/config/fixtures.js'
-import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {configBefore, configRelease, previousRelease} from '../../../fixtures/config/fixtures.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 
 const heredoc = tsheredoc
 
@@ -40,6 +40,15 @@ function buildFakePlatform(): FakePlatform {
   return platform
 }
 
+/**
+ * Each run reads the newest release before the update and again after it, so odd calls return
+ * `before` and even calls `after`. expectJsonSnapshot runs the command twice.
+ */
+function stubReleases(platform: FakePlatform, before: Release[], after: Release[]): void {
+  const {list} = platform.release
+  list.callsFake(async () => (list.callCount % 2 === 1 ? before : after))
+}
+
 describe('config:set', function () {
   let fakePlatform: FakePlatform
 
@@ -47,7 +56,7 @@ describe('config:set', function () {
     fakePlatform = buildFakePlatform()
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
     fakePlatform.configVar.infoForApp.resolves(configBefore)
-    fakePlatform.release.list.resolves([configRelease])
+    stubReleases(fakePlatform, [previousRelease], [configRelease])
   })
 
   afterEach(function () {
@@ -70,8 +79,10 @@ describe('config:set', function () {
     expect(stderr).to.include('Setting RAILS_ENV on ⬢ myapp')
     expect(stderr).to.include('done, v10')
     expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {RAILS_ENV: 'staging'})).to.equal(true)
-    expect(fakePlatform.withHeaders.calledOnceWithExactly({Range: 'version ..; order=desc,max=1'})).to.equal(true)
-    expect(fakePlatform.release.list.calledOnceWithExactly('myapp')).to.equal(true)
+    expect(fakePlatform.withHeaders.calledTwice).to.equal(true)
+    expect(fakePlatform.withHeaders.alwaysCalledWithExactly({Range: 'version ..; order=desc,max=1'})).to.equal(true)
+    expect(fakePlatform.release.list.calledTwice).to.equal(true)
+    expect(fakePlatform.release.list.alwaysCalledWithExactly('myapp')).to.equal(true)
   })
 
   it('reads the config vars before updating them', async function () {
@@ -80,7 +91,9 @@ describe('config:set', function () {
     await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
 
     expect(fakePlatform.configVar.infoForApp.calledOnceWithExactly('myapp')).to.equal(true)
-    sinon.assert.callOrder(fakePlatform.configVar.infoForApp, fakePlatform.configVar.update, fakePlatform.release.list)
+    expect(fakePlatform.configVar.infoForApp.calledBefore(fakePlatform.configVar.update)).to.equal(true)
+    expect(fakePlatform.release.list.firstCall.calledBefore(fakePlatform.configVar.update.firstCall)).to.equal(true)
+    expect(fakePlatform.release.list.secondCall.calledAfter(fakePlatform.configVar.update.firstCall)).to.equal(true)
   })
 
   it('lists only the keys it set, in the order given, marking new and unchanged ones', async function () {
@@ -128,21 +141,22 @@ describe('config:set', function () {
 
   it('says the values take effect after the release phase when the release is pending', async function () {
     fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
-    fakePlatform.release.list.resolves([{...configRelease, status: 'pending'}])
+    fakePlatform.release.list.onSecondCall().resolves([{...configRelease, status: 'pending'}])
 
     const {stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
 
-    expect(ansis.strip(stdout)).to.include("Running dynos keep the v9 values until v10's release phase succeeds and they restart on v10.\n")
+    expect(ansis.strip(stdout)).to.include("v10's release phase is still running. Running dynos keep the v9 values until it succeeds and they restart on v10.\n")
   })
 
   it('says no release was created when the values were already set', async function () {
+    stubReleases(fakePlatform, [previousRelease], [previousRelease])
     fakePlatform.configVar.update.resolves(configBefore)
 
     const {stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=production', '--app', 'myapp'])
 
     expect(ansis.strip(stdout)).to.equal('No changes to RAILS_ENV, so no new release was created.\n')
     expect(stdout).to.not.include('Running dynos')
-    expect(stderr).to.include('done, no changes (still v10)')
+    expect(stderr).to.include('done, no changes (still v9)')
   })
 
   it('ends the action with ! when reading the config vars fails, without updating them', async function () {
@@ -167,16 +181,91 @@ describe('config:set', function () {
     expect(stdout).to.equal('')
   })
 
-  it('ends the action with ! when the release lookup fails', async function () {
-    fakePlatform.configVar.update.resolves({...configBefore, RACK_ENV: 'production'})
-    fakePlatform.release.list.rejects(new Error('Release lookup failed'))
+  it('still reports the change when the release lookup after the update fails', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+    fakePlatform.release.list.onSecondCall().rejects(new Error('Release lookup failed'))
 
-    const {error, stderr, stdout} = await runCommand(ConfigSet, ['RACK_ENV=production', '--app', 'myapp'])
+    const {error, stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
 
-    expect(error?.message).to.include('Release lookup failed')
-    expect(stderr).to.include('!')
-    expect(stderr).not.to.include('done')
-    expect(stdout).to.equal('')
+    expect(error).to.equal(undefined)
+    expect(stderr).to.include('Setting RAILS_ENV on ⬢ myapp... done\n')
+    expect(ansis.strip(stdout)).to.equal(heredoc`
+      === Changes
+
+      - RAILS_ENV=production
+      + RAILS_ENV=staging
+
+      Running dynos keep the v9 values until they restart on the new release, which happens automatically.
+    `)
+  })
+
+  it('still reports the change when the app has no releases to read', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+    fakePlatform.release.list.onFirstCall().resolves([])
+    fakePlatform.release.list.onSecondCall().resolves([])
+
+    const {error, stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
+
+    expect(error).to.equal(undefined)
+    expect(stderr).to.include('done\n')
+    expect(ansis.strip(stdout)).to.include('Running dynos keep the previous values until they restart on the new release')
+  })
+
+  it('names only the new release when the lookup before the update fails', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+    fakePlatform.release.list.onFirstCall().rejects(new Error('Release lookup failed'))
+
+    const {stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
+
+    expect(stderr).to.include('done, v10')
+    expect(ansis.strip(stdout)).to.include('=== Changes in v10\n')
+    expect(ansis.strip(stdout)).to.include('Running dynos keep the previous values until they restart on v10, which happens automatically.')
+  })
+
+  it('reports the release when another change to the same key landed between the read and the update', async function () {
+    // The read saw RAILS_ENV=production, someone else changed it, and this update set it back: the
+    // values match, but the release versions show the update created v10.
+    fakePlatform.configVar.update.resolves(configBefore)
+
+    const {stderr, stdout} = await runCommand(ConfigSet, ['RAILS_ENV=production', '--app', 'myapp'])
+
+    expect(stderr).to.include('done, v10')
+    expect(ansis.strip(stdout)).to.include('=== Changes from v9 to v10\n\n  RAILS_ENV=production\n')
+  })
+
+  it('reads a key named after an Object.prototype member as unset', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, constructor: 'x'})
+
+    const {stdout} = await runCommand(ConfigSet, ['constructor=x', '--app', 'myapp'])
+
+    expect(ansis.strip(stdout)).to.include('=== Changes from v9 to v10\n\n+ constructor=x\n\n')
+  })
+
+  it('says when the release phase failed', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+    fakePlatform.release.list.onSecondCall().resolves([{...configRelease, status: 'failed'}])
+
+    const {stdout} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
+
+    expect(ansis.strip(stdout)).to.include("v10's release phase failed, so running dynos keep the v9 values.\n")
+  })
+
+  it('rejects --json with a value, without calling the API', async function () {
+    const {error} = await runCommand(ConfigSet, ['RAILS_ENV=staging', '--json=true', '--app', 'myapp'])
+
+    expect(error?.message).to.equal("--json doesn't take a value. Use --json on its own.")
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.infoForApp.called).to.equal(false)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
+  })
+
+  it('sets a var whose value starts with --json= after --', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, FLAGS: '--json=true'})
+
+    const {error} = await runCommand(ConfigSet, ['--app', 'myapp', '--', 'FLAGS=--json=true'])
+
+    expect(error).to.equal(undefined)
+    expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {FLAGS: '--json=true'})).to.equal(true)
   })
 
   it('errors without args', async function () {
@@ -201,6 +290,24 @@ describe('config:set', function () {
 
       expect(json.configVar).to.deep.equal({...configBefore, NEW_FLAG: 'on', RAILS_ENV: 'staging'})
       expect(json.release.version).to.equal(10)
+    })
+
+    it('omits release when the update created none', async function () {
+      fakePlatform.configVar.update.resolves(configBefore)
+      stubReleases(fakePlatform, [previousRelease], [previousRelease])
+
+      const {json} = await expectJsonSnapshot<{configVar: ConfigVar, release?: Release}>(this, ConfigSet, ['RAILS_ENV=production', '--app', 'myapp'])
+
+      expect(json).to.deep.equal({configVar: configBefore})
+    })
+
+    it('omits release when the release lookup after the update fails', async function () {
+      fakePlatform.configVar.update.resolves({...configBefore, RAILS_ENV: 'staging'})
+      fakePlatform.release.list.onSecondCall().rejects(new Error('Release lookup failed'))
+
+      const {json} = await runCommandJson<{configVar: ConfigVar, release?: Release}>(ConfigSet, ['RAILS_ENV=staging', '--app', 'myapp'])
+
+      expect(json).to.deep.equal({configVar: {...configBefore, RAILS_ENV: 'staging'}})
     })
 
     it('renders an API error as a JSON error document', async function () {

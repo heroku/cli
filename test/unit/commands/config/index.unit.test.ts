@@ -8,7 +8,7 @@ import * as sinon from 'sinon'
 
 import {ConfigIndex} from '../../../../src/commands/config/index.js'
 import {configBefore} from '../../../fixtures/config/fixtures.js'
-import {expectJsonError, expectJsonSnapshot} from '../../../helpers/json-snapshot.js'
+import {expectJsonError, expectJsonSnapshot, runCommandJson} from '../../../helpers/json-snapshot.js'
 import {getConfig} from '../../../helpers/test-instances.js'
 
 type FakePlatform = {
@@ -108,12 +108,11 @@ RACK_ENV=production
       await expectJsonError(ConfigIndex, ['--app=myapp'], 'Couldn\'t find that app.')
     })
 
-    // Asserted via runCommand: oclif's parse-error document under --json serializes the whole
-    // parse context (including Config), which isn't a useful thing to pin here.
-    it('rejects --shell with --json', async function () {
-      const {error} = await runCommand(ConfigIndex, ['--app=myapp', '--shell', '--json'])
+    it('rejects --shell with --json as a JSON error document', async function () {
+      const {exitCode, json} = await runCommandJson<{error: {message: string}}>(ConfigIndex, ['--app=myapp', '--shell'])
 
-      expect(ansis.strip(error?.message ?? '')).to.contain('--json=true cannot also be provided when using --shell')
+      expect(ansis.strip(json.error.message)).to.contain('--json=true cannot also be provided when using --shell')
+      expect(exitCode).to.equal(2)
       expect(fakePlatform.configVar.infoForApp.called).to.equal(false)
     })
   })

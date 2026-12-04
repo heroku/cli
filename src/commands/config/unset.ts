@@ -6,8 +6,9 @@ import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
 import {
-  changedKeys, formatConfigChanges, latestRelease, releaseStatus,
+  createdRelease, formatConfigChanges, latestRelease, releaseStatus,
 } from '../../lib/config/changes.js'
+import {booleanFlagWithValue} from '../../lib/config/flag-values.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const heredoc = tsheredoc
@@ -23,14 +24,14 @@ export class ConfigUnset extends Command {
   `
   static enableJsonFlag = true
   static examples = [heredoc(`
-    ${color.command('heroku config:unset RAILS_ENV')}
+${color.command('heroku config:unset RAILS_ENV')}
 Unsetting RAILS_ENV on example... done, v10
 === Changes from v9 to v10
 
 - RAILS_ENV=staging
 
 Running dynos keep the v9 values until they restart on v10, which happens automatically.`), heredoc(`
-    ${color.command('heroku config:unset RAILS_ENV RACK_ENV')}
+${color.command('heroku config:unset RAILS_ENV RACK_ENV')}
 Unsetting RAILS_ENV, RACK_ENV on example... done, v10
 === Changes from v9 to v10
 
@@ -44,34 +45,41 @@ Running dynos keep the v9 values until they restart on v10, which happens automa
   }
   static strict = false
 
-  async run(): Promise<{configVar: ConfigVar, release: Release}> {
+  async run(): Promise<{configVar: ConfigVar, release?: Release}> {
+    const withValue = booleanFlagWithValue(this.argv, ['json'])
+    if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
+
     const {platform} = createSDK(this.heroku)
     const parsed = await this.parse(ConfigUnset)
     const {flags} = parsed
-    const argv = parsed.argv as string[]
+    const keys = [...new Set(parsed.argv as string[])]
 
-    if (argv.length === 0) {
+    if (keys.length === 0) {
       this.error('Usage: heroku config:unset KEY1 [KEY2 ...]\nMust specify KEY to unset.')
     }
 
-    ux.action.start(`Unsetting ${argv.map(v => color.name(v)).join(', ')} on ${color.app(flags.app)}`)
+    ux.action.start(`Unsetting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)
 
     let before: ConfigVar
     let configVar: ConfigVar
-    let release: Release
+    let previous: Release | undefined
     try {
       // Read first: once the update lands, the previous values are only in the previous release.
-      before = await platform.configVar.infoForApp(flags.app)
+      [before, previous] = await Promise.all([platform.configVar.infoForApp(flags.app), latestRelease(platform, flags.app)])
       // body will be like {FOO: null, BAR: null}
-      configVar = await platform.configVar.update(flags.app, Object.fromEntries(argv.map(v => [v, null])))
-      release = await latestRelease(platform, flags.app)
-      ux.action.stop(releaseStatus(release, changedKeys(argv, before, configVar).length > 0))
+      configVar = await platform.configVar.update(flags.app, Object.fromEntries(keys.map(key => [key, null])))
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error
     }
 
-    this.log(formatConfigChanges(argv, before, configVar, release))
-    return {configVar, release}
+    const releases = {after: await latestRelease(platform, flags.app), before: previous}
+    const created = createdRelease(releases, keys, before, configVar)
+    ux.action.stop(releaseStatus(releases, created))
+    this.log(formatConfigChanges({
+      after: configVar, before, created, keys, releases,
+    }))
+    // `release` is the release this update created: omitted when it created none, or it couldn't be read.
+    return created && releases.after ? {configVar, release: releases.after} : {configVar}
   }
 }
