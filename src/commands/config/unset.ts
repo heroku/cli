@@ -2,6 +2,7 @@ import type {ConfigVar, Release} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
+import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
@@ -16,6 +17,9 @@ export class ConfigUnset extends Command {
   static aliases = [
     'config:remove',
   ]
+  static args = {
+    KEY: Args.string({description: 'name of the config var to unset; pass more than one to unset several', multiple: true, required: true}),
+  }
   static description = heredoc`
     unset one or more config vars
 
@@ -42,20 +46,14 @@ Running dynos keep the v9 values until they restart on v10, which happens automa
     app: flags.app({char: 'a', required: true}),
     remote: flags.remote({char: 'r'}),
   }
-  static strict = false
 
   async run(): Promise<{configVar: ConfigVar, release?: Release}> {
     const withValue = booleanFlagWithValue(this.argv, ['json'])
     if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
 
     const {platform} = createSDK(this.heroku)
-    const parsed = await this.parse(ConfigUnset)
-    const {flags} = parsed
-    const keys = [...new Set(parsed.argv as string[])]
-
-    if (keys.length === 0) {
-      this.error('Usage: heroku config:unset KEY1 [KEY2 ...]\nMust specify KEY to unset.')
-    }
+    const {args, flags} = await this.parse(ConfigUnset)
+    const keys = [...new Set(args.KEY)]
 
     ux.action.start(`Unsetting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)
 

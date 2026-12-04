@@ -184,7 +184,9 @@ describe('config:unset', function () {
   it('errors without args', async function () {
     const {error} = await runCommand(ConfigUnset, ['-amyapp'])
 
-    expect(error?.message).to.equal('Usage: heroku config:unset KEY1 [KEY2 ...]\nMust specify KEY to unset.')
+    expect(error?.message).to.contain('Missing 1 required arg:\nKEY')
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
   })
 
   describe('--json', function () {

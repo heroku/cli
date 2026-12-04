@@ -2,6 +2,7 @@ import type {ConfigVar, Release} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
+import {Args} from '@oclif/core'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
@@ -13,6 +14,9 @@ import {createSDK} from '../../lib/sdk.js'
 const heredoc = tsheredoc
 
 export default class Set extends Command {
+  static args = {
+    'KEY=VALUE': Args.string({description: 'config var to set, as KEY=VALUE; pass more than one to set several', multiple: true, required: true}),
+  }
   static description = heredoc`
     set one or more config vars
 
@@ -41,29 +45,23 @@ Running dynos keep the v10 values until they restart on v11, which happens autom
     remote: flags.remote(),
   }
   static hiddenAliases = ['config:add']
-  static strict = false
 
   async run(): Promise<{configVar: ConfigVar, release?: Release}> {
     const withValue = booleanFlagWithValue(this.argv, ['json'])
     if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
 
     const {platform} = createSDK(this.heroku)
-    const {argv: _argv, flags} = await this.parse(Set)
-    const argv = _argv as string[]
-
-    if (argv.length === 0) {
-      ux.error('Usage: heroku config:set KEY1=VALUE1 [KEY2=VALUE2 ...]\nMust specify KEY and VALUE to set.', {exit: 1})
-    }
+    const {args, flags} = await this.parse(Set)
 
     const vars: Record<string, string> = {}
-    argv.forEach((v: string) => {
+    for (const v of args['KEY=VALUE']) {
       const idx = v.indexOf('=')
       if (idx === -1) {
         ux.error(`${color.name(v)} is invalid. Must be in the format ${color.code('FOO=bar')}.`, {exit: 1})
       }
 
       vars[v.slice(0, idx)] = v.slice(idx + 1)
-    })
+    }
 
     const keys = Object.keys(vars)
     ux.action.start(`Setting ${keys.map(key => color.name(key)).join(', ')} on ${color.app(flags.app)}`)

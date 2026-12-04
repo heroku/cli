@@ -281,8 +281,24 @@ describe('config:set', function () {
   it('errors without args', async function () {
     const {error} = await runCommand(ConfigSet, ['--app', 'myapp'])
 
-    expect(error?.message).to.equal('Usage: heroku config:set KEY1=VALUE1 [KEY2=VALUE2 ...]\nMust specify KEY and VALUE to set.')
-    expect(error?.oclif?.exit).to.equal(1)
+    expect(error?.message).to.contain('Missing 1 required arg:\nKEY=VALUE')
+    expect(error?.oclif?.exit).to.equal(2)
+    expect(fakePlatform.configVar.update.called).to.equal(false)
+  })
+
+  it('sets several config vars', async function () {
+    fakePlatform.configVar.update.resolves({...configBefore, A: '1', B: '2'})
+
+    await runCommand(ConfigSet, ['A=1', '--app', 'myapp', 'B=2'])
+
+    expect(fakePlatform.configVar.update.calledOnceWithExactly('myapp', {A: '1', B: '2'})).to.equal(true)
+  })
+
+  it('rejects an unknown flag instead of treating it as a config var', async function () {
+    const {error} = await runCommand(ConfigSet, ['A=1', '--bogus', '--app', 'myapp'])
+
+    expect(error?.message).to.contain('Nonexistent flag: --bogus')
+    expect(fakePlatform.configVar.update.called).to.equal(false)
   })
 
   it('errors with invalid args', async function () {

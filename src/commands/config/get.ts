@@ -14,7 +14,7 @@ const heredoc = tsheredoc
 
 export class ConfigGet extends Command {
   static args = {
-    KEY: Args.string({description: 'name of the config var to display; pass more than one to display several', required: true}),
+    KEY: Args.string({description: 'name of the config var to display; pass more than one to display several', multiple: true, required: true}),
   }
   static description = heredoc`
     display one or more config values for an app
@@ -34,16 +34,13 @@ production`,
   }
   // See ConfigIndex.
   static jsonSuppressedBy: Array<keyof typeof ConfigGet.flags> = ['shell']
-  static strict = false
-  static usage = 'config:get KEY...'
 
   async run(): Promise<ConfigVar> {
     const withValue = booleanFlagWithValue(this.argv, ['json', 'shell'])
     if (withValue) this.error(`--${withValue} doesn't take a value. Use --${withValue} on its own.`, {exit: 2})
 
     const {platform} = createSDK(this.heroku)
-    const {argv, flags} = await this.parse(ConfigGet)
-    const keys = argv as string[]
+    const {args: {KEY: keys}, flags} = await this.parse(ConfigGet)
     const config = await platform.configVar.infoForApp(flags.app)
 
     for (const key of keys) {
