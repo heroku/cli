@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Set up Homebrew
         id: set-up-homebrew
-        uses: Homebrew/actions/setup-homebrew@63a2d4d8d4193eab3e62b1b782ff3ab8408f5b29
+        uses: Homebrew/actions/setup-homebrew@b4c226ae32acab42c7c2c0745ad224a1e9958022
       - name: Install NSIS
         run: brew install nsis
       - name: npm install
