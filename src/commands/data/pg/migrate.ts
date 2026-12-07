@@ -114,6 +114,18 @@ export default class DataPgMigrate extends BaseCommand {
     } while (action !== '__exit')
   }
 
+  private configureDisabledReason(app: string): string {
+    if (this.classicDatabases.length === 0) {
+      return `no classic Postgres databases on ${color.app(app)}`
+    }
+
+    if (this.migratableDatabases().length === 0) {
+      return `the classic Postgres databases on ${color.app(app)} are followers, migrate their leader databases instead`
+    }
+
+    return `all classic Postgres databases on ${color.app(app)} have an active migration`
+  }
+
   // Returns the ID of the configured migration, or undefined if the user went back
   private async configureMigration(): Promise<string | undefined> {
     // When the method wasn't provided via the --method flag, clear any method
@@ -569,9 +581,7 @@ export default class DataPgMigrate extends BaseCommand {
       })
     } else {
       choices.push({
-        disabled: this.classicDatabases.length === 0
-          ? `no classic Postgres databases on ${color.app(app)}`
-          : `all classic Postgres databases on ${color.app(app)} have an active migration`,
+        disabled: this.configureDisabledReason(app),
         name: color.gray('Configure a new database migration'),
         value: '__configure_migration',
       })
