@@ -375,7 +375,10 @@
     "node-notifier": {
       "uuid": "^11.1.1"
     },
-    "express-rate-limit": "^8.5.1"
+    "express-rate-limit": "^8.5.1",
+    "get-uri": {
+      "basic-ftp": "^6.2.6"
+    }
   },
   "repository": "heroku/cli",
   "scripts": {
