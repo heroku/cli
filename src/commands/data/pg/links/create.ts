@@ -25,7 +25,7 @@ export default class DataPgLinksCreate extends BaseCommand {
     as: Flags.string({description: 'name for Data Link'}),
     remote: Flags.remote(),
     target: Flags.string({
-      description: 'Advanced-tier Postgres database to link to (add-on name, attachment name, or related config var on the app)',
+      description: 'database to link to: database name, database attachment name, or related config var on an app',
       required: true,
     }),
   }
