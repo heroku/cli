@@ -82,7 +82,7 @@ describe('pg:links', function () {
     `))
   })
 
-  it('errors when the database arg resolves to an Essential-tier database', async function () {
+  it('shows links for an Essential-tier database', async function () {
     const essentialAddon = {
       ...addon,
       plan: {...addon.plan, name: 'heroku-postgresql:essential-0'},
@@ -90,12 +90,39 @@ describe('pg:links', function () {
     api
       .post('/actions/addon-attachments/resolve')
       .reply(200, [{addon: essentialAddon}])
+    dataApi
+      .get(`/client/v11/databases/${addon.id}/links`)
+      .reply(200, [])
+
+    const {stdout} = await runCommand(Cmd, [
+      '--app',
+      appName,
+      'test-database',
+    ])
+    expectOutput(stdout, heredoc(`
+      === ⛁ ${addon.name}
+
+      No data sources are linked into this database
+    `))
+  })
+
+  it('redirects to data:pg:links when the database arg resolves to an Advanced-tier database', async function () {
+    const advancedAddon = {
+      ...addon,
+      plan: {...addon.plan, name: 'heroku-postgresql:advanced'},
+    }
+    api
+      .post('/actions/addon-attachments/resolve')
+      .reply(200, [{addon: advancedAddon}])
 
     const {error} = await runCommand(Cmd, [
       '--app',
       appName,
       'test-database',
     ])
-    expect(ansis.strip((error as Error).message)).to.equal('You can only use this command on Advanced-tier databases.')
+    expect(ansis.strip((error as Error).message)).to.equal(heredoc(`
+      pg:links isn't available for Advanced-tier databases.
+      Use heroku data:pg:links ${addon.name} -a ${appName} instead.
+    `).trim())
   })
 })

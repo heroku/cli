@@ -4,7 +4,6 @@ import {Args} from '@oclif/core'
 
 import type {Link} from '../../../lib/pg/types.js'
 
-import {essentialPlan} from '../../../lib/pg/util.js'
 import {nls} from '../../../nls.js'
 
 export default class Index extends Command {
@@ -28,8 +27,8 @@ export default class Index extends Command {
     if (database) {
       const dbResolver = new utils.pg.DatabaseResolver(this.heroku)
       const {addon} = await dbResolver.getAttachment(app, database)
-      if (essentialPlan(addon))
-        throw new Error('You can only use this command on Advanced-tier databases.')
+      if (utils.pg.isAdvancedDatabase(addon))
+        throw new Error(`pg:links isn't available for Advanced-tier databases.\nUse ${color.code(`heroku data:pg:links ${addon.name} -a ${app}`)} instead.`)
       dbs = [addon]
     } else {
       const dbResolver = new utils.pg.DatabaseResolver(this.heroku)
