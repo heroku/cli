@@ -26,13 +26,23 @@ export function quote(s: string): string {
  * typed by hand in `config:edit`. In a double-quoted value, `\n` is a newline, and `"`, `\`, `$`
  * and `` ` `` can be escaped with a backslash. Each backslash
  * escape is read as a pair, so the `\\n` that {@link quote} writes for a backslash followed by
- * `n` stays a backslash followed by `n`. Single-quoted values are literal, as in a POSIX shell.
+ * `n` stays a backslash followed by `n`. Single-quoted values are literal, as in a POSIX shell. A `$`
+ * is kept as written, as dotenv does: there are no variables to expand, so `"cost $5"` reads as
+ * `cost $5`.
  */
 export function parse(a: string): string {
   if (a.startsWith('"')) {
     // shell-quote leaves \` as written, so it's read here with \n.
     a = a.replaceAll(/\\[\s\S]/g, escape => ({'\\`': '`', [String.raw`\n`]: '\n'}[escape] ?? escape))
   }
+
+  // shell-quote reads a $ outside single quotes as a variable, and expands it to nothing, so escape each
+  // one. Single-quoted parts and backslash escapes are matched first, so they're left as written.
+  a = a.replaceAll(/'[^']*'?|"(?:[^"\\]|\\[\s\S])*"?|\\[\s\S]|\$/g, token => {
+    if (token === '$') return String.raw`\$`
+    if (token.startsWith('"')) return token.replaceAll(/\\[\s\S]|\$/g, t => (t === '$' ? String.raw`\$` : t))
+    return token
+  })
 
   const parsed = shell.parse(a)
   if (parsed.length > 1) throw new Error(`Invalid token: ${a}`)

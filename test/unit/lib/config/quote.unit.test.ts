@@ -75,6 +75,26 @@ describe('parse', function () {
     expect(parse(String.raw`'foo\nbar'`)).to.eq(String.raw`foo\nbar`)
   })
 
+  it('keeps a $ as written, as dotenv does, since there are no variables to expand', function () {
+    for (const [a, b] of [
+      ['"cost $5"', 'cost $5'],
+      ["\"it's $HOME\"", "it's $HOME"],
+      ['$BAR', '$BAR'],
+      ['a$b', 'a$b'],
+      // eslint-disable-next-line no-template-curly-in-string
+      ['"${x}y"', '${x}y'],
+      ['"$"', '$'],
+      [String.raw`"a\$b"`, 'a$b'],
+      [String.raw`"a\\$b"`, String.raw`a\$b`],
+      ["'cost $5'", 'cost $5'],
+      ["a'$b'", 'a$b'],
+      ['"a"\'$b\'"$c"', 'a$b$c'],
+      ['"it\'s $x \'y\'"', "it's $x 'y'"],
+    ]) {
+      expect(parse(a), a).to.eq(b)
+    }
+  })
+
   it('parses empty strings', function () {
     expect(parse('')).to.eq('')
   })
