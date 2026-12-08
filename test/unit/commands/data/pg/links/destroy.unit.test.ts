@@ -8,6 +8,7 @@ import DataPgLinksDestroy from '../../../../../../src/commands/data/pg/links/des
 import {
   addon,
   essentialAddon,
+  legacyShieldAddon,
   nonAdvancedAddon,
 } from '../../../../../fixtures/data/pg/fixtures.js'
 
@@ -73,6 +74,22 @@ describe('data:pg:links:destroy', function () {
       You can only use this command to destroy Data Links on Advanced-tier databases.
       Use heroku pg:links:destroy ${nonAdvancedAddon.name} pg_link -a myapp instead.
     `).trim())
+  })
+
+  it('does not redirect to pg:links:destroy on Shield-tier databases', async function () {
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'my-addon', app: 'myapp'})
+      .reply(200, [{addon: legacyShieldAddon}])
+
+    const {error} = await runCommand(DataPgLinksDestroy, [
+      'my-addon',
+      '--name=pg_link',
+      '--app=myapp',
+      '--confirm=myapp',
+    ])
+
+    herokuApi.done()
+    expect((error as Error).message).to.equal('You can only use this command to destroy Data Links on Advanced-tier databases.')
   })
 
   it('lists only Advanced-tier databases when the database arg is unknown', async function () {

@@ -9,6 +9,7 @@ import {
   addon,
   essentialAddon,
   legacyEssentialAddon,
+  legacyShieldAddon,
   nonAdvancedAddon,
 } from '../../../../../fixtures/data/pg/fixtures.js'
 
@@ -138,5 +139,16 @@ describe('data:pg:links', function () {
       You can only use this command to view Data Links on Advanced-tier databases.
       Use heroku pg:links ${nonAdvancedAddon.name} -a myapp instead.
     `).trim())
+  })
+
+  it('does not redirect to pg:links on Shield-tier databases', async function () {
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'my-addon', app: 'myapp'})
+      .reply(200, [{addon: legacyShieldAddon}])
+
+    const {error} = await runCommand(DataPgLinks, ['my-addon', '--app=myapp'])
+
+    herokuApi.done()
+    expect((error as Error).message).to.equal('You can only use this command to view Data Links on Advanced-tier databases.')
   })
 })

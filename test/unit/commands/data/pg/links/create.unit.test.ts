@@ -8,6 +8,7 @@ import DataPgLinksCreate from '../../../../../../src/commands/data/pg/links/crea
 import {
   addon,
   essentialAddon,
+  legacyShieldAddon,
   nonAdvancedAddon,
   nonPostgresAddon,
 } from '../../../../../fixtures/data/pg/fixtures.js'
@@ -153,6 +154,24 @@ describe('data:pg:links:create', function () {
       .reply(200, [{addon: nonAdvancedAddon}])
       .post('/actions/addons/resolve', {addon: 'heroku-postgres-remote', app: 'myapp'})
       .reply(200, [essentialAddon])
+
+    const {error} = await runCommand(DataPgLinksCreate, [
+      'heroku-postgres',
+      '--target=heroku-postgres-remote',
+      '--app=myapp',
+      '--as=pg_link',
+    ])
+
+    herokuApi.done()
+    expect((error as Error).message).to.equal('You can only use this command to create Data Links on Advanced-tier databases.')
+  })
+
+  it('does not redirect to pg:links:create when the databases are Shield-tier', async function () {
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'heroku-postgres', app: 'myapp'})
+      .reply(200, [{addon: legacyShieldAddon}])
+      .post('/actions/addons/resolve', {addon: 'heroku-postgres-remote', app: 'myapp'})
+      .reply(200, [legacyShieldAddon])
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',

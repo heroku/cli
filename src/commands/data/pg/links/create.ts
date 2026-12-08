@@ -1,13 +1,13 @@
 import {flags as Flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
-import {isAdvancedDatabase, isLegacyDatabase} from '@heroku/heroku-cli-util/utils'
+import {isAdvancedDatabase} from '@heroku/heroku-cli-util/utils'
 import {Args, ux} from '@oclif/core'
 
 import type {Link} from '../../../../lib/data/types.js'
 
 import {addonResolver} from '../../../../lib/addons/resolve.js'
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {ensureAdvancedDatabase, essentialPlan, getAdvancedAttachment} from '../../../../lib/pg/util.js'
+import {ensureAdvancedDatabase, getAdvancedAttachment, supportsLegacyLinks} from '../../../../lib/pg/util.js'
 
 export default class DataPgLinksCreate extends BaseCommand {
   static args = {
@@ -39,8 +39,8 @@ export default class DataPgLinksCreate extends BaseCommand {
       addonResolver(this.heroku, app, targetName),
     ])
 
-    // The legacy command only works when the remote is also a legacy, non-Essential database.
-    const legacyCommand = isLegacyDatabase(target as any) && !essentialPlan(target as any)
+    // The legacy command only works when it supports the remote too.
+    const legacyCommand = supportsLegacyLinks(target as any)
       ? `heroku pg:links:create ${targetName} ${database.name} -a ${app}`
       : undefined
     ensureAdvancedDatabase(database, 'create', legacyCommand)
