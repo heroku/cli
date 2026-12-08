@@ -128,6 +128,42 @@ describe('data:pg:links:create', function () {
     `).trim())
   })
 
+  it('does not redirect to pg:links:create when the databases are Essential-tier', async function () {
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'heroku-postgres', app: 'myapp'})
+      .reply(200, [{addon: essentialAddon}])
+      .post('/actions/addons/resolve', {addon: 'heroku-postgres-remote', app: 'myapp'})
+      .reply(200, [essentialAddon])
+
+    const {error} = await runCommand(DataPgLinksCreate, [
+      'heroku-postgres',
+      'heroku-postgres-remote',
+      '--app=myapp',
+      '--as=pg_link',
+    ])
+
+    herokuApi.done()
+    expect((error as Error).message).to.equal('You can only use this command to create Data Links on Advanced-tier databases.')
+  })
+
+  it('does not redirect to pg:links:create when the remote is Essential-tier', async function () {
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'heroku-postgres', app: 'myapp'})
+      .reply(200, [{addon: nonAdvancedAddon}])
+      .post('/actions/addons/resolve', {addon: 'heroku-postgres-remote', app: 'myapp'})
+      .reply(200, [essentialAddon])
+
+    const {error} = await runCommand(DataPgLinksCreate, [
+      'heroku-postgres',
+      'heroku-postgres-remote',
+      '--app=myapp',
+      '--as=pg_link',
+    ])
+
+    herokuApi.done()
+    expect((error as Error).message).to.equal('You can only use this command to create Data Links on Advanced-tier databases.')
+  })
+
   it('errors when the remote is a legacy Postgres database', async function () {
     const herokuApi = nock('https://api.heroku.com')
       .post('/actions/addon-attachments/resolve', {addon_attachment: 'heroku-postgres', app: 'myapp'})

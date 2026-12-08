@@ -1,13 +1,13 @@
 import {flags as Flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
-import {isAdvancedDatabase, isLegacyDatabase} from '@heroku/heroku-cli-util/utils'
+import {isLegacyDatabase} from '@heroku/heroku-cli-util/utils'
 import {Args, ux} from '@oclif/core'
 
 import type {Link} from '../../../../lib/data/types.js'
 
 import {addonResolver} from '../../../../lib/addons/resolve.js'
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {getAdvancedAttachment} from '../../../../lib/pg/util.js'
+import {ensureAdvancedDatabase, essentialPlan, getAdvancedAttachment} from '../../../../lib/pg/util.js'
 
 export default class DataPgLinksCreate extends BaseCommand {
   static args = {
@@ -39,14 +39,14 @@ export default class DataPgLinksCreate extends BaseCommand {
       addonResolver(this.heroku, app, args.remote),
     ])
 
-    const unsupportedTierError = 'You can only use this command to create Data Links on Advanced-tier databases.'
-    if (!isAdvancedDatabase(database as any) || isLegacyDatabase(target as any)) {
-      if (isLegacyDatabase(database as any) && isLegacyDatabase(target as any)) {
-        ux.error(`${unsupportedTierError}\n`
-          + `Use ${color.code(`heroku pg:links:create ${args.remote} ${database.name} -a ${app}`)} instead.`)
-      }
+    // The legacy command only works when the remote is also a legacy, non-Essential database.
+    const legacyCommand = isLegacyDatabase(target as any) && !essentialPlan(target as any)
+      ? `heroku pg:links:create ${args.remote} ${database.name} -a ${app}`
+      : undefined
+    ensureAdvancedDatabase(database, 'create', legacyCommand)
 
-      ux.error(unsupportedTierError)
+    if (isLegacyDatabase(target as any)) {
+      ux.error('You can only use this command to create Data Links on Advanced-tier databases.')
     }
 
     try {
