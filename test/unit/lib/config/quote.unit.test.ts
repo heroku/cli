@@ -9,6 +9,9 @@ describe('quote', function () {
     ['a\'bc', '"a\'bc"'],
     ['a\nb\nc', String.raw`"a\nb\nc"`],
     [String.raw`foo\nb:ar\bz`, String.raw`'foo\nb:ar\bz'`],
+    ["it's!", '"it\'s!"'],
+    ["it's $HOME `x` \"q\"", String.raw`"it's \$HOME \`x\` \"q\""`],
+    [String.raw`it's \n`, String.raw`"it's \\n"`],
   ]) {
     it(`${a}===${b}`, function () {
       expect(quote(a)).to.eq(b)
@@ -27,6 +30,11 @@ describe('quote', function () {
     'line1\n' + String.raw`C:\new\temp`,
     'line1\n' + String.raw`"$` + '`' + String.raw`!\ y`,
     'line1\ny\\',
+    "it's!",
+    "it's $HOME `x` \"q\"",
+    String.raw`it's \n`,
+    String.raw`it's \\`,
+    "it's\nmulti\\nline",
   ]) {
     it(`parses "${s}"`, function () {
       expect(parse(quote(s))).to.eq(s)
@@ -57,9 +65,14 @@ describe('parse', function () {
     expect(parse(String.raw`"hello\"world"`)).to.eq('hello"world')
   })
 
-  it('parses single-quoted strings with backslashes as they are', function () {
+  it('keeps a backslash before ! in double-quoted strings, as a POSIX shell does', function () {
+    expect(parse(String.raw`"it's a\!b"`)).to.eq(String.raw`it's a\!b`)
+  })
+
+  it('keeps backslashes in single-quoted strings, as a POSIX shell does', function () {
     expect(parse(String.raw`'hello\world'`)).to.eq(String.raw`hello\world`)
     expect(parse(String.raw`'hello\\world'`)).to.eq(String.raw`hello\\world`)
+    expect(parse(String.raw`'foo\nbar'`)).to.eq(String.raw`foo\nbar`)
   })
 
   it('parses empty strings', function () {
