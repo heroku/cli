@@ -1,6 +1,6 @@
 import {flags as Flags} from '@heroku-cli/command'
 import {color} from '@heroku/heroku-cli-util'
-import {isLegacyDatabase} from '@heroku/heroku-cli-util/utils'
+import {isAdvancedDatabase, isLegacyDatabase} from '@heroku/heroku-cli-util/utils'
 import {Args, ux} from '@oclif/core'
 
 import type {Link} from '../../../../lib/data/types.js'
@@ -45,8 +45,8 @@ export default class DataPgLinksCreate extends BaseCommand {
       : undefined
     ensureAdvancedDatabase(database, 'create', legacyCommand)
 
-    if (isLegacyDatabase(target as any)) {
-      ux.error('You can only use this command to create Data Links on Advanced-tier databases.')
+    if (!isAdvancedDatabase(target as any)) {
+      ux.error(`You can only create Data Links to Advanced-tier Postgres databases. ${color.datastore(target.name)} isn't an Advanced-tier Postgres database.`)
     }
 
     try {

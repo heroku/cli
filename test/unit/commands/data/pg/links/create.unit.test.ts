@@ -9,6 +9,7 @@ import {
   addon,
   essentialAddon,
   nonAdvancedAddon,
+  nonPostgresAddon,
 } from '../../../../../fixtures/data/pg/fixtures.js'
 
 const heredoc = tsheredoc
@@ -179,7 +180,25 @@ describe('data:pg:links:create', function () {
     ])
 
     herokuApi.done()
-    expect((error as Error).message).to.equal('You can only use this command to create Data Links on Advanced-tier databases.')
+    expect(ansis.strip((error as Error).message)).to.equal(`You can only create Data Links to Advanced-tier Postgres databases. ⛁ ${nonAdvancedAddon.name} isn't an Advanced-tier Postgres database.`)
+  })
+
+  it('errors when the remote is not a Postgres database', async function () {
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'heroku-postgres', app: 'myapp'})
+      .reply(200, [{addon}])
+      .post('/actions/addons/resolve', {addon: 'heroku-postgres-remote', app: 'myapp'})
+      .reply(200, [nonPostgresAddon])
+
+    const {error} = await runCommand(DataPgLinksCreate, [
+      'heroku-postgres',
+      'heroku-postgres-remote',
+      '--app=myapp',
+      '--as=pg_link',
+    ])
+
+    herokuApi.done()
+    expect(ansis.strip((error as Error).message)).to.equal(`You can only create Data Links to Advanced-tier Postgres databases. ⛁ ${nonPostgresAddon.name} isn't an Advanced-tier Postgres database.`)
   })
 
   it('does not redirect when the local database is legacy but the remote is Advanced', async function () {
