@@ -1,14 +1,11 @@
 import {flags as Flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {confirmCommand} from '@heroku/heroku-cli-util/hux'
-import {
-  isAdvancedDatabase, isEssentialDatabase, isLegacyEssentialDatabase,
-} from '@heroku/heroku-cli-util/utils'
 import {Args, ux} from '@oclif/core'
 import tsheredoc from 'tsheredoc'
 
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {getAdvancedAttachment} from '../../../../lib/pg/util.js'
+import {ensureAdvancedDatabase, getAdvancedAttachment} from '../../../../lib/pg/util.js'
 
 const heredoc = tsheredoc
 
@@ -40,15 +37,7 @@ export default class DataPgLinksDestroy extends BaseCommand {
 
     const {addon} = await getAdvancedAttachment(this.heroku, app, database)
 
-    const unsupportedTierError = 'You can only use this command to destroy Data Links on Advanced-tier databases.'
-    if (!isAdvancedDatabase(addon as any)) {
-      if (!isEssentialDatabase(addon as any) && !isLegacyEssentialDatabase(addon as any)) {
-        ux.error(`${unsupportedTierError}\n`
-          + `Use ${color.code(`heroku pg:links:destroy ${addon.name} ${link} -a ${app}`)} instead.`)
-      }
-
-      ux.error(unsupportedTierError)
-    }
+    ensureAdvancedDatabase(addon, 'destroy', `heroku pg:links:destroy ${addon.name} ${link} -a ${app}`)
 
     await confirmCommand({
       comparison: app,

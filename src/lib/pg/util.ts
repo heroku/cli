@@ -7,6 +7,7 @@ import {
   pg,
   utils,
 } from '@heroku/heroku-cli-util'
+import {ux} from '@oclif/core'
 
 import {renderAttachment} from '../../commands/addons/index.js'
 import {type CredentialInfo, isAdvancedCredentialInfo, type NonAdvancedCredentialInfo} from '../../lib/data/types.js'
@@ -144,6 +145,29 @@ async function allAdvancedDatabaseAttachments(heroku: APIClient, app: string) {
     },
   )
   return attachments.filter(a => utils.pg.isAdvancedDatabase(a.addon))
+}
+
+/**
+ * Stop with an error if the database is not on the Advanced tier.
+ *
+ * The legacy pg:links commands don't support Essential-tier databases, so the hint to use
+ * `legacyCommand` is only shown for other non-Advanced databases.
+ */
+export function ensureAdvancedDatabase(
+  addon: pg.ExtendedAddon | pg.ExtendedAddonAttachment['addon'],
+  action: string,
+  legacyCommand: string,
+): void {
+  if (utils.pg.isAdvancedDatabase(addon)) {
+    return
+  }
+
+  let message = `You can only use this command to ${action} Data Links on Advanced-tier databases.`
+  if (!essentialPlan(addon)) {
+    message += `\nUse ${color.code(legacyCommand)} instead.`
+  }
+
+  ux.error(message)
 }
 
 /**

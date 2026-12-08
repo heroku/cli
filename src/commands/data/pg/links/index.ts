@@ -1,15 +1,12 @@
 import {flags as Flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {styledHeader, styledObject} from '@heroku/heroku-cli-util/hux'
-import {
-  isAdvancedDatabase, isEssentialDatabase, isLegacyEssentialDatabase,
-} from '@heroku/heroku-cli-util/utils'
 import {Args, ux} from '@oclif/core'
 
 import type {Link} from '../../../../lib/data/types.js'
 
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {getAdvancedAttachment, getAllAdvancedDatabases} from '../../../../lib/pg/util.js'
+import {ensureAdvancedDatabase, getAdvancedAttachment, getAllAdvancedDatabases} from '../../../../lib/pg/util.js'
 
 export default class DataPgLinks extends BaseCommand {
   static args = {
@@ -35,16 +32,7 @@ export default class DataPgLinks extends BaseCommand {
     if (database) {
       const {addon} = await getAdvancedAttachment(this.heroku, app, database)
 
-      const unsupportedTierError = 'You can only use this command to view Data Links on Advanced-tier databases.'
-      if (!isAdvancedDatabase(addon as any)) {
-        if (!isEssentialDatabase(addon as any) && !isLegacyEssentialDatabase(addon as any)) {
-          ux.error(`${unsupportedTierError}\n`
-            + `Use ${color.code(`heroku pg:links ${addon.name} -a ${app}`)} instead.`)
-        }
-
-        ux.error(unsupportedTierError)
-      }
-
+      ensureAdvancedDatabase(addon, 'view', `heroku pg:links ${addon.name} -a ${app}`)
       databases = [addon]
     } else {
       databases = await getAllAdvancedDatabases(this.heroku, app)
