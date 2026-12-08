@@ -15,33 +15,33 @@ export default class DataPgLinksCreate extends BaseCommand {
       description: 'database attachment name or related config var on an app',
       required: true,
     }),
-    remote: Args.string({
-      description: 'remote data store name, attachment name, or related config var on an app',
-      required: true,
-    }),
   }
   static description = 'create a link between Advanced-tier data stores'
   static examples = [
-    '<%= config.bin %> <%= command.id %> HEROKU_POSTGRESQL_RED HEROKU_POSTGRESQL_CERULEAN --as example_link_name --app example-app',
+    '<%= config.bin %> <%= command.id %> HEROKU_POSTGRESQL_RED --target HEROKU_POSTGRESQL_CERULEAN --as example_link_name --app example-app',
   ]
   static flags = {
     app: Flags.app({required: true}),
     as: Flags.string({description: 'name for Data Link'}),
     remote: Flags.remote(),
+    target: Flags.string({
+      description: 'Advanced-tier Postgres database to link to (add-on name, attachment name, or related config var on the app)',
+      required: true,
+    }),
   }
 
   public async run(): Promise<void> {
     const {args, flags} = await this.parse(DataPgLinksCreate)
-    const {app, as} = flags
+    const {app, as, target: targetName} = flags
 
     const [{addon: database}, target] = await Promise.all([
       getAdvancedAttachment(this.heroku, app, args.database),
-      addonResolver(this.heroku, app, args.remote),
+      addonResolver(this.heroku, app, targetName),
     ])
 
     // The legacy command only works when the remote is also a legacy, non-Essential database.
     const legacyCommand = isLegacyDatabase(target as any) && !essentialPlan(target as any)
-      ? `heroku pg:links:create ${args.remote} ${database.name} -a ${app}`
+      ? `heroku pg:links:create ${targetName} ${database.name} -a ${app}`
       : undefined
     ensureAdvancedDatabase(database, 'create', legacyCommand)
 

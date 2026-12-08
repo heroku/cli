@@ -37,7 +37,7 @@ describe('data:pg:links:create', function () {
 
     const {stderr} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -58,7 +58,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -99,7 +99,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'nonexistent',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -117,7 +117,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -138,7 +138,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -156,7 +156,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -174,7 +174,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -192,7 +192,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])
@@ -210,7 +210,7 @@ describe('data:pg:links:create', function () {
 
     const {error} = await runCommand(DataPgLinksCreate, [
       'heroku-postgres',
-      'heroku-postgres-remote',
+      '--target=heroku-postgres-remote',
       '--app=myapp',
       '--as=pg_link',
     ])

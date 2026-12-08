@@ -15,25 +15,22 @@ export default class DataPgLinksDestroy extends BaseCommand {
       description: 'database attachment name or related config var on an app',
       required: true,
     }),
-    link: Args.string({
-      description: 'name of Data Link',
-      required: true,
-    }),
   }
   static description = 'destroy a link between Advanced-tier data stores'
   static examples = [
-    '<%= config.bin %> <%= command.id %> HEROKU_POSTGRESQL_CERULEAN example_link_name --app example-app',
+    '<%= config.bin %> <%= command.id %> HEROKU_POSTGRESQL_CERULEAN --name example_link_name --app example-app',
   ]
   static flags = {
     app: Flags.app({required: true}),
     confirm: Flags.string({char: 'c', description: 'pass in the app name to skip confirmation prompts'}),
+    name: Flags.string({description: 'name of Data Link to destroy', required: true}),
     remote: Flags.remote(),
   }
 
   public async run(): Promise<void> {
     const {args, flags} = await this.parse(DataPgLinksDestroy)
-    const {app, confirm} = flags
-    const {database, link} = args
+    const {app, confirm, name: link} = flags
+    const {database} = args
 
     const {addon} = await getAdvancedAttachment(this.heroku, app, database)
 

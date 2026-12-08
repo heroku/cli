@@ -28,7 +28,7 @@ describe('data:pg:links:destroy', function () {
 
     const {stderr} = await runCommand(DataPgLinksDestroy, [
       'my-addon',
-      'pg_link',
+      '--name=pg_link',
       '--app=myapp',
       '--confirm=myapp',
     ])
@@ -47,7 +47,7 @@ describe('data:pg:links:destroy', function () {
 
     const {error} = await runCommand(DataPgLinksDestroy, [
       'my-addon',
-      'pg_link',
+      '--name=pg_link',
       '--app=myapp',
       '--confirm=myapp',
     ])
@@ -63,7 +63,7 @@ describe('data:pg:links:destroy', function () {
 
     const {error} = await runCommand(DataPgLinksDestroy, [
       'my-addon',
-      'pg_link',
+      '--name=pg_link',
       '--app=myapp',
       '--confirm=myapp',
     ])
@@ -105,7 +105,7 @@ describe('data:pg:links:destroy', function () {
 
     const {error} = await runCommand(DataPgLinksDestroy, [
       'nonexistent',
-      'pg_link',
+      '--name=pg_link',
       '--app=myapp',
       '--confirm=myapp',
     ])
@@ -121,7 +121,7 @@ describe('data:pg:links:destroy', function () {
 
     const {error} = await runCommand(DataPgLinksDestroy, [
       'my-addon',
-      'pg_link',
+      '--name=pg_link',
       '--app=myapp',
       '--confirm=another-app',
     ])
