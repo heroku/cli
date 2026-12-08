@@ -194,7 +194,11 @@ export async function getAdvancedAttachment(heroku: APIClient, app: string, data
       throw error
     }
 
-    const advancedDbs = await getAllAdvancedDatabases(heroku, app)
+    // Like the resolver, list the options from the app in an `APP_NAME::DATABASE` argument.
+    const appConfigMatch = /^(.+?)::(.+)/.exec(database)
+    const [optionsApp, databaseName] = appConfigMatch ? [appConfigMatch[1], appConfigMatch[2]] : [app, database]
+
+    const advancedDbs = await getAllAdvancedDatabases(heroku, optionsApp)
     if (advancedDbs.length === 0) {
       throw new Error('No Heroku Postgres Advanced-tier databases found on the app.')
     }
@@ -203,7 +207,7 @@ export async function getAdvancedAttachment(heroku: APIClient, app: string, data
       .flatMap(db => db.attachment_names ?? [db.name!])
       .map(name => name.endsWith('_URL') ? name.slice(0, -4) : name)
       .join(', ')
-    throw new Error(`Unknown Advanced-tier database: ${database}. Valid options are: ${validOptions}`)
+    throw new Error(`Unknown Advanced-tier database: ${databaseName}. Valid options are: ${validOptions}`)
   }
 }
 

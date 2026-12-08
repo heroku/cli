@@ -127,6 +127,32 @@ describe('data:pg:links', function () {
     expect((error as Error).message).to.equal('Unknown Advanced-tier database: nonexistent. Valid options are: HEROKU_POSTGRESQL_ADVANCED')
   })
 
+  it('lists Advanced-tier databases from the other app when the database arg is APP_NAME::DATABASE', async function () {
+    const otherAppAttachment = {
+      addon: {id: addon.id, name: addon.name, plan: {id: addon.plan.id, name: addon.plan.name}},
+      app: {id: 'a8f5b8d6-3b1c-4b6f-9f2e-2c7e5d9a1b3c', name: 'otherapp'},
+      config_vars: ['HEROKU_POSTGRESQL_OTHER_URL'],
+      id: '5f0d3c2a-7e4b-4a19-8d6c-1b2e3f4a5c6d',
+      name: 'HEROKU_POSTGRESQL_OTHER',
+      namespace: null,
+    }
+    const herokuApi = nock('https://api.heroku.com')
+      .post('/actions/addon-attachments/resolve', {addon_attachment: 'nonexistent', app: 'otherapp'})
+      .reply(404, {id: 'not_found', message: 'Add-on attachment not found'})
+      .get('/apps/otherapp/addon-attachments')
+      .reply(200, [otherAppAttachment])
+      .get('/apps/otherapp/config-vars')
+      .optionally()
+      .reply(200, {})
+      .get('/apps/otherapp/addon-attachments')
+      .reply(200, [otherAppAttachment])
+
+    const {error} = await runCommand(DataPgLinks, ['otherapp::nonexistent', '--app=myapp'])
+
+    herokuApi.done()
+    expect((error as Error).message).to.equal('Unknown Advanced-tier database: nonexistent. Valid options are: HEROKU_POSTGRESQL_OTHER')
+  })
+
   it('redirects to pg:links on non-Advanced databases', async function () {
     const herokuApi = nock('https://api.heroku.com')
       .post('/actions/addon-attachments/resolve', {addon_attachment: 'my-addon', app: 'myapp'})
