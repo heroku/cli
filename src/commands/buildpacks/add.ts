@@ -1,7 +1,9 @@
 import {Command, flags as Flags} from '@heroku-cli/command'
+import {buildpackExtensions} from '@heroku/sdk/extensions/platform'
 import {Args} from '@oclif/core'
 
 import {BuildpackCommand} from '../../lib/buildpacks/buildpacks.js'
+import {createSDK} from '../../lib/sdk.js'
 
 export default class Add extends Command {
   static args = {
@@ -23,29 +25,38 @@ export default class Add extends Command {
 
   async run() {
     const {args, flags} = await this.parse(Add)
-    const buildpackCommand = new BuildpackCommand(this.heroku)
+    const buildpackCommand = new BuildpackCommand()
 
     if (flags.index !== undefined) {
       buildpackCommand.validateIndex(flags.index)
     }
 
-    const buildpacks = await buildpackCommand.fetch(flags.app)
+    const {platform} = createSDK(this.heroku, {extensions: [buildpackExtensions]})
+    const buildpacks = await platform.buildpack.list(flags.app, {generation: 'cedar'})
     await buildpackCommand.validateUrlNotSet(buildpacks, args.buildpack)
 
     let spliceIndex: number
     if (flags.index === undefined) {
       spliceIndex = buildpacks.length
     } else {
-      // eslint-disable-next-line unicorn/no-array-method-this-argument
+      // eslint-disable-next-line unicorn/no-array-method-this-argument, unicorn/no-array-callback-reference
       const foundIndex = buildpackCommand.findIndex(buildpacks, flags.index)
       spliceIndex = (foundIndex === -1) ? buildpacks.length : foundIndex
     }
 
-    const buildpackUpdates = await buildpackCommand.mutate(flags.app, buildpacks, spliceIndex, args.buildpack, 'add')
+    const buildpackUrl = await buildpackCommand.registryNameToUrl(args.buildpack)
+    const buildpackUpdates = await platform.buildpack.add(flags.app, {
+      buildpack: buildpackUrl,
+      ...(flags.index !== undefined && {index: spliceIndex}),
+      installations: buildpacks,
+      originalBuildpack: args.buildpack,
+    })
     if (flags.json) {
-      this.logJson(buildpackUpdates)
+      this.logJson(buildpackCommand.normalizeForOutput(buildpackUpdates))
     } else {
-      buildpackCommand.displayUpdate(flags.app, flags.remote || '', buildpackUpdates, 'added')
+      buildpackCommand.displayUpdate(flags.app, flags.remote || '', buildpackCommand.normalizeForOutput(buildpackUpdates), 'added')
     }
+
+    return buildpackUpdates
   }
 }

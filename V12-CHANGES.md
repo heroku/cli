@@ -14,6 +14,14 @@ Many commands now resolve add-ons, add-on attachments, and Postgres databases th
 - **Internal error class name in the message prefix.** The SDK's resolver error classes (e.g. `PgDatabaseNotFoundError`, `AddonAttachmentAmbiguousError`) set `name` to their class name, so an uncaught resolver error prints as `<ClassName>: <message>` (e.g. `PgDatabaseNotFoundError: Unknown database: ...`). `heroku-cli-util`'s equivalent errors didn't override `name`, so those showed a plain `Error: <message>`.
 - **Extra "Caused by:" line for not-found errors.** The SDK's `PgDatabaseNotFoundError` is constructed with the original resolution error as its `cause`. oclif prints that as an additional `Caused by: <InternalClassName>: <message>` line below the main message.
 
+## Buildpacks commands
+
+- **`buildpacks:add`, `buildpacks:set`, and `buildpacks:remove` reject an explicitly supplied index of `0` or less before making API or registry requests.** Use a positive, 1-based CLI index. Omitting the index retains the existing default behavior.
+- **Buildpacks with no URL no longer crash `buildpacks:add`, `buildpacks:set`, and `buildpacks:remove`.** If a buildpack on your app has a name but no URL, these commands used to fail with `Cannot read properties of undefined (reading 'replace')`. Now they run and give a normal message:
+  - `buildpacks:remove <name>` says `Buildpack not found. Nothing was removed.` `remove` finds buildpacks by URL, so a buildpack that has only a name can't be removed by name.
+  - `buildpacks:add <name>` or `buildpacks:set <name>` says `<name> is not in the buildpack registry.` when the registry doesn't know the name.
+  - `buildpacks:add <name>` or `buildpacks:set <name>` says `The buildpack <name> is already set on your app.` when the registry knows the name and your app already has a buildpack with that name.
+
 ## Output changes
 
 Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` v11, whose helpers return the rendered text instead of printing it. Output is otherwise byte-for-byte unchanged, except:
