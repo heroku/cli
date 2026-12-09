@@ -245,7 +245,32 @@ describe('Dyno', function () {
     })
   })
 
+  const sentinel = 'echo "\uFFFF heroku-command-exit-status: $?"'
+
+  function stubStack(stack: string, processTypes: string[] = []) {
+    const get = mockHeroku.get as sinon.SinonStub
+    get.withArgs('/apps/my-app').resolves({body: {stack: {name: stack}}})
+    get.withArgs('/apps/my-app/formation').resolves({body: processTypes.map(type => ({type}))})
+    return get
+  }
+
+  function startDyno(command: string) {
+    const opts: DynoOpts = {
+      app: 'my-app',
+      attach: false,
+      command,
+      'exit-code': true,
+      heroku: mockHeroku,
+      showStatus: false,
+    }
+    return new Dyno(opts)._doStart()
+  }
+
   describe('_doStart', function () {
+    beforeEach(function () {
+      stubStack('heroku-24')
+    })
+
     it('appends the exit-status sentinel with a space so the first token stays a bare process type', async function () {
       const post = mockHeroku.post as sinon.SinonStub
       post.resolves({body: {name: 'run.1234'}})
@@ -303,6 +328,80 @@ describe('Dyno', function () {
       await dyno._doStart()
 
       expect(post.firstCall.args[1].body.command).to.equal('web')
+      expect((mockHeroku.get as sinon.SinonStub).called).to.equal(false)
+    })
+
+    it('does not look up the formation on non-container apps', async function () {
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`echo hello ; ${sentinel}`)
+      expect((mockHeroku.get as sinon.SinonStub).calledWith('/apps/my-app/formation')).to.equal(false)
+    })
+
+    it('runs the command under sh -c on container apps', async function () {
+      stubStack('container', ['web', 'worker'])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+    })
+
+    it('escapes single quotes in the command on container apps', async function () {
+      stubStack('container', ['web'])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno("echo 'hi'")
+
+      expect(post.firstCall.args[1].body.command).to.equal(`sh -c 'echo '\\''hi'\\'' ; ${sentinel}'`)
+    })
+
+    it('leaves a process type as the first word on container apps', async function () {
+      stubStack('container', ['web', 'worker'])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('worker --verbose')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`worker --verbose ; ${sentinel}`)
+    })
+
+    it('looks up the app once when retrying after a 409', async function () {
+      const get = stubStack('container', ['web'])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.onFirstCall().rejects(Object.assign(new Error('conflict'), {statusCode: 409}))
+      post.onSecondCall().resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.callCount).to.equal(2)
+      expect(post.secondCall.args[1].body.command).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+      expect(get.withArgs('/apps/my-app').callCount).to.equal(1)
+      expect(get.withArgs('/apps/my-app/formation').callCount).to.equal(1)
+    })
+
+    it('does not look up the app when running inside an existing dyno', async function () {
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'web.1'}})
+      const dyno = new Dyno({
+        app: 'my-app',
+        command: 'echo hello',
+        dyno: 'web.1',
+        'exit-code': true,
+        heroku: mockHeroku,
+        showStatus: false,
+      })
+      sandbox.stub(dyno, 'attach').resolves()
+
+      await dyno._doStart()
+
+      expect(post.firstCall.args[1].body.command).to.equal(`echo hello ; ${sentinel}`)
+      expect((mockHeroku.get as sinon.SinonStub).called).to.equal(false)
     })
   })
 
