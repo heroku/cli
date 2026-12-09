@@ -385,6 +385,80 @@ describe('Dyno', function () {
       expect(get.withArgs('/apps/my-app/formation').callCount).to.equal(1)
     })
 
+    it('uses the stack passed in opts without looking up the app', async function () {
+      const get = stubStack('heroku-24', ['web'])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await new Dyno({
+        app: 'my-app',
+        attach: false,
+        command: 'echo hello',
+        'exit-code': true,
+        heroku: mockHeroku,
+        showStatus: false,
+        stack: 'container',
+      })._doStart()
+
+      expect(post.firstCall.args[1].body.command).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+      expect(get.calledWith('/apps/my-app')).to.equal(false)
+    })
+
+    it('sends the command unwrapped when the app lookup fails', async function () {
+      const get = mockHeroku.get as sinon.SinonStub
+      get.withArgs('/apps/my-app').rejects(new Error('lookup failed'))
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`echo hello ; ${sentinel}`)
+      expect(get.calledWith('/apps/my-app/formation')).to.equal(false)
+    })
+
+    it('wraps the command when the formation lookup fails on container apps', async function () {
+      const get = stubStack('container')
+      get.withArgs('/apps/my-app/formation').rejects(new Error('lookup failed'))
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+    })
+
+    it('wraps the command on container apps with no process types', async function () {
+      stubStack('container', [])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+    })
+
+    it('does not wrap the command when the app has no stack', async function () {
+      const get = mockHeroku.get as sinon.SinonStub
+      get.withArgs('/apps/my-app').resolves({body: {}})
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('echo hello')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`echo hello ; ${sentinel}`)
+      expect(get.calledWith('/apps/my-app/formation')).to.equal(false)
+    })
+
+    it('ignores leading spaces when matching a process type', async function () {
+      stubStack('container', ['worker'])
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('  worker --verbose')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`  worker --verbose ; ${sentinel}`)
+    })
+
     it('does not look up the app when running inside an existing dyno', async function () {
       const post = mockHeroku.post as sinon.SinonStub
       post.resolves({body: {name: 'web.1'}})

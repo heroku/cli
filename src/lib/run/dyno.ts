@@ -38,6 +38,8 @@ export interface DynoOpts {
   notify?: boolean
   showStatus?: boolean
   size?: string
+  // The app's stack name, if the caller has already looked it up. Used with exit-code.
+  stack?: string
   type?: string
 }
 
@@ -79,6 +81,8 @@ export default class Dyno extends Duplex {
   }
 
   // With --exit-code, append an echo of the exit status that _readData looks for.
+  // The sh -c wrapping below works around runtime behavior on container apps (heroku/cli#1624).
+  // Remove it once the runtime runs one-off commands under a shell or reports the exit status itself.
   async _buildCommand(): Promise<string> {
     if (!this.opts['exit-code']) return this.opts.command
     // Keep a space before `;` so the first token stays a bare process type the runtime can resolve.
@@ -89,13 +93,31 @@ export default class Dyno extends Duplex {
     // shell: it splits the command into words and passes them to the ENTRYPOINT, so `;` and
     // `$?` would break. Run the command under `sh -c` instead, unless its first word is a
     // process type, which the runtime resolves to the process's own command.
-    const {body: app} = await this.heroku.get<App>(`/apps/${this.opts.app}`)
-    if (app.stack?.name !== 'container') return command
+    // A failed lookup doesn't stop the run: without the stack, send the command as before;
+    // without the formation, wrap it.
+    const stack = this.opts.stack ?? await this.heroku.get<App>(`/apps/${this.opts.app}`).then(
+      ({body}) => body.stack?.name,
+      (error: unknown): undefined => {
+        debug('exit-code: app lookup failed, not wrapping the command: %O', error)
+      },
+    )
+    if (stack !== 'container') return command
 
-    const {body: formation} = await this.heroku.get<Formation[]>(`/apps/${this.opts.app}/formation`)
+    const processTypes: Array<string | undefined> = await this.heroku.get<Formation[]>(`/apps/${this.opts.app}/formation`).then(
+      ({body}) => body.map(f => f.type),
+      (error: unknown) => {
+        debug('exit-code: formation lookup failed, wrapping the command: %O', error)
+        return []
+      },
+    )
+    // A plain whitespace split, not shell parsing: a quoted first word or `VAR=x cmd` won't match.
     const firstWord = this.opts.command.trim().split(/\s+/)[0]
-    if (formation.some(f => f.type === firstWord)) return command
+    if (processTypes.includes(firstWord)) {
+      debug('exit-code: %s is a process type, not wrapping the command', firstWord)
+      return command
+    }
 
+    debug('exit-code: container app, wrapping the command in sh -c')
     return `sh -c ${shellQuote(command)}`
   }
 
