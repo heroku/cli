@@ -42,7 +42,7 @@ describe('authorizations', function () {
     expect(actual).to.include(expected)
   })
 
-  it('shows when each authorization expires, leaving it blank for ones without an access token', async function () {
+  it('shows when each authorization expires, leaving it blank for ones without an expiry', async function () {
     api
       .get('/oauth/authorizations')
       .reply(200, [{...exampleAuthorization1, access_token: {expires_in: 604_800}}, exampleAuthorization2])

@@ -6,7 +6,7 @@ import {addSeconds, formatDistanceToNow} from 'date-fns'
 
 import {SDK_HEADER} from '../../lib/api.js'
 
-// Authorizations owned by an OAuth client come back without an access token, so they have no expiry to show.
+// Not every authorization comes back with an expiry, so the cell is left blank for those.
 function renderExpiry(auth: Heroku.OAuthAuthorization): string {
   const expiresIn = auth.access_token?.expires_in
   return expiresIn ? `in ${formatDistanceToNow(addSeconds(new Date(), expiresIn))}` : ''
