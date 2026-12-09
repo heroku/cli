@@ -25,7 +25,7 @@ export default class DataPgLinksCreate extends BaseCommand {
     as: Flags.string({description: 'name for Data Link'}),
     remote: Flags.remote(),
     target: Flags.string({
-      description: 'database to link to: database name, database attachment name, or related config var on an app',
+      description: 'database to link to: database name, database attachment name, or related config var on an app. To link to another app\'s database, prepend the app name with `APP_NAME::`',
       required: true,
     }),
   }
