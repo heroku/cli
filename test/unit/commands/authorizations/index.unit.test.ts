@@ -42,6 +42,20 @@ describe('authorizations', function () {
     expect(actual).to.include(expected)
   })
 
+  it('shows when each authorization expires, leaving it blank for ones without an access token', async function () {
+    api
+      .get('/oauth/authorizations')
+      .reply(200, [{...exampleAuthorization1, access_token: {expires_in: 604_800}}, exampleAuthorization2])
+
+    const {stdout} = await runCommand(Authorizations, [])
+
+    const actual = removeAllWhitespace(stdout)
+    expect(actual).to.include(removeAllWhitespace('Description ID Scope Expires'))
+    expect(actual).to.include(removeAllWhitespace(`
+      awesome       f6e8d969-129f-42d2-854b-c2eca9d5a42e app,user
+      b description aBcD1234-129f-42d2-854b-dEf123abc123 global   in 7 days`))
+  })
+
   context('with json flag', function () {
     it('lists the authorizations alphabetically as json', async function () {
       api
