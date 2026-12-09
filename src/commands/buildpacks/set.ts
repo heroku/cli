@@ -27,7 +27,9 @@ export default class Set extends Command {
     const {args, flags} = await this.parse(Set)
 
     const buildpackCommand = new BuildpackCommand()
-    if (flags.index !== undefined) buildpackCommand.validateIndex(flags.index)
+    if (flags.index !== undefined && (Number.isNaN(flags.index) || flags.index < 1)) {
+      this.error('Invalid index. Must be greater than 0.')
+    }
 
     const {platform} = createSDK(this.heroku, {extensions: [buildpackExtensions]})
     const buildpacks = await platform.buildpack.list(flags.app, {generation: 'cedar'})
@@ -44,12 +46,12 @@ export default class Set extends Command {
     }
 
     const buildpackUrl = await buildpackCommand.registryNameToUrl(args.buildpack)
-    const buildpackUpdates = await platform.buildpack.set(flags.app, {
+    const buildpackUpdates = await buildpackCommand.rethrowNoUsableUrl(buildpacks, spliceIndex, () => platform.buildpack.set(flags.app, {
       buildpack: buildpackUrl,
       index: spliceIndex,
       installations: buildpacks,
       originalBuildpack: args.buildpack,
-    })
+    }))
     if (flags.json) {
       this.logJson(buildpackCommand.normalizeForOutput(buildpackUpdates))
     } else {

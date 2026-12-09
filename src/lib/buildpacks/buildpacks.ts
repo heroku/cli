@@ -78,11 +78,11 @@ export class BuildpackCommand {
 
   async findUrl(buildpacks: BuildpackResponse[], buildpack: string): Promise<number> {
     const mappedUrl = await this.lookupRegistryUrl(buildpack)
-    const installedName = buildpack.replace(/^urn:buildpack:/, '')
     return _.findIndex(buildpacks, (b: BuildpackResponse) => {
       const installedUrl = b.buildpack.url?.replace(/^urn:buildpack:/, '')
+      const installedName = b.buildpack.name?.replace(/^urn:buildpack:/, '')
       return installedUrl === buildpack
-        || installedUrl === installedName
+        || installedName === buildpack
         || (mappedUrl !== undefined && installedUrl === mappedUrl)
     })
   }
@@ -119,6 +119,20 @@ export class BuildpackCommand {
     }
 
     return buildpack
+  }
+
+  // The SDK rejects any retained record with no usable URL, and reports its 0-based index after the
+  // splice. Report the first such record by its position in the list the user sees, before any change.
+  // `replaced` is the array position the mutation overwrites or removes (those records are not retained).
+  rethrowNoUsableUrl<T>(buildpacks: BuildpackResponse[], replaced: number | undefined, fn: () => Promise<T>): Promise<T> {
+    return fn().catch((error: unknown) => {
+      const match = error instanceof Error ? /^Buildpack at index (\d+) has no usable URL\.$/.exec(error.message) : null
+      if (!match) throw error
+
+      const position = buildpacks.findIndex((b, i) => i !== replaced && !(typeof b.buildpack.url === 'string' && b.buildpack.url.trim()))
+      if (position === -1) throw error
+      ux.error(`Buildpack at position ${position + 1} has no usable URL. Replace or remove it, then try again.`, {exit: 1})
+    })
   }
 
   validateIndex(index: number) {

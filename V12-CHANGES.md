@@ -16,11 +16,11 @@ Many commands now resolve add-ons, add-on attachments, and Postgres databases th
 
 ## Buildpacks commands
 
-- **`buildpacks:add`, `buildpacks:set`, and `buildpacks:remove` reject an explicitly supplied index of `0` or less before making API or registry requests.** Use a positive, 1-based CLI index. Omitting the index retains the existing default behavior.
-- **Buildpacks with no URL no longer crash `buildpacks:add`, `buildpacks:set`, and `buildpacks:remove`.** If a buildpack on your app has a name but no URL, these commands used to fail with `Cannot read properties of undefined (reading 'replace')`. Now they run and give a normal message:
-  - `buildpacks:remove <name>` says `Buildpack not found. Nothing was removed.` `remove` finds buildpacks by URL, so a buildpack that has only a name can't be removed by name.
+- **`buildpacks:add`, `buildpacks:set`, and `buildpacks:remove` reject an explicitly supplied index of `0` or less before making API or registry requests.** Use a positive, 1-based CLI index. Omitting the index retains the existing default behavior. `buildpacks:set` exits with code 2 for these. Before, `buildpacks:set -i 0` ran and exited 0; it now exits 2. `buildpacks:add` and `buildpacks:remove` exit with code 1.
+- **Buildpacks recorded by name only (no URL) no longer crash `buildpacks:add`, `buildpacks:set`, and `buildpacks:remove`.** These commands used to fail with `Cannot read properties of undefined (reading 'replace')`. Now they match a name-only buildpack by its name:
+  - `buildpacks:remove <name>` removes it. `buildpacks:remove` now also finds buildpacks by name, not only by URL.
+  - `buildpacks:add <name>` or `buildpacks:set <name>` says `The buildpack <name> is already set on your app.` when the registry knows the name and your app already has it.
   - `buildpacks:add <name>` or `buildpacks:set <name>` says `<name> is not in the buildpack registry.` when the registry doesn't know the name.
-  - `buildpacks:add <name>` or `buildpacks:set <name>` says `The buildpack <name> is already set on your app.` when the registry knows the name and your app already has a buildpack with that name.
 
 ## Output changes
 

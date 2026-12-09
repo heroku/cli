@@ -1,8 +1,10 @@
 import {runCommand} from '@heroku-cli/test-utils'
+import {BuildpackRegistry} from '@heroku/buildpack-registry'
 import {expect} from 'chai'
 import {type SinonStub, stub} from 'sinon'
 
 import BuildpacksAdd from '../../../../src/commands/buildpacks/add.js'
+import BuildpacksRemove from '../../../../src/commands/buildpacks/remove.js'
 import BuildpacksSet from '../../../../src/commands/buildpacks/set.js'
 
 type FetchInit = Parameters<typeof fetch>[1]
@@ -52,7 +54,7 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
 
     const {error} = await runCommand(BuildpacksAdd, ['https://example.com/new.tgz', '-a', 'example-app'])
 
-    expect(error?.message).to.equal('Buildpack at index 1 has no usable URL.')
+    expect(error?.message).to.equal('Buildpack at position 2 has no usable URL. Replace or remove it, then try again.')
     expect(requests.some(r => r.method === 'PUT')).to.be.false
   })
 
@@ -73,5 +75,254 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
     const put = requests.find(r => r.method === 'PUT')
     expect(put).to.exist
     expect(JSON.parse(put!.body)).to.deep.equal({updates: [{buildpack: 'https://example.com/repaired.tgz'}]})
+  })
+})
+
+// Wire-level checks: the PUT body sent through the real SDK must match HEAD's splice
+// arithmetic (`mutate` in HEAD's buildpacks.ts). Only fetch is faked.
+describe('buildpacks PUT body (real SDK, fake fetch)', function () {
+  let fetchStub: SinonStub
+  let requests: Req[]
+
+  function respond(handlers: Record<string, () => Response>) {
+    fetchStub = stub(globalThis, 'fetch').callsFake(async (input: unknown, init?: FetchInit) => {
+      const req = await toReq(input, init)
+      requests.push(req)
+      const handler = handlers[`${req.method} ${req.url}`]
+      if (!handler) throw new Error(`Unexpected request: ${req.method} ${req.url}`)
+      return handler()
+    })
+  }
+
+  const app = {generation: {name: 'cedar'}, name: 'example-app'}
+  const putBody = () => JSON.parse(requests.find(r => r.method === 'PUT')!.body)
+
+  beforeEach(function () {
+    requests = []
+  })
+
+  afterEach(function () {
+    fetchStub?.restore()
+  })
+
+  it('add -i 3 into a gapped list (ordinals 0, 2) inserts at array position 1 (HEAD splice)', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {url: 'https://example.com/a.tgz'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/c.tgz'}, ordinal: 2},
+      ]),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    const {error} = await runCommand(BuildpacksAdd, ['https://example.com/new.tgz', '-i', '3', '-a', 'example-app'])
+
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({
+      updates: [
+        {buildpack: 'https://example.com/a.tgz'},
+        {buildpack: 'https://example.com/new.tgz'},
+        {buildpack: 'https://example.com/c.tgz'},
+      ],
+    })
+  })
+
+  it('set -i 3 on a gapped list replaces array position 1 only (HEAD splice)', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {url: 'https://example.com/a.tgz'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/c.tgz'}, ordinal: 2},
+        {buildpack: {url: 'https://example.com/d.tgz'}, ordinal: 3},
+      ]),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    const {error} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '3', '-a', 'example-app'])
+
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({
+      updates: [
+        {buildpack: 'https://example.com/a.tgz'},
+        {buildpack: 'https://example.com/new.tgz'},
+        {buildpack: 'https://example.com/d.tgz'},
+      ],
+    })
+  })
+
+  it('remove -i 3 on a gapped list drops array position 1 and keeps the rest in order', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {url: 'https://example.com/a.tgz'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/c.tgz'}, ordinal: 2},
+        {buildpack: {url: 'https://example.com/d.tgz'}, ordinal: 3},
+      ]),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    const {error} = await runCommand(BuildpacksRemove, ['-i', '3', '-a', 'example-app'])
+
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({
+      updates: [
+        {buildpack: 'https://example.com/a.tgz'},
+        {buildpack: 'https://example.com/d.tgz'},
+      ],
+    })
+  })
+
+  it('add of a slug whose registry blob is already installed reports already set and sends no PUT', async function () {
+    const blob = 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'
+    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+      json: async () => ({blob_url: blob, name: 'test', namespace: 'hone'}),
+      ok: true,
+      status: 200,
+    } as unknown as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {url: blob}, ordinal: 0},
+      ]),
+    })
+
+    try {
+      const {error} = await runCommand(BuildpacksAdd, ['hone/test', '-a', 'example-app'])
+
+      expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
+      expect(requests.some(r => r.method === 'PUT')).to.be.false
+    } finally {
+      registryStub.restore()
+    }
+  })
+
+  it('remove of a slug whose registry blob is installed removes it (CLI registry match)', async function () {
+    const blob = 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'
+    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+      json: async () => ({blob_url: blob, name: 'test', namespace: 'hone'}),
+      ok: true,
+      status: 200,
+    } as unknown as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {url: blob}, ordinal: 0},
+      ]),
+      'GET /apps/example-app/config-vars': () => Response.json({}),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+    try {
+      const {error} = await runCommand(BuildpacksRemove, ['hone/test', '-a', 'example-app'])
+
+      expect(error).to.be.undefined
+      expect(putBody()).to.deep.equal({updates: []})
+    } finally {
+      registryStub.restore()
+    }
+  })
+
+  it('remove by name removes a name-only installed buildpack (matches add/set display)', async function () {
+    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+      status: 404,
+    } as unknown as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'heroku/ruby'}, ordinal: 0},
+      ]),
+      'GET /apps/example-app/config-vars': () => Response.json({}),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    try {
+      const {error} = await runCommand(BuildpacksRemove, ['heroku/ruby', '-a', 'example-app'])
+
+      expect(error).to.be.undefined
+      expect(putBody()).to.deep.equal({updates: []})
+    } finally {
+      registryStub.restore()
+    }
+  })
+
+  it('add -i 1 before a broken record reports the broken record at its pre-change position 1', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'broken'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/good.tgz'}, ordinal: 1},
+      ]),
+    })
+
+    const {error} = await runCommand(BuildpacksAdd, ['https://example.com/new.tgz', '-i', '1', '-a', 'example-app'])
+
+    expect(error?.message).to.equal('Buildpack at position 1 has no usable URL. Replace or remove it, then try again.')
+    expect(requests.some(r => r.method === 'PUT')).to.be.false
+  })
+
+  it('remove -i 2 keeps a broken record at position 1 and reports it at position 1', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'broken'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/good.tgz'}, ordinal: 1},
+        {buildpack: {url: 'https://example.com/other.tgz'}, ordinal: 2},
+      ]),
+    })
+
+    const {error} = await runCommand(BuildpacksRemove, ['-i', '2', '-a', 'example-app'])
+
+    expect(error?.message).to.equal('Buildpack at position 1 has no usable URL. Replace or remove it, then try again.')
+    expect(requests.some(r => r.method === 'PUT')).to.be.false
+  })
+
+  it('set -i 1 replaces a broken record at position 1, so the set succeeds', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'broken'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/good.tgz'}, ordinal: 1},
+      ]),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    const {error} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '1', '-a', 'example-app'])
+
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({
+      updates: [
+        {buildpack: 'https://example.com/new.tgz'},
+        {buildpack: 'https://example.com/good.tgz'},
+      ],
+    })
+  })
+
+  it('set -i 1 on two broken records skips the replaced slot and reports the other at position 2', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'broken'}, ordinal: 0},
+        {buildpack: {name: 'broken2'}, ordinal: 1},
+      ]),
+    })
+
+    const {error} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '1', '-a', 'example-app'])
+
+    expect(error?.message).to.equal('Buildpack at position 2 has no usable URL. Replace or remove it, then try again.')
+    expect(requests.some(r => r.method === 'PUT')).to.be.false
+  })
+
+  it('remove -i 1 on two broken records reports the remaining broken record at position 2', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'broken'}, ordinal: 0},
+        {buildpack: {name: 'broken2'}, ordinal: 1},
+      ]),
+    })
+
+    const {error} = await runCommand(BuildpacksRemove, ['-i', '1', '-a', 'example-app'])
+
+    expect(error?.message).to.equal('Buildpack at position 2 has no usable URL. Replace or remove it, then try again.')
+    expect(requests.some(r => r.method === 'PUT')).to.be.false
   })
 })

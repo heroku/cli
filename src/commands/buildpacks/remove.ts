@@ -58,11 +58,11 @@ export default class Remove extends Command {
       ux.error('Buildpack not found. Nothing was removed.', {exit: 1})
     }
 
-    const result = await platform.buildpack.remove(flags.app, {
+    const result = await buildpackCommand.rethrowNoUsableUrl(buildpacks, spliceIndex, () => platform.buildpack.remove(flags.app, {
       checkConfigVars: !flags.json,
       index: spliceIndex,
       installations: buildpacks,
-    })
+    }))
 
     if (!result.cleared) {
       if (flags.json) {

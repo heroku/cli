@@ -133,6 +133,8 @@ describe('buildpacks:set', function () {
         const {error} = await runCommand(BuildpacksSet, ['hone/test', '-i', index, '-a', 'example'])
 
         expect(error?.message).to.include('Invalid index. Must be greater than 0.')
+        // HEAD's set exited 2 via this.error for negative indexes. Index 0 is a disclosed exception; it also exits 2.
+        expect(error?.oclif?.exit).to.equal(2)
         expect(listStub.called).to.be.false
         expect(setStub.called).to.be.false
         expect(registryStub.called).to.be.false

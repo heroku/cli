@@ -131,11 +131,12 @@ describe('buildpacks:remove', function () {
   it('removes the item matching a gapped CLI ordinal, not the array position', async function () {
     const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/third.tgz', 2), installed('https://example.com/fourth.tgz', 3)]
     const listStub = stub().resolves(snapshot)
-    const removeStub = stub().resolves([snapshot[0], snapshot[2]])
+    const removeStub = stub().resolves({cleared: false, installations: [snapshot[0], snapshot[2]]})
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, remove: removeStub}})
 
-    await runCommand(BuildpacksRemove, ['-i', '3', '-a', 'example'])
+    const {error} = await runCommand(BuildpacksRemove, ['-i', '3', '-a', 'example'])
 
+    expect(error).to.be.undefined
     expect(removeStub.calledOnce).to.be.true
     expect(removeStub.args[0][1].index).to.equal(1)
   })
