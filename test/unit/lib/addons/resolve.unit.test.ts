@@ -3,7 +3,7 @@ import * as Heroku from '@heroku-cli/schema'
 import {expect} from 'chai'
 import nock from 'nock'
 
-import {appAddon, resolveAddon} from '../../../../src/lib/addons/resolve.js'
+import {addonResolver, appAddon, resolveAddon} from '../../../../src/lib/addons/resolve.js'
 import {getHerokuAPI} from '../../../helpers/test-instances.js'
 
 describe('resolve', function () {
@@ -37,6 +37,31 @@ describe('resolve', function () {
       return resolveAddon(herokuAPI, 'myapp', 'myaddon-2')
         .then((addon: Heroku.AddOn) => expect(addon).to.deep.equal({name: 'myaddon-2'}))
         .then(() => api.done())
+    })
+
+    it('falls back to a global lookup when the add-on is not on the app', async function () {
+      // The API's 404 has a message, so APIClient throws a HerokuAPIError, not an HTTPError.
+      const api = nock('https://api.heroku.com:443')
+        .post('/actions/addons/resolve', {addon: 'myaddon-4', app: 'myapp'})
+        .reply(404, {id: 'not_found', message: "Couldn't find that add on.", resource: 'add_on'})
+        .post('/actions/addons/resolve', {addon: 'myaddon-4', app: null})
+        .reply(200, [{name: 'myaddon-4'}])
+
+      const addon = await addonResolver(herokuAPI, 'myapp', 'myaddon-4')
+
+      expect(addon).to.deep.equal({name: 'myaddon-4'})
+      api.done()
+    })
+
+    it('does not fall back to a global lookup on other errors', async function () {
+      const api = nock('https://api.heroku.com:443')
+        .post('/actions/addons/resolve', {addon: 'myaddon-5', app: 'myapp'})
+        .reply(403, {id: 'forbidden', message: 'You do not have access to the app myapp.'})
+
+      const error = await addonResolver(herokuAPI, 'myapp', 'myaddon-5').catch(error_ => error_)
+
+      expect(error.message).to.include('You do not have access to the app myapp.')
+      api.done()
     })
 
     it('fails if no addon found', function () {

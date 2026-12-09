@@ -45,7 +45,9 @@ export const addonResolver = async (heroku: APIClient, app: string | undefined, 
   try {
     return await appAddon(heroku, app, id, options)
   } catch (error) {
-    if (error instanceof HTTPError && handleNotFound(error, 'add_on')) {
+    // APIClient wraps the HTTPError in a HerokuAPIError when the response has a message.
+    const httpError = error instanceof HerokuAPIError ? error.http : error
+    if (httpError instanceof HTTPError && httpError.statusCode === 404 && httpError.body?.resource === 'add_on') {
       return getAddon(id)
     }
 
