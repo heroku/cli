@@ -51,6 +51,34 @@ const completionCommandByName = new Map([
  */
 const completionResultsByName = new Map()
 
+/**
+ * Splits a REPL line into argv the way a shell would, and passes the words to oclif unchanged.
+ * Rebuilding them from a yargs-parser result dropped `--` (so a quoted positional such as
+ * '--addons=x' was read as a flag), numeric and empty flag values, repeated flags and short flags.
+ *
+ * @param {string} input the line typed at the prompt
+ * @returns {string[]} the command name followed by its arguments
+ */
+export function parseLine(input: string): string[] {
+  return shellQuote.parse(input).filter((t): t is string => typeof t === 'string')
+}
+
+/**
+ * Whether argv passes a flag, by name (`--app x`, `--app=x`) or character (`-a x`, `-ax`).
+ * Arguments after `--` are positional, so they don't count.
+ *
+ * @param {string[]} argv the arguments after the command name
+ * @param {string} name the flag name
+ * @param {string} [char] the flag's single-character alias
+ * @returns {boolean} whether the flag is present
+ */
+export function hasFlag(argv: string[], name: string, char?: string): boolean {
+  const end = argv.indexOf('--')
+  return (end === -1 ? argv : argv.slice(0, end)).some(arg => arg === `--${name}`
+    || arg.startsWith(`--${name}=`)
+    || (char !== undefined && !arg.startsWith('--') && arg.startsWith(`-${char}`)))
+}
+
 export class HerokuRepl {
   /**
    * The OClif config object containing
@@ -81,22 +109,7 @@ export class HerokuRepl {
     this.history.push(input)
     this.historyStream?.write(input + '\n')
 
-    const tokens = shellQuote.parse(input)
-    const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
-    // flag/arg extraction
-    const {_: [command, ...positionalArgs], ...flags} = yargs(stringTokens, {
-      configuration: {
-        'boolean-negation': false,
-        'camel-case-expansion': false,
-      },
-    })
-    const args: string[] = Object.entries(flags).flatMap(([key, value]) => {
-      if (typeof value === 'string') {
-        return [`--${key}`, value]
-      }
-
-      return [`--${key}`]
-    }).concat(positionalArgs.map(String))
+    const [command = '', ...args] = parseLine(input)
 
     if (command === 'exit') {
       this.historyStream?.close()
@@ -116,7 +129,7 @@ export class HerokuRepl {
       return
     }
 
-    const cmd = this.config.findCommand(String(command))
+    const cmd = this.config.findCommand(command)
 
     if (!cmd) {
       console.error(`"${command}" is not a valid command`)
@@ -125,12 +138,12 @@ export class HerokuRepl {
     }
 
     try {
-      const {flags} = cmd
-      for (const [key, value] of this.setValues) {
-        if (Reflect.has(flags, key)) {
-          args.push(`--${key}`, value)
-        }
-      }
+      // Values from `set` go before the user's arguments so they can't land after `--`, and
+      // are skipped when the user passed the flag, which oclif would reject as a duplicate.
+      const setArgs = [...this.setValues]
+        .filter(([key]) => Reflect.has(cmd.flags, key) && !hasFlag(args, key, cmd.flags[key].char))
+        .flatMap(([key, value]) => [`--${key}`, value])
+      const argv = [command, ...setArgs, ...args]
 
       // Any commands that prompt the user will cause
       // the REPL to enter an invalid state. We need
@@ -147,8 +160,8 @@ export class HerokuRepl {
       }
 
       process.argv.length = 2
-      process.argv.push(String(command), ...args.filter(Boolean))
-      await run([String(command), ...args.filter(Boolean)], this.config)
+      process.argv.push(...argv)
+      await run(argv, this.config)
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error)
       if (mcpMode) {
