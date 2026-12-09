@@ -93,8 +93,8 @@ export default class Dyno extends Duplex {
     // shell: it splits the command into words and passes them to the ENTRYPOINT, so `;` and
     // `$?` would break. Run the command under `sh -c` instead, unless its first word is a
     // process type, which the runtime resolves to the process's own command.
-    // A failed lookup doesn't stop the run: without the stack, send the command as before;
-    // without the formation, wrap it.
+    // A failed lookup doesn't stop the run: the command is sent unwrapped, as before. Wrapping
+    // without the formation could turn a process type into `sh -c 'worker …'`, which can't run.
     const stack = this.opts.stack ?? await this.heroku.get<App>(`/apps/${this.opts.app}`).then(
       ({body}) => body.stack?.name,
       (error: unknown): undefined => {
@@ -103,13 +103,13 @@ export default class Dyno extends Duplex {
     )
     if (stack !== 'container') return command
 
-    const processTypes: Array<string | undefined> = await this.heroku.get<Formation[]>(`/apps/${this.opts.app}/formation`).then(
+    const processTypes: Array<string | undefined> | undefined = await this.heroku.get<Formation[]>(`/apps/${this.opts.app}/formation`).then(
       ({body}) => body.map(f => f.type),
-      (error: unknown) => {
-        debug('exit-code: formation lookup failed, wrapping the command: %O', error)
-        return []
+      (error: unknown): undefined => {
+        debug('exit-code: formation lookup failed, not wrapping the command: %O', error)
       },
     )
+    if (!processTypes) return command
     // A plain whitespace split, not shell parsing: a quoted first word or `VAR=x cmd` won't match.
     const firstWord = this.opts.command.trim().split(/\s+/)[0]
     if (processTypes.includes(firstWord)) {

@@ -416,7 +416,7 @@ describe('Dyno', function () {
       expect(get.calledWith('/apps/my-app/formation')).to.equal(false)
     })
 
-    it('wraps the command when the formation lookup fails on container apps', async function () {
+    it('sends the command unwrapped when the formation lookup fails on container apps', async function () {
       const get = stubStack('container')
       get.withArgs('/apps/my-app/formation').rejects(new Error('lookup failed'))
       const post = mockHeroku.post as sinon.SinonStub
@@ -424,7 +424,18 @@ describe('Dyno', function () {
 
       await startDyno('echo hello')
 
-      expect(post.firstCall.args[1].body.command).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+      expect(post.firstCall.args[1].body.command).to.equal(`echo hello ; ${sentinel}`)
+    })
+
+    it('leaves a process type unwrapped when the formation lookup fails on container apps', async function () {
+      const get = stubStack('container')
+      get.withArgs('/apps/my-app/formation').rejects(new Error('lookup failed'))
+      const post = mockHeroku.post as sinon.SinonStub
+      post.resolves({body: {name: 'run.1234'}})
+
+      await startDyno('worker --verbose')
+
+      expect(post.firstCall.args[1].body.command).to.equal(`worker --verbose ; ${sentinel}`)
     })
 
     it('wraps the command on container apps with no process types', async function () {
