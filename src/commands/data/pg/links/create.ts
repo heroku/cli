@@ -7,7 +7,7 @@ import type {Link} from '../../../../lib/data/types.js'
 
 import {addonResolver} from '../../../../lib/addons/resolve.js'
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {ensureAdvancedDatabase, getAdvancedAttachment, supportsLegacyLinks} from '../../../../lib/pg/util.js'
+import {getAdvancedAttachment, supportsLegacyLinks} from '../../../../lib/pg/util.js'
 
 export default class DataPgLinksCreate extends BaseCommand {
   static args = {
@@ -34,16 +34,10 @@ export default class DataPgLinksCreate extends BaseCommand {
     const {args, flags} = await this.parse(DataPgLinksCreate)
     const {app, as, target: targetName} = flags
 
-    const [{addon: database}, target] = await Promise.all([
-      getAdvancedAttachment(this.heroku, app, args.database),
-      addonResolver(this.heroku, app, targetName),
-    ])
-
+    const target = await addonResolver(this.heroku, app, targetName)
     // The legacy command only works when it supports the remote too.
-    const legacyCommand = supportsLegacyLinks(target as any)
-      ? `heroku pg:links:create ${targetName} ${database.name} -a ${app}`
-      : undefined
-    ensureAdvancedDatabase(database, 'create', legacyCommand)
+    const {addon: database} = await getAdvancedAttachment(this.heroku, app, args.database, 'create', addon =>
+      supportsLegacyLinks(target as any) ? `heroku pg:links:create ${targetName} ${addon.name} -a ${app}` : undefined)
 
     if (!isAdvancedDatabase(target as any)) {
       ux.error(`You can only create Data Links to Advanced-tier Postgres databases. ${color.datastore(target.name)} isn't an Advanced-tier Postgres database.`)

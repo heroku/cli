@@ -5,7 +5,7 @@ import {Args, ux} from '@oclif/core'
 import tsheredoc from 'tsheredoc'
 
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {ensureAdvancedDatabase, getAdvancedAttachment} from '../../../../lib/pg/util.js'
+import {getAdvancedAttachment} from '../../../../lib/pg/util.js'
 
 const heredoc = tsheredoc
 
@@ -32,9 +32,7 @@ export default class DataPgLinksDestroy extends BaseCommand {
     const {app, confirm, name: link} = flags
     const {database} = args
 
-    const {addon} = await getAdvancedAttachment(this.heroku, app, database)
-
-    ensureAdvancedDatabase(addon, 'destroy', `heroku pg:links:destroy ${addon.name} ${link} -a ${app}`)
+    const {addon} = await getAdvancedAttachment(this.heroku, app, database, 'destroy', addon => `heroku pg:links:destroy ${addon.name} ${link} -a ${app}`)
 
     await confirmCommand({
       comparison: app,

@@ -6,7 +6,7 @@ import {Args, ux} from '@oclif/core'
 import type {Link} from '../../../../lib/data/types.js'
 
 import BaseCommand from '../../../../lib/data/base-command.js'
-import {ensureAdvancedDatabase, getAdvancedAttachment, getAllAdvancedDatabases} from '../../../../lib/pg/util.js'
+import {getAdvancedAttachment, getAllAdvancedDatabases} from '../../../../lib/pg/util.js'
 
 export default class DataPgLinks extends BaseCommand {
   static args = {
@@ -30,9 +30,7 @@ export default class DataPgLinks extends BaseCommand {
 
     let databases
     if (database) {
-      const {addon} = await getAdvancedAttachment(this.heroku, app, database)
-
-      ensureAdvancedDatabase(addon, 'view', `heroku pg:links ${addon.name} -a ${app}`)
+      const {addon} = await getAdvancedAttachment(this.heroku, app, database, 'view', addon => `heroku pg:links ${addon.name} -a ${app}`)
       databases = [addon]
     } else {
       databases = await getAllAdvancedDatabases(this.heroku, app)
