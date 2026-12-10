@@ -223,7 +223,7 @@ describe('HerokuRepl', function () {
     beforeEach(function () {
       stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
       stub(ReplStorage.prototype, 'loadHistory')
-      stub(ReplStorage.prototype, 'readSetValues').returns()
+      stub(ReplStorage.prototype, 'readSetValues').returns(undefined)
     })
 
     // Lines written to the history stream were lost when process.exit ran before it flushed.
@@ -340,7 +340,7 @@ describe('HerokuRepl', function () {
       originalArgv = [...process.argv]
       runArgv = stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
       stub(ReplStorage.prototype, 'loadHistory')
-      stub(ReplStorage.prototype, 'readSetValues').returns()
+      stub(ReplStorage.prototype, 'readSetValues').returns(undefined)
       stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
         rl = {
           close: stub(), history: [], off: stub(), on: stub(), once: stub(), prompt: stub(), setPrompt: stub(), write: stub(),

@@ -151,7 +151,7 @@ describe('REPL completions', function () {
       it(`turns ${JSON.stringify(line)} into ${JSON.stringify(after)}`, async function () {
         const input = new PassThrough()
         const output = new PassThrough().resume()
-        let completed: Promise<unknown> | undefined
+        let completed: Promise<[string[], string]> | undefined
         // Readline throws in a callback, outside the test, so catch it here.
         const errors: unknown[] = []
         const onError = (error: unknown) => errors.push(error)
