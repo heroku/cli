@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 See [Conventional Commits](https://conventionalcommits.org) for commit guidelines.
 
 
+## [11.15.0](https://github.com/heroku/cli/compare/v11.14.0...v11.15.0) (2026-12-10)
+
+### Features
+
+* **data:pg:migrate:** show each database's plan in the migration details view ([#4086](https://github.com/heroku/cli/issues/4086)) ([655864b](https://github.com/heroku/cli/commit/655864bd27841b1369813376f316dfb1133f47c4))
+* render expiration in authorizations list ([#4121](https://github.com/heroku/cli/issues/4121)) ([da1ad83](https://github.com/heroku/cli/commit/da1ad833c1a16c7604b809805995bdd419aaf17f))
+
+### Bug Fixes
+
+* config:edit reads back multi-line values with backslashes as they were ([#4118](https://github.com/heroku/cli/issues/4118)) ([ac3ad2b](https://github.com/heroku/cli/commit/ac3ad2b6a49d32990aefbe0325e63beb16305a4c)), references [#4114](https://github.com/heroku/cli/issues/4114)
+* **data:pg:info:** show the add-on's plan instead of its tier ([#4085](https://github.com/heroku/cli/issues/4085)) ([4623910](https://github.com/heroku/cli/commit/462391058b07a6eafeb956211b28e1615fcd7f97))
+* pass REPL arguments to commands as typed ([#4125](https://github.com/heroku/cli/issues/4125)) ([e222f1c](https://github.com/heroku/cli/commit/e222f1c9d653f03049f2c19b3584ea01c43defe6))
+* patch minimatch security advisory ([#4109](https://github.com/heroku/cli/issues/4109)) ([e9dc743](https://github.com/heroku/cli/commit/e9dc743487df821d50c5678e80f05dad00b4f911))
+* **run:** make --exit-code work on container apps with an ENTRYPOINT ([#4122](https://github.com/heroku/cli/issues/4122)) ([5298872](https://github.com/heroku/cli/commit/5298872b38c3b8ae4d8519f0a22d1116ad6cda1e)), closes [#1624](https://github.com/heroku/cli/issues/1624)
+* split the REPL into modules and fix completion, history and state bugs ([#4126](https://github.com/heroku/cli/issues/4126)) ([e9d1e62](https://github.com/heroku/cli/commit/e9d1e6206c88840845fc53f520b17060c2dcb295)), references [#4125](https://github.com/heroku/cli/issues/4125)
+
+### Continuous Integration
+
+* make the done job fail when any Tests job fails ([#4119](https://github.com/heroku/cli/issues/4119)) ([8468b41](https://github.com/heroku/cli/commit/8468b416bb0f77684168d3a0f250e1a3728913f7))
+
 ## [11.14.0](https://github.com/heroku/cli/compare/v11.13.0...v11.14.0) (2026-11-17)
 
 ### Features
