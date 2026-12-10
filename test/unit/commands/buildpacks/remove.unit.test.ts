@@ -2,7 +2,7 @@ import {runCommand} from '@heroku-cli/test-utils'
 import {type BuildpackBody, BuildpackRegistry} from '@heroku/buildpack-registry'
 import ansis from 'ansis'
 import {expect} from 'chai'
-import {stub} from 'sinon'
+import {restore, stub} from 'sinon'
 
 import BuildpacksRemove from '../../../../src/commands/buildpacks/remove.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
@@ -15,6 +15,7 @@ describe('buildpacks:remove', function () {
 
   afterEach(function () {
     sdkMock?.restore()
+    restore()
   })
 
   it('removes one buildpack and passes the same configured list snapshot', async function () {
@@ -52,18 +53,14 @@ describe('buildpacks:remove', function () {
     const listStub = stub().resolves(snapshot)
     const removeStub = stub().resolves({cleared: true, installations: []})
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, remove: removeStub}})
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse({blob_url: 'https://buildpack-registry.s3.amazonaws.com/buildpacks/heroku/ruby.tgz'}))
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse({blob_url: 'https://buildpack-registry.s3.amazonaws.com/buildpacks/heroku/ruby.tgz'}))
 
-    try {
-      const {stderr, stdout} = await runCommand(BuildpacksRemove, ['heroku/ruby', '-a', 'example'])
+    const {stderr, stdout} = await runCommand(BuildpacksRemove, ['heroku/ruby', '-a', 'example'])
 
-      expect(removeStub.firstCall.args[1]).to.include({checkConfigVars: true, index: 0})
-      expect(removeStub.firstCall.args[1].installations).to.equal(snapshot)
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal('Buildpack removed. Next release on ⬢ example will detect buildpacks normally.\n')
-    } finally {
-      registryStub.restore()
-    }
+    expect(removeStub.firstCall.args[1]).to.include({checkConfigVars: true, index: 0})
+    expect(removeStub.firstCall.args[1].installations).to.equal(snapshot)
+    expect(stderr).to.equal('')
+    expect(stdout).to.equal('Buildpack removed. Next release on ⬢ example will detect buildpacks normally.\n')
   })
 
   it('removes by registry name when lookup returns 404 and installed URN matches', async function () {
@@ -71,14 +68,10 @@ describe('buildpacks:remove', function () {
     const listStub = stub().resolves(snapshot)
     const removeStub = stub().resolves({cleared: true, installations: []})
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, remove: removeStub}})
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
 
-    try {
-      await runCommand(BuildpacksRemove, ['hone/test', '-a', 'example'])
-      expect(removeStub.calledOnce).to.be.true
-    } finally {
-      registryStub.restore()
-    }
+    await runCommand(BuildpacksRemove, ['hone/test', '-a', 'example'])
+    expect(removeStub.calledOnce).to.be.true
   })
 
   it('preserves no-buildpacks error before selector lookup', async function () {

@@ -1,7 +1,7 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {type BuildpackBody, BuildpackRegistry} from '@heroku/buildpack-registry'
 import {expect} from 'chai'
-import {stub} from 'sinon'
+import {restore, stub} from 'sinon'
 
 import BuildpacksSet from '../../../../src/commands/buildpacks/set.js'
 import {BuildpackCommand} from '../../../../src/lib/buildpacks/buildpacks.js'
@@ -15,6 +15,7 @@ describe('buildpacks:set', function () {
 
   afterEach(function () {
     sdkMock?.restore()
+    restore()
   })
 
   it('sets first installation by default and preserves the tail', async function () {
@@ -39,17 +40,13 @@ describe('buildpacks:set', function () {
     const listStub = stub().resolves(snapshot)
     const setStub = stub().resolves(snapshot)
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/hone-test.tgz'})))
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/hone-test.tgz'})))
 
-    try {
-      await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+    await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
 
-      expect(setStub.calledOnce).to.be.true
-      expect(setStub.args[0][1]).to.include({buildpack: 'https://example.com/hone-test.tgz', index: 0, originalBuildpack: 'hone/test'})
-      expect(setStub.args[0][1].installations).to.equal(snapshot)
-    } finally {
-      registryStub.restore()
-    }
+    expect(setStub.calledOnce).to.be.true
+    expect(setStub.args[0][1]).to.include({buildpack: 'https://example.com/hone-test.tgz', index: 0, originalBuildpack: 'hone/test'})
+    expect(setStub.args[0][1].installations).to.equal(snapshot)
   })
 
   it('preserves duplicate error precedence for registry 404', async function () {
@@ -57,32 +54,24 @@ describe('buildpacks:set', function () {
     const listStub = stub().resolves(snapshot)
     const setStub = stub()
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
 
-    try {
-      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+    const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
 
-      expect(error?.message).to.include('The buildpack hone/test is already set on your app.')
-      expect(setStub.called).to.be.false
-    } finally {
-      registryStub.restore()
-    }
+    expect(error?.message).to.include('The buildpack hone/test is already set on your app.')
+    expect(setStub.called).to.be.false
   })
 
   it('returns registry 404 for an uninstalled valid slug', async function () {
     const listStub = stub().resolves([])
     const setStub = stub()
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
 
-    try {
-      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+    const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
 
-      expect(error?.message).to.include('hone/test is not in the buildpack registry.')
-      expect(setStub.called).to.be.false
-    } finally {
-      registryStub.restore()
-    }
+    expect(error?.message).to.include('hone/test is not in the buildpack registry.')
+    expect(setStub.called).to.be.false
   })
 
   it('passes the matched array position when ordinal exists beyond array length', async function () {
@@ -106,15 +95,11 @@ describe('buildpacks:set', function () {
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
     const findIndexSpy = stub(BuildpackCommand.prototype, 'findIndex').callThrough()
 
-    try {
-      await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '2', '-a', 'example'])
+    await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '2', '-a', 'example'])
 
-      expect(findIndexSpy.returnValues[0]).to.equal(-1)
-      expect(setStub.calledOnce).to.be.true
-      expect(setStub.args[0][1].index).to.equal(2)
-    } finally {
-      findIndexSpy.restore()
-    }
+    expect(findIndexSpy.returnValues[0]).to.equal(-1)
+    expect(setStub.calledOnce).to.be.true
+    expect(setStub.args[0][1].index).to.equal(2)
   })
 
   it('reports a name-only installed buildpack as already set and sends no PUT', async function () {
@@ -122,19 +107,15 @@ describe('buildpacks:set', function () {
     const listStub = stub().resolves(snapshot)
     const setStub = stub()
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
       json: async () => Fixture.buildpack({blob_url: 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'}),
       ok: true,
     } as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
 
-    try {
-      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+    const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
 
-      expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
-      expect(setStub.called).to.be.false
-    } finally {
-      registryStub.restore()
-    }
+    expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
+    expect(setStub.called).to.be.false
   })
 
   for (const index of ['1.5', 'abc']) {
@@ -158,18 +139,14 @@ describe('buildpacks:set', function () {
       sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
       const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists')
 
-      try {
-        const {error} = await runCommand(BuildpacksSet, ['hone/test', '-i', index, '-a', 'example'])
+      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-i', index, '-a', 'example'])
 
-        expect(error?.message).to.include('Invalid index. Must be greater than 0.')
-        // HEAD's set exited 2 via this.error for negative indexes. Index 0 is a disclosed exception; it also exits 2.
-        expect(error?.oclif?.exit).to.equal(2)
-        expect(listStub.called).to.be.false
-        expect(setStub.called).to.be.false
-        expect(registryStub.called).to.be.false
-      } finally {
-        registryStub.restore()
-      }
+      expect(error?.message).to.include('Invalid index. Must be greater than 0.')
+      // HEAD's set exited 2 via this.error for negative indexes. Index 0 is a disclosed exception; it also exits 2.
+      expect(error?.oclif?.exit).to.equal(2)
+      expect(listStub.called).to.be.false
+      expect(setStub.called).to.be.false
+      expect(registryStub.called).to.be.false
     })
   }
 
@@ -177,17 +154,10 @@ describe('buildpacks:set', function () {
     const result = [installed('https://example.com/new.tgz', 0)]
     const listStub = stub().resolves([])
     const setStub = stub().resolves(result)
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/new.tgz'})))
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/new.tgz'})))
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
 
-    let returned: unknown
-    let stderr: string
-    let stdout: string
-    try {
-      ({result: returned, stderr, stdout} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-a', 'example', '--json']))
-    } finally {
-      registryStub.restore()
-    }
+    const {result: returned, stderr, stdout} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-a', 'example', '--json'])
 
     expect(returned).to.equal(result)
     expect(stderr).to.equal('')

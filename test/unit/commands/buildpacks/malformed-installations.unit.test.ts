@@ -1,7 +1,7 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {BuildpackRegistry} from '@heroku/buildpack-registry'
 import {expect} from 'chai'
-import {type SinonStub, stub} from 'sinon'
+import {restore, type SinonStub, stub} from 'sinon'
 
 import BuildpacksAdd from '../../../../src/commands/buildpacks/add.js'
 import BuildpacksRemove from '../../../../src/commands/buildpacks/remove.js'
@@ -44,6 +44,7 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
 
   afterEach(function () {
     fetchStub?.restore()
+    restore()
   })
 
   it('rejects add before the PUT when a retained installation has no usable URL', async function () {
@@ -149,7 +150,7 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
 
   it('add of a slug whose registry blob is already installed reports already set and sends no PUT', async function () {
     const blob = 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
       json: async () => ({blob_url: blob, name: 'test', namespace: 'hone'}),
       ok: true,
       status: 200,
@@ -161,19 +162,15 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
       ]),
     })
 
-    try {
-      const {error} = await runCommand(BuildpacksAdd, ['hone/test', '-a', 'example-app'])
+    const {error} = await runCommand(BuildpacksAdd, ['hone/test', '-a', 'example-app'])
 
-      expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
-      expect(requests.some(r => r.method === 'PUT')).to.be.false
-    } finally {
-      registryStub.restore()
-    }
+    expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
+    expect(requests.some(r => r.method === 'PUT')).to.be.false
   })
 
   it('remove of a slug whose registry blob is installed removes it (CLI registry match)', async function () {
     const blob = 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
       json: async () => ({blob_url: blob, name: 'test', namespace: 'hone'}),
       ok: true,
       status: 200,
@@ -186,18 +183,14 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
       'GET /apps/example-app/config-vars': () => Response.json({}),
       'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
     })
-    try {
-      const {error} = await runCommand(BuildpacksRemove, ['hone/test', '-a', 'example-app'])
+    const {error} = await runCommand(BuildpacksRemove, ['hone/test', '-a', 'example-app'])
 
-      expect(error).to.be.undefined
-      expect(putBody()).to.deep.equal({updates: []})
-    } finally {
-      registryStub.restore()
-    }
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({updates: []})
   })
 
   it('remove by name removes a name-only installed buildpack (matches add/set display)', async function () {
-    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
       status: 404,
     } as unknown as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
     respond({
@@ -209,14 +202,10 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
       'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
     })
 
-    try {
-      const {error} = await runCommand(BuildpacksRemove, ['heroku/ruby', '-a', 'example-app'])
+    const {error} = await runCommand(BuildpacksRemove, ['heroku/ruby', '-a', 'example-app'])
 
-      expect(error).to.be.undefined
-      expect(putBody()).to.deep.equal({updates: []})
-    } finally {
-      registryStub.restore()
-    }
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({updates: []})
   })
 
   it('add -i 1 before a broken record reports the broken record at its pre-change position 1', async function () {
