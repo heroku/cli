@@ -39,6 +39,9 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
     requests = []
   })
 
+  const app = {generation: {name: 'cedar'}, name: 'example-app'}
+  const putBody = () => JSON.parse(requests.find(r => r.method === 'PUT')!.body)
+
   afterEach(function () {
     fetchStub?.restore()
   })
@@ -76,36 +79,8 @@ describe('buildpacks with a malformed retained installation (real SDK, fake fetc
     expect(put).to.exist
     expect(JSON.parse(put!.body)).to.deep.equal({updates: [{buildpack: 'https://example.com/repaired.tgz'}]})
   })
-})
 
-// Wire-level checks: the PUT body sent through the real SDK must match HEAD's splice
-// arithmetic (`mutate` in HEAD's buildpacks.ts). Only fetch is faked.
-describe('buildpacks PUT body (real SDK, fake fetch)', function () {
-  let fetchStub: SinonStub
-  let requests: Req[]
-
-  function respond(handlers: Record<string, () => Response>) {
-    fetchStub = stub(globalThis, 'fetch').callsFake(async (input: unknown, init?: FetchInit) => {
-      const req = await toReq(input, init)
-      requests.push(req)
-      const handler = handlers[`${req.method} ${req.url}`]
-      if (!handler) throw new Error(`Unexpected request: ${req.method} ${req.url}`)
-      return handler()
-    })
-  }
-
-  const app = {generation: {name: 'cedar'}, name: 'example-app'}
-  const putBody = () => JSON.parse(requests.find(r => r.method === 'PUT')!.body)
-
-  beforeEach(function () {
-    requests = []
-  })
-
-  afterEach(function () {
-    fetchStub?.restore()
-  })
-
-  it('add -i 3 into a gapped list (ordinals 0, 2) inserts at array position 1 (HEAD splice)', async function () {
+  it('add -i 3 into a gapped list (ordinals 0, 2) inserts at array position 1', async function () {
     respond({
       'GET /apps/example-app': () => Response.json(app),
       'GET /apps/example-app/buildpack-installations': () => Response.json([
@@ -127,7 +102,7 @@ describe('buildpacks PUT body (real SDK, fake fetch)', function () {
     })
   })
 
-  it('set -i 3 on a gapped list replaces array position 1 only (HEAD splice)', async function () {
+  it('set -i 3 on a gapped list replaces array position 1 only', async function () {
     respond({
       'GET /apps/example-app': () => Response.json(app),
       'GET /apps/example-app/buildpack-installations': () => Response.json([
@@ -324,5 +299,44 @@ describe('buildpacks PUT body (real SDK, fake fetch)', function () {
 
     expect(error?.message).to.equal('Buildpack at position 2 has no usable URL. Replace or remove it, then try again.')
     expect(requests.some(r => r.method === 'PUT')).to.be.false
+  })
+
+  it('set -i 5 beyond length + 1 appends at the end, not an error (SDK clamps to length)', async function () {
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {url: 'https://example.com/a.tgz'}, ordinal: 0},
+        {buildpack: {url: 'https://example.com/b.tgz'}, ordinal: 1},
+      ]),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    const {error} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '5', '-a', 'example-app'])
+
+    expect(error).to.be.undefined
+    expect(JSON.parse(requests.find(r => r.method === 'PUT')!.body)).to.deep.equal({
+      updates: [
+        {buildpack: 'https://example.com/a.tgz'},
+        {buildpack: 'https://example.com/b.tgz'},
+        {buildpack: 'https://example.com/new.tgz'},
+      ],
+    })
+  })
+
+  it('remove of the only malformed installation repairs the list: PUT sends [] and no error', async function () {
+    // Plan D5: removing the malformed record leaves no retained malformed record, so the PUT goes out.
+    respond({
+      'GET /apps/example-app': () => Response.json(app),
+      'GET /apps/example-app/buildpack-installations': () => Response.json([
+        {buildpack: {name: 'broken'}, ordinal: 0},
+      ]),
+      'GET /apps/example-app/config-vars': () => Response.json({}),
+      'PUT /apps/example-app/buildpack-installations': () => Response.json([]),
+    })
+
+    const {error} = await runCommand(BuildpacksRemove, ['-i', '1', '-a', 'example-app'])
+
+    expect(error).to.be.undefined
+    expect(putBody()).to.deep.equal({updates: []})
   })
 })

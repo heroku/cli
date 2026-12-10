@@ -4,6 +4,7 @@ import {expect} from 'chai'
 import {stub} from 'sinon'
 
 import BuildpacksAdd from '../../../../src/commands/buildpacks/add.js'
+import {BuildpackCommand} from '../../../../src/lib/buildpacks/buildpacks.js'
 import {Fixture} from '../../../helpers/buildpacks/fixture.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
@@ -169,20 +170,58 @@ describe('buildpacks:add', function () {
   })
 
   it('appends when the positive CLI ordinal is not present', async function () {
-    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 2)]
+    // ordinals [0, 5] -> array positions [0, 1]. CLI -i 2 matches no ordinal+1, so the miss
+    // maps to snapshot.length (2). A broken lookup that returned position 1 would fail here.
+    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 5)]
     const listStub = stub().resolves(snapshot)
     const addStub = stub().resolves(snapshot)
     sdkMock = mockSDKPlatform({buildpack: {add: addStub, list: listStub}})
     const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/new.tgz'})))
+    const findIndexSpy = stub(BuildpackCommand.prototype, 'findIndex').callThrough()
 
     try {
       await runCommand(BuildpacksAdd, ['hone/test', '-i', '2', '-a', 'example'])
 
+      expect(findIndexSpy.returnValues[0]).to.equal(-1)
       expect(addStub.calledOnce).to.be.true
       expect(addStub.args[0][1].index).to.equal(2)
     } finally {
+      findIndexSpy.restore()
       registryStub.restore()
     }
+  })
+
+  it('reports a name-only installed buildpack as already set and never calls add', async function () {
+    const snapshot = [installed('urn:buildpack:hone/test', 0, 'hone/test')]
+    const listStub = stub().resolves(snapshot)
+    const addStub = stub()
+    sdkMock = mockSDKPlatform({buildpack: {add: addStub, list: listStub}})
+    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'})))
+
+    try {
+      const {error} = await runCommand(BuildpacksAdd, ['hone/test', '-a', 'example'])
+
+      expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
+      expect(addStub.called).to.be.false
+    } finally {
+      registryStub.restore()
+    }
+  })
+
+  it('pins current behavior: adding a URL that matches a name-only installed buildpack appends a duplicate', async function () {
+    // KNOWN LIMIT (see PR body): the duplicate check matches name, not URL, for name-only records
+    // when the input is a URL. This test pins the current behavior; if it is fixed, this test
+    // must change intentionally.
+    const url = 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'
+    const snapshot = [installed('urn:buildpack:hone/test', 0, 'hone/test')]
+    const listStub = stub().resolves(snapshot)
+    const addStub = stub().resolves([...snapshot, installed(url, 1)])
+    sdkMock = mockSDKPlatform({buildpack: {add: addStub, list: listStub}})
+
+    await runCommand(BuildpacksAdd, [url, '-a', 'example'])
+
+    expect(addStub.calledOnce).to.be.true
+    expect(addStub.args[0][1].buildpack).to.equal(url)
   })
 
   for (const index of ['-1', '0']) {

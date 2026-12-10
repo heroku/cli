@@ -105,7 +105,22 @@ describe('buildpacks', function () {
     expect(stdout).to.equal('⬢ example has no Buildpacks.\n')
   })
 
-  it('keeps buildpack before ordinal in JSON output, as HEAD did', async function () {
+  it('index --json keeps a name-only record shape: name kept, no invented url, ordinal kept', async function () {
+    const buildpacks = [{buildpack: {name: 'hone/test'}, ordinal: 0}]
+    const appInfoStub = stub().resolves({generation: 'cedar'})
+    const listStub = stub().resolves(buildpacks)
+    sdkMock = mockSDKPlatform({app: {info: appInfoStub}, buildpack: {list: listStub}})
+
+    const {stderr, stdout} = await runCommand(Buildpacks, ['-a', 'example', '--json'])
+
+    expect(stderr).to.equal('')
+    const [record] = JSON.parse(stdout)
+    expect(record.buildpack.name).to.equal('hone/test')
+    expect(record.buildpack).to.not.have.property('url')
+    expect(record.ordinal).to.equal(0)
+  })
+
+  it('keeps buildpack before ordinal in JSON output', async function () {
     const buildpacks = [{buildpack: {name: 'heroku/ruby', url: 'urn:buildpack:heroku/ruby'}, ordinal: 0}]
     const appInfoStub = stub().resolves({generation: 'cedar'})
     const listStub = stub().resolves(buildpacks)

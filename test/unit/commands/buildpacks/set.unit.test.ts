@@ -4,6 +4,7 @@ import {expect} from 'chai'
 import {stub} from 'sinon'
 
 import BuildpacksSet from '../../../../src/commands/buildpacks/set.js'
+import {BuildpackCommand} from '../../../../src/lib/buildpacks/buildpacks.js'
 import {Fixture} from '../../../helpers/buildpacks/fixture.js'
 import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
 
@@ -97,15 +98,43 @@ describe('buildpacks:set', function () {
   })
 
   it('appends unmatched positive index to end of configured list', async function () {
-    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 2)]
+    // ordinals [0, 5] -> array positions [0, 1]. CLI -i 2 matches no ordinal+1, so the miss
+    // maps to snapshot.length (2). A broken lookup that returned position 1 would fail here.
+    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 5)]
     const listStub = stub().resolves(snapshot)
     const setStub = stub().resolves(snapshot)
     sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    const findIndexSpy = stub(BuildpackCommand.prototype, 'findIndex').callThrough()
 
-    await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '2', '-a', 'example'])
+    try {
+      await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '2', '-a', 'example'])
 
-    expect(setStub.calledOnce).to.be.true
-    expect(setStub.args[0][1].index).to.equal(2)
+      expect(findIndexSpy.returnValues[0]).to.equal(-1)
+      expect(setStub.calledOnce).to.be.true
+      expect(setStub.args[0][1].index).to.equal(2)
+    } finally {
+      findIndexSpy.restore()
+    }
+  })
+
+  it('reports a name-only installed buildpack as already set and sends no PUT', async function () {
+    const snapshot = [installed('urn:buildpack:hone/test', 0, 'hone/test')]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub()
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+      json: async () => Fixture.buildpack({blob_url: 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'}),
+      ok: true,
+    } as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+
+    try {
+      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+
+      expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
+      expect(setStub.called).to.be.false
+    } finally {
+      registryStub.restore()
+    }
   })
 
   for (const index of ['1.5', 'abc']) {
@@ -116,7 +145,7 @@ describe('buildpacks:set', function () {
 
       const {error} = await runCommand(BuildpacksSet, ['hone/test', '-i', index, '-a', 'example'])
 
-      expect(error).to.exist
+      expect(error?.message).to.include('Parsing --index')
       expect(listStub.called).to.be.false
       expect(setStub.called).to.be.false
     })
