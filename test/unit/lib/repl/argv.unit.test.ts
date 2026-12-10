@@ -1,4 +1,5 @@
 // cspell:ignore jtax
+import {Args, Flags, Parser} from '@oclif/core'
 import {expect} from 'chai'
 
 import {parseLine, scanArgs} from '../../../../src/lib/repl/argv.js'
@@ -69,7 +70,9 @@ describe('REPL argv', function () {
 
     it('finds long flags with and without =', function () {
       expect(scanArgs(['--app', 'x', '--description=y', 'pos'], flags))
-        .to.deep.equal({args: ['pos'], end: 4, flags: ['app', 'description']})
+        .to.deep.equal({
+          args: ['pos'], end: 4, flags: ['app', 'description'], values: {app: 'x', description: 'y'},
+        })
     })
 
     it('resolves aliases, character aliases and --no-', function () {
@@ -86,19 +89,54 @@ describe('REPL argv', function () {
     })
 
     it('reads bundled short flags', function () {
-      expect(scanArgs(['-ta', 'x', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 3, flags: ['tail', 'app']})
-      expect(scanArgs(['-jtax', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 2, flags: ['json', 'tail', 'app']})
-      expect(scanArgs(['-a=x', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 2, flags: ['app']})
+      expect(scanArgs(['-ta', 'x', 'pos'], flags)).to.deep.equal({
+        args: ['pos'], end: 3, flags: ['tail', 'app'], values: {app: 'x'},
+      })
+      expect(scanArgs(['-jtax', 'pos'], flags)).to.deep.equal({
+        args: ['pos'], end: 2, flags: ['json', 'tail', 'app'], values: {app: 'x'},
+      })
+      expect(scanArgs(['-a=x', 'pos'], flags)).to.deep.equal({
+        args: ['pos'], end: 2, flags: ['app'], values: {app: 'x'},
+      })
     })
 
-    it('does not read a value that looks like a flag as a flag', function () {
-      expect(scanArgs(['--description', '-ab', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 3, flags: ['description']})
-      expect(scanArgs(['-a', '--remote'], flags).flags).to.deep.equal(['app'])
+    it('keeps the last value of each flag, and an empty value given with =', function () {
+      expect(scanArgs(['-a', 'x', '--app', 'y'], flags).values).to.deep.equal({app: 'y'})
+      expect(scanArgs(['--description=', 'pos'], flags)).to.deep.equal({
+        args: ['pos'], end: 2, flags: ['description'], values: {description: ''},
+      })
+    })
+
+    // oclif reads the next word as the value too, unless it is one of the command's flags. Then it
+    // reports a missing value, so the line never runs.
+    it('reads the word after an option flag as its value, as oclif does', async function () {
+      expect(scanArgs(['--description', '-z', 'pos'], flags)).to.deep.equal({
+        args: ['pos'], end: 3, flags: ['description'], values: {description: '-z'},
+      })
+
+      const command = {
+        args: {pos: Args.string()},
+        flags: {app: Flags.string({char: 'a'}), description: Flags.string()},
+      }
+      const parsed = await Parser.parse(['--description', '-z', 'pos'], command)
+      expect(parsed.flags).to.deep.equal({description: '-z'})
+      expect(parsed.args).to.deep.equal({pos: 'pos'})
+
+      let error: unknown
+      try {
+        await Parser.parse(['--description', '-a', 'pos'], command)
+      } catch (error_) {
+        error = error_
+      }
+
+      expect(String(error)).to.include('Flag --description expects a value')
     })
 
     it('stops at -- and reports where it is', function () {
       expect(scanArgs(['--app', 'x', '--', '--remote', 'y'], flags))
-        .to.deep.equal({args: ['--remote', 'y'], end: 2, flags: ['app']})
+        .to.deep.equal({
+          args: ['--remote', 'y'], end: 2, flags: ['app'], values: {app: 'x'},
+        })
     })
 
     it('gives later words to a greedy multiple flag, but not to a non-greedy one', function () {
@@ -118,11 +156,15 @@ describe('REPL argv', function () {
     })
 
     it('lists unknown flags as typed', function () {
-      expect(scanArgs(['--nope', '-z', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 3, flags: ['nope', 'z']})
+      expect(scanArgs(['--nope', '-z', 'pos'], flags)).to.deep.equal({
+        args: ['pos'], end: 3, flags: ['nope', 'z'], values: {},
+      })
     })
 
     it('treats a negative number as a positional unless it is a flag character', function () {
-      expect(scanArgs(['-1', '-'], flags)).to.deep.equal({args: ['-1', '-'], end: 2, flags: []})
+      expect(scanArgs(['-1', '-'], flags)).to.deep.equal({
+        args: ['-1', '-'], end: 2, flags: [], values: {},
+      })
     })
   })
 })

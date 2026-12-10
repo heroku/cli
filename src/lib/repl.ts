@@ -49,19 +49,22 @@ export class HerokuRepl {
     const [command = '', ...args] = words
 
     if (command === 'exit') {
+      // process.exit skips readline's close event, which saves the set values.
+      this.saveSetValues()
       await this.storage.endHistory()
       // eslint-disable-next-line unicorn/no-process-exit
       process.exit(0)
     }
 
     if (command === 'history') {
-      process.stdout.write(this.storage.history.join('\n'))
+      // Oldest first, as a shell prints it. The storage keeps the newest first, as readline does.
+      process.stdout.write([...this.storage.history].reverse().join('\n') + '\n')
       this.rl.prompt()
       return
     }
 
     if (command === 'set' || command === 'unset') {
-      this.updateFlagsByName(command, args, false)
+      this.updateFlagsByName(command, args)
       this.rl.prompt()
       return
     }
@@ -143,7 +146,7 @@ export class HerokuRepl {
    * @param {Config} config The oclif core config object
    */
   constructor(config: Config) {
-    this.completer = new ReplCompleter(config)
+    this.completer = new ReplCompleter(config, this.setValues)
     // The files are read once. The readline interface is recreated after every command.
     this.storage.loadHistory()
     // Values saved by `set` in an interactive session would otherwise be added to every MCP tool
@@ -192,7 +195,8 @@ export class HerokuRepl {
    */
   private createInterface() {
     this.rl = readline.createInterface({
-      completer: async (line: string): Promise<[string[], string]> => (this.mcpMode ? [[], line] : this.completer.complete(line)),
+      // The MCP server sends whole lines, so there is nothing to complete.
+      ...(this.mcpMode ? {} : {completer: (line: string) => this.completer.complete(line)}),
       historySize: maxHistory,
       input: process.stdin,
       output: process.stdout,
@@ -206,9 +210,7 @@ export class HerokuRepl {
     this.rl.on('line', this.processLine)
     this.rl.once('close', () => {
       this.storage.closeHistory()
-      if (!this.mcpMode) {
-        this.storage.writeSetValues(this.setValues)
-      }
+      this.saveSetValues()
     })
     this.rl.prompt()
   }
@@ -250,22 +252,29 @@ export class HerokuRepl {
   }
 
   /**
+   * Saves the values set by `set` for the next session, except in MCP mode, which doesn't use them.
+   *
+   * @returns {void}
+   */
+  private saveSetValues(): void {
+    if (!this.mcpMode) {
+      this.storage.writeSetValues(this.setValues)
+    }
+  }
+
+  /**
    * Updates the session state based on the command and args.
    *
    * @param {'set'|'unset'} command either 'set' or 'unset'
    * @param {string[]} args an array of arg names
-   * @param {boolean} omitConfirmation when false. no confirmation is printed to stdout
    * @returns {void}
    */
-  private updateFlagsByName(command: 'set' | 'unset', args: string[], omitConfirmation: boolean): void {
+  private updateFlagsByName(command: 'set' | 'unset', args: string[]): void {
     if (command === 'set') {
       const [key, value] = args
       if (key && value) {
         this.setValues.set(key, value)
-
-        if (!omitConfirmation) {
-          process.stdout.write(`setting --${key} to ${value}\n`)
-        }
+        process.stdout.write(`setting --${key} to ${value}\n`)
 
         if (key === 'app') {
           this.rl.setPrompt(`${value} > `)
@@ -289,10 +298,7 @@ export class HerokuRepl {
 
     if (command === 'unset') {
       const [key] = args
-
-      if (!omitConfirmation) {
-        process.stdout.write(`unsetting --${key}\n`)
-      }
+      process.stdout.write(`unsetting --${key}\n`)
 
       this.setValues.delete(key)
       if (key === 'app') {

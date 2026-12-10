@@ -30,10 +30,15 @@ async function withMcpMode<T>(fn: () => Promise<T> | T): Promise<T> {
 describe('HerokuRepl', function () {
   let config: Config
   let repl: HerokuRepl
+  let fsExists: SinonStub
+  let fsRead: SinonStub
   let fsWriteStub: SinonStub
 
   beforeEach(async function () {
-    // close() saves `set` values; never let a test overwrite the real state file.
+    // Never read or write the real history and state files in the home directory.
+    fsExists = stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
+    fsRead = stub(ReplStorage.prototype, 'fsReadFileSync' as any).returns('')
+    stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({close: stub(), end: stub().yields(), write: stub()})
     fsWriteStub = stub(ReplStorage.prototype, 'fsWriteFileSync' as any)
     // Create a minimal config mock
     config = {
@@ -52,22 +57,14 @@ describe('HerokuRepl', function () {
   describe('constructor', function () {
     it('should create a HerokuRepl instance', function () {
       // Stub the protected fs methods before instantiation
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(false)
 
       repl = new HerokuRepl(config)
       expect(repl).to.be.instanceOf(HerokuRepl)
     })
 
     it('should initialize with the provided config', function () {
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(false)
 
       repl = new HerokuRepl(config)
       expect(repl).to.have.property('start')
@@ -76,11 +73,7 @@ describe('HerokuRepl', function () {
 
   describe('start', function () {
     it('should be callable', function () {
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(false)
 
       repl = new HerokuRepl(config)
       expect(repl.start).to.be.a('function')
@@ -91,12 +84,8 @@ describe('HerokuRepl', function () {
     it('should load history from file if it exists', function () {
       const historyContent = 'apps:info\nps\nconfig:set FOO=bar'
 
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(true)
-      const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any).returns(historyContent)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(true)
+      const fsReadStub = fsRead.returns(historyContent)
 
       repl = new HerokuRepl(config)
       // The history should be loaded (can't directly verify private property, but constructor doesn't throw)
@@ -109,30 +98,27 @@ describe('HerokuRepl', function () {
       const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
       const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
 
-      const fsExistsStub = stub(ReplStorage.prototype, 'fsExistsSync' as any)
+      const fsExistsStub = fsExists
       fsExistsStub.withArgs(historyFile).returns(false)
       fsExistsStub.withArgs(stateFile).returns(true)
 
-      const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any)
+      const fsReadStub = fsRead
       fsReadStub.withArgs(stateFile, 'utf8').returns(stateContent)
 
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      const stdout = stub(process.stdout, 'write').returns(true)
+      try {
+        repl = new HerokuRepl(config)
+      } finally {
+        stdout.restore()
+      }
 
-      repl = new HerokuRepl(config)
-      // State should be restored (constructor doesn't throw)
-      expect(repl).to.be.instanceOf(HerokuRepl)
       expect(fsReadStub.calledWith(stateFile, 'utf8')).to.be.true
+      expect((repl as any).setValues).to.deep.equal(new Map([['app', 'test-app'], ['team', 'test-team']]))
+      expect(stdout.calledWith('session restored\n')).to.equal(true)
     })
 
     it('should handle missing history file gracefully', function () {
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(false)
 
       repl = new HerokuRepl(config)
       expect(repl).to.be.instanceOf(HerokuRepl)
@@ -142,17 +128,12 @@ describe('HerokuRepl', function () {
       const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
       const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
 
-      const fsExistsStub = stub(ReplStorage.prototype, 'fsExistsSync' as any)
+      const fsExistsStub = fsExists
       fsExistsStub.withArgs(historyFile).returns(false)
       fsExistsStub.withArgs(stateFile).returns(true)
 
-      const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any)
+      const fsReadStub = fsRead
       fsReadStub.withArgs(stateFile, 'utf8').returns('invalid json{')
-
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
 
       // Should not throw even with corrupted state file
       repl = new HerokuRepl(config)
@@ -163,11 +144,10 @@ describe('HerokuRepl', function () {
   // The readline interface is recreated after every command. The files used to be re-read each time.
   it('reads the files once, and keeps history order and the set app across commands', async function () {
     const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
-    stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(true)
-    const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any)
+    fsExists.returns(true)
+    const fsReadStub = fsRead
     fsReadStub.withArgs(historyFile).returns('older\nold\n')
     fsReadStub.withArgs(stateFile).returns('{"app":"myapp"}')
-    stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({close: stub(), write: stub()})
     stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
     stub(process.stdout, 'write').returns(true)
     config = {...config, findCommand: stub().returns({flags: {}, id: 'apps:info'})} as any
@@ -188,12 +168,8 @@ describe('HerokuRepl', function () {
     it('should limit history to 1000 entries', function () {
       const longHistory = Array.from({length: 1500}, (_, i) => `command-${i}`).join('\n')
 
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(true)
-      const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any).returns(longHistory)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(true)
+      const fsReadStub = fsRead.returns(longHistory)
 
       repl = new HerokuRepl(config)
       // History should be loaded and limited (can't verify directly but constructor succeeds)
@@ -208,12 +184,11 @@ describe('HerokuRepl', function () {
       expect(repl).to.be.instanceOf(HerokuRepl)
     })
 
-    it('offers no completions, and only completes outside MCP mode', async function () {
-      const complete = stub(ReplCompleter.prototype, 'complete').resolves([['apps:info'], 'ap'])
+    it('completes only outside MCP mode', async function () {
+      stub(ReplCompleter.prototype, 'complete').resolves([['apps:info'], 'ap'])
 
       repl = await withMcpMode(() => new HerokuRepl(config))
-      expect(await (repl as any).rl.completer('ap')).to.deep.equal([[], 'ap'])
-      expect(complete.called).to.equal(false)
+      expect((repl as any).rl.completer).to.equal(undefined)
       repl.close()
 
       repl = new HerokuRepl(config)
@@ -222,9 +197,8 @@ describe('HerokuRepl', function () {
 
     // Values saved by `set` in an interactive session must not be added to MCP tool calls.
     it('neither reads nor writes the saved set values', async function () {
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(true)
-      const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any).returns('{"app":"saved-app"}')
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({close: stub(), write: stub()})
+      fsExists.returns(true)
+      const fsReadStub = fsRead.returns('{"app":"saved-app"}')
 
       repl = await withMcpMode(() => new HerokuRepl(config))
       expect((repl as any).setValues.size).to.equal(0)
@@ -235,8 +209,7 @@ describe('HerokuRepl', function () {
     })
 
     it('saves the set values on close outside MCP mode', function () {
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({close: stub(), write: stub()})
+      fsExists.returns(false)
 
       repl = new HerokuRepl(config)
       const {setValues} = repl as any
@@ -269,6 +242,45 @@ describe('HerokuRepl', function () {
       repl = new HerokuRepl(config)
       await (repl as any).processLine('exit')
       expect(order).to.deep.equal(['endHistory', 'exit'])
+    })
+
+    // process.exit skips readline's close event, where the set values are saved.
+    it('saves the set values before exiting', async function () {
+      stub(process, 'exit')
+      // process.exit is stubbed, so the line goes on to be looked up as a command.
+      stub(console, 'error')
+      stub(process.stdout, 'write').returns(true)
+      stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
+        this.rl = {close: stub(), prompt: stub(), setPrompt: stub()}
+      })
+
+      try {
+        repl = new HerokuRepl(config)
+        await (repl as any).processLine('set app myapp')
+        await (repl as any).processLine('exit')
+      } finally {
+        (process.stdout.write as SinonStub).restore()
+      }
+
+      expect(fsWriteStub.calledWith(stateFile, '{"app":"myapp"}')).to.equal(true)
+    })
+
+    it('prints the history oldest first', async function () {
+      stub(console, 'error')
+      const stdout = stub(process.stdout, 'write').returns(true)
+      stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
+        this.rl = {close: stub(), prompt: stub()}
+      })
+
+      try {
+        repl = new HerokuRepl(config)
+        await (repl as any).processLine('first')
+        await (repl as any).processLine('history')
+      } finally {
+        stdout.restore()
+      }
+
+      expect(stdout.lastCall.args[0]).to.equal('first\nhistory\n')
     })
 
     it('passes an empty string to rl.write when clearing the line after command execution', async function () {
@@ -498,11 +510,7 @@ describe('HerokuRepl', function () {
 
   describe('readline interface creation', function () {
     it('should create readline interface with correct configuration', function () {
-      stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(false)
-      stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({
-        close: stub(),
-        write: stub(),
-      })
+      fsExists.returns(false)
 
       repl = new HerokuRepl(config)
       // Verify that the REPL was created without errors

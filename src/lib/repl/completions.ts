@@ -1,8 +1,7 @@
 import {Command, Config} from '@oclif/core'
 import {stripVTControlCharacters} from 'node:util'
-import * as shellQuote from 'shell-quote'
 
-import {scanArgs} from './argv.js'
+import {parseLine, scanArgs} from './argv.js'
 
 type Flag = Command.Flag.Cached
 
@@ -10,24 +9,31 @@ type Flag = Command.Flag.Cached
  * Map of commands used to provide completion
  * data. The key is the flag or arg name to
  * get data for and the value is the command
- * name and the arguments to pass to it.
+ * name, the arguments to pass to it and, if it isn't
+ * the name or id, how to read the value from a result.
  *
  * @example
  * heroku > pipelines:create --app <tab><tab>
  * heroku > spaces:create --team <tab><tab>
  */
-const completionCommandByName = new Map<string, [string, string[]]>([
+const completionCommandByName = new Map<string, [string, string[], ((result: any) => string)?]>([
   ['addon', ['addons', ['--json']]],
   ['app', ['apps', ['--all', '--json']]],
-  ['domain', ['domains', ['--json']]],
+  ['domain', ['domains', ['--json'], domain => domain.hostname]],
   ['dyno', ['ps', ['--json']]],
   ['org', ['orgs', ['--json']]],
   ['pipeline', ['pipelines', ['--json']]],
-  ['release', ['releases', ['--json']]],
+  ['release', ['releases', ['--json'], release => `v${release.version}`]],
   ['space', ['spaces', ['--json']]],
   ['stack', ['apps:stacks', ['--json']]],
   ['team', ['teams', ['--json']]],
 ])
+
+/** The names whose values belong to an app, so they are listed for the app being used. */
+const appScopedNames = new Set(['addon', 'domain', 'dyno', 'release'])
+
+/** Commands whose arg names something new, so the existing ones aren't offered for it. */
+const createCommands = new Set(['apps:create', 'create', 'enterprise:teams:create', 'orgs:create', 'spaces:create'])
 
 /**
  * The flags that can still be given, as `--name` and then `-c`: flags not given yet and
@@ -55,7 +61,7 @@ function flagNames(flags: Record<string, Flag>, given: string[]): string[] {
  */
 export class ReplCompleter {
   /**
-   * Completion data by flag or arg name, fetched from the Heroku API.
+   * Completion data by flag or arg name, and app for names that belong to one, fetched from the Heroku API.
    *
    * No attempt is made to invalidate this cache
    * but it is not preserved between sessions.
@@ -64,8 +70,9 @@ export class ReplCompleter {
 
   /**
    * @param {Config} config The oclif core config object
+   * @param {ReadonlyMap<string, string>} setValues the values given with `set`, such as the app
    */
-  constructor(private readonly config: Config) {}
+  constructor(private readonly config: Config, private readonly setValues: ReadonlyMap<string, string> = new Map()) {}
 
   /**
    * Completes a line, for readline's completer.
@@ -80,13 +87,14 @@ export class ReplCompleter {
    */
   async complete(line: string): Promise<[string[], string]> {
     try {
-      const words = shellQuote.parse(line).filter((token): token is string => typeof token === 'string')
-      // shell-quote drops trailing whitespace, which means the next word hasn't started.
+      const words = parseLine(line)
+      // The line is split as it would be run. Trailing whitespace is dropped, so check for it: it
+      // means the next word hasn't started.
       const current = /\s$/.test(line) ? '' : words.pop() ?? ''
       const candidates = await this.candidates(words, current)
       return [candidates.filter(candidate => candidate.startsWith(current)), current]
     } catch {
-      // A half-typed line can be malformed, such as an unclosed `${`. Offer nothing.
+      // The line has shell syntax the REPL refuses to run, or is malformed. Offer nothing.
       return [[], '']
     }
   }
@@ -110,7 +118,7 @@ export class ReplCompleter {
         return [...completionCommandByName.keys()]
       }
 
-      return given.length === 1 ? this.valuesFor(given[0]) : []
+      return given.length === 1 ? this.valuesFor(given[0], this.setValues.get('app')) : []
     }
 
     const commandMeta = this.config.findCommand(command)
@@ -120,6 +128,7 @@ export class ReplCompleter {
 
     const {flags} = commandMeta
     const scanned = scanArgs(given, flags)
+    const app = scanned.values.app ?? this.setValues.get('app')
     // After `--` every word is an arg.
     const remainingFlags = scanned.end < given.length ? [] : flagNames(flags, scanned.flags)
     if (current.startsWith('-') && remainingFlags.length > 0) {
@@ -130,25 +139,15 @@ export class ReplCompleter {
 
       // `--app=my<tab>` completes the value.
       const {pending} = scanArgs([current.slice(0, equals)], flags)
-      return pending ? (await this.flagValues(flags[pending])).map(value => current.slice(0, equals + 1) + value) : []
+      return pending ? (await this.flagValues(flags[pending], app)).map(value => current.slice(0, equals + 1) + value) : []
     }
 
     if (scanned.pending) {
-      return this.flagValues(flags[scanned.pending])
+      return this.flagValues(flags[scanned.pending], app)
     }
 
     const arg = Object.values(commandMeta.args ?? {})[scanned.args.length]
-    const argValues = arg ? (await this.valuesFor(arg.name)).filter(value => value.startsWith(current)) : []
-    if (argValues.length > 0) {
-      return argValues
-    }
-
-    // Nothing to complete here, so show that flags can follow.
-    if (remainingFlags.length > 0) {
-      return [current ? `${current} --` : '--']
-    }
-
-    return []
+    return arg && !createCommands.has(commandMeta.id) ? this.valuesFor(arg.name, app) : []
   }
 
   /**
@@ -183,36 +182,44 @@ export class ReplCompleter {
    * The values a flag can take: its options, or the names from the Heroku API.
    *
    * @param {Flag} flag the flag
+   * @param {string} [app] the app the command is for, if known
    * @returns {Promise<string[]>} the values
    */
-  private async flagValues(flag: Flag): Promise<string[]> {
+  private async flagValues(flag: Flag, app?: string): Promise<string[]> {
     if (flag.type === 'option' && flag.options?.length) {
       return [...flag.options]
     }
 
-    return this.valuesFor(flag.name)
+    return this.valuesFor(flag.name, app)
   }
 
   /**
-   * The names from the Heroku API for a flag or arg name such as `app`, fetched once.
+   * The names from the Heroku API for a flag or arg name such as `app`, fetched once. Names that
+   * belong to an app, such as dynos, are fetched for each app.
    *
    * @param {string} name the flag or arg name
+   * @param {string} [app] the app the command is for, if known. Without it, the command that lists
+   * the names finds the app itself, as it would when run.
    * @returns {Promise<string[]>} the names, sorted, or none if the name has no command to list them
    */
-  private async valuesFor(name: string): Promise<string[]> {
+  private async valuesFor(name: string, app?: string): Promise<string[]> {
     const completionCommand = completionCommandByName.get(name)
     if (!completionCommand) {
       return []
     }
 
-    let results = this.completionResultsByName.get(name) ?? []
-    if (results.length === 0) {
+    const forApp = appScopedNames.has(name) ? app : undefined
+    const key = forApp === undefined ? name : `${name} --app ${forApp}`
+    let results = this.completionResultsByName.get(key)
+    if (!results) {
       const [command, args] = completionCommand
-      const output = await this.captureStdout(() => this.config.runCommand(command, args))
-      results = JSON.parse(stripVTControlCharacters(output) || '[]')
-      this.completionResultsByName.set(name, results)
+      const argv = forApp === undefined ? args : [...args, '--app', forApp]
+      const output = await this.captureStdout(() => this.config.runCommand(command, argv))
+      results = JSON.parse(stripVTControlCharacters(output) || '[]') as any[]
+      this.completionResultsByName.set(key, results)
     }
 
-    return results.map((result: any) => result.name ?? result.id).sort()
+    const value = completionCommand[2] ?? ((result: any) => result.name ?? result.id)
+    return results.map(result => value(result)).sort()
   }
 }

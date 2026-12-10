@@ -7,7 +7,8 @@ import {ReplCompleter} from '../../../../src/lib/repl/completions.js'
 // Commands as they appear in the oclif manifest.
 const commands = [
   {
-    args: {name: {name: 'name'}},
+    // As in the CLI, the new app's name is an arg named `app`.
+    args: {app: {name: 'app'}},
     flags: {
       app: {char: 'a', name: 'app', type: 'option'},
       json: {char: 'j', name: 'json', type: 'boolean'},
@@ -27,27 +28,45 @@ const commands = [
   },
   {args: {app: {name: 'app', required: true}}, flags: {}, id: 'apps:open'},
   {args: {}, flags: {}, id: 'ps'},
+  {
+    args: {dyno: {name: 'dyno'}}, flags: {app: {char: 'a', name: 'app', type: 'option'}}, id: 'ps:restart',
+  },
+  {
+    args: {release: {name: 'release'}}, flags: {app: {char: 'a', name: 'app', type: 'option'}}, id: 'releases:info',
+  },
+  {
+    args: {domain: {name: 'domain'}}, flags: {app: {char: 'a', name: 'app', type: 'option'}}, id: 'domains:info',
+  },
 ]
 
-// What the commands that completions run print with --json.
-const apiResults: Record<string, unknown[]> = {
-  apps: [{name: 'myapp'}, {name: 'alpha'}, {name: 'beta'}],
-  teams: [{name: 'team-a'}],
+// What the commands that completions run print with --json, by the --app they are given.
+const apiResults: Record<string, Record<string, unknown[]>> = {
+  apps: {'': [{name: 'myapp'}, {name: 'alpha'}, {name: 'beta'}]},
+  domains: {myapp: [{hostname: 'www.example.com', id: 'd-1'}]},
+  ps: {'': [{name: 'run.1'}], alpha: [{name: 'worker.1'}], myapp: [{name: 'web.1'}]},
+  releases: {myapp: [{id: 'r-2', version: 2}, {id: 'r-1', version: 1}]},
+  teams: {'': [{name: 'team-a'}]},
 }
 
 describe('REPL completions', function () {
   let completer: ReplCompleter
+  let runs: string[]
+  let setValues: Map<string, string>
 
   beforeEach(function () {
+    runs = []
+    setValues = new Map()
     const config = {
       commands,
       findCommand: (id: string) => commands.find(command => command.id === id),
       root: '/fake/root',
-      async runCommand(id: string) {
-        process.stdout.write(JSON.stringify(apiResults[id] ?? []))
+      async runCommand(id: string, argv: string[]) {
+        runs.push([id, ...argv].join(' '))
+        const app = argv.includes('--app') ? argv[argv.indexOf('--app') + 1] : ''
+        process.stdout.write(JSON.stringify(apiResults[id]?.[app] ?? []))
       },
     } as any
-    completer = new ReplCompleter(config)
+    completer = new ReplCompleter(config, setValues)
   })
 
   const cases: Array<[string, [string[], string]]> = [
@@ -69,17 +88,26 @@ describe('REPL completions', function () {
     ['apps:create --team team-a --app ', [['alpha', 'beta', 'myapp'], '']],
     ['apps:create --team team-a -a my', [['myapp'], 'my']],
     ['apps:create --team team-a --app=my', [['--app=myapp'], '--app=my']],
-    // Args from the API. Otherwise, a hint that flags can follow.
+    // Args from the API, for the app on the line when they belong to one.
     ['apps:open ', [['alpha', 'beta', 'myapp'], '']],
     ['apps:open b', [['beta'], 'b']],
     ['apps:open zz', [[], 'zz']],
-    ['apps:create ', [['--'], '']],
-    ['apps:create my', [['my --'], 'my']],
+    ['ps:restart --app myapp ', [['web.1'], '']],
+    ['ps:restart -a alpha w', [['worker.1'], 'w']],
+    ['ps:restart ', [['run.1'], '']],
+    // Releases by version, as `heroku releases` shows them, and domains by hostname.
+    ['releases:info -a myapp ', [['v1', 'v2'], '']],
+    ['domains:info -a myapp w', [['www.example.com'], 'w']],
+    // The name of something new isn't completed with the existing ones.
+    ['apps:create ', [[], '']],
+    ['apps:create my', [[], 'my']],
     // Nothing left to complete. After `--` there are no flags.
     ['apps:open beta ', [[], '']],
     ['apps:info --app myapp ', [[], '']],
     ['apps:create -- -', [[], '-']],
-    // A malformed line offers nothing instead of throwing.
+    // Shell syntax the REPL won't run, and a malformed line, offer nothing instead of throwing.
+    ['apps:open al be*', [[], '']],
+    ['apps:info ; ap', [[], '']],
     ['apps:info ${', [[], '']],
   ]
   for (const [line, expected] of cases) {
@@ -87,6 +115,23 @@ describe('REPL completions', function () {
       expect(await completer.complete(line)).to.deep.equal(expected)
     })
   }
+
+  it('lists names that belong to an app for the app given with set, unless the line has one', async function () {
+    setValues.set('app', 'alpha')
+    expect(await completer.complete('ps:restart ')).to.deep.equal([['worker.1'], ''])
+    expect(await completer.complete('set dyno ')).to.deep.equal([['worker.1'], ''])
+    expect(await completer.complete('ps:restart --app myapp ')).to.deep.equal([['web.1'], ''])
+  })
+
+  it('fetches the names once for each app, even when there are none', async function () {
+    await completer.complete('ps:restart -a myapp ')
+    await completer.complete('ps:restart -a myapp w')
+    await completer.complete('ps:restart -a empty-app ')
+    await completer.complete('ps:restart -a empty-app ')
+    await completer.complete('apps:open ')
+    await completer.complete('apps:open --app myapp ')
+    expect(runs).to.deep.equal(['ps --json --app myapp', 'ps --json --app empty-app', 'apps --all --json'])
+  })
 
   // Readline puts the matches' common prefix in place of the returned word. A result that didn't
   // fit the line changed it (`--app <tab>` became `-myapp`) or crashed the REPL (`set <tab>`).
@@ -98,8 +143,8 @@ describe('REPL completions', function () {
       ['apps:create --team team-a --app m', 'apps:create --team team-a --app myapp'],
       ['apps:create --team team-a --app=m', 'apps:create --team team-a --app=myapp'],
       ['apps:create --r', 'apps:create --region'],
-      ['apps:create ', 'apps:create --'],
-      ['apps:create my', 'apps:create my --'],
+      ['apps:create my', 'apps:create my'],
+      ['apps:open al be*', 'apps:open al be*'],
       ['apps:open b', 'apps:open beta'],
     ]
     for (const [line, after] of typed) {
@@ -123,6 +168,7 @@ describe('REPL completions', function () {
         })
         try {
           input.write(line + '\t')
+          expect(completed, 'the completer should run').to.not.equal(undefined)
           await completed
           // Readline applies the result in its own callback on the same promise.
           await new Promise(resolve => {
