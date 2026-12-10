@@ -394,38 +394,46 @@ export class HerokuRepl {
   }
 
   /**
+   * Completes a partly typed line when the user presses tab.
+   *
+   * @param {string} line the line typed so far
+   * @returns {Promise<[string[], string]>} the completions and the part of the line they complete
+   */
+  private async complete(line: string): Promise<[string[], string]> {
+    if (this.mcpMode) {
+      return [[], line]
+    }
+
+    try {
+      // Use shell-quote to tokenize the line for robust parsing
+      const tokens = shellQuote.parse(line)
+      const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
+      const [command = '', ...parts] = stringTokens
+      if (command === 'set') {
+        return await this.buildSetCompletions(parts)
+      }
+
+      const commandMeta = this.config.findCommand(command)
+      if (!commandMeta) {
+        const matches = this.config.commands.filter(({id}: any) => id.startsWith(command))
+        return [matches.map(({id}: any) => id).sort(), line]
+      }
+
+      return await this.buildCompletions(commandMeta, parts, line)
+    } catch {
+      // A half-typed line can be malformed, such as an unclosed `${`. Offer nothing.
+      return [[], line]
+    }
+  }
+
+  /**
    * Creates a new readline interface.
    *
    * @returns {readline.Interface} the readline interface
    */
   private createInterface() {
     this.rl = readline.createInterface({
-      completer: async (line: string): Promise<[string[], string]> => {
-        if (this.mcpMode) {
-          return [[], line]
-        }
-
-        try {
-          // Use shell-quote to tokenize the line for robust parsing
-          const tokens = shellQuote.parse(line)
-          const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
-          const [command = '', ...parts] = stringTokens
-          if (command === 'set') {
-            return await this.buildSetCompletions(parts)
-          }
-
-          const commandMeta = this.config.findCommand(command)
-          if (!commandMeta) {
-            const matches = this.config.commands.filter(({id}: any) => id.startsWith(command))
-            return [matches.map(({id}: any) => id).sort(), line]
-          }
-
-          return await this.buildCompletions(commandMeta, parts, line)
-        } catch {
-          // A half-typed line can be malformed, such as an unclosed `${`. Offer nothing.
-          return [[], line]
-        }
-      },
+      completer: (line: string) => this.complete(line),
       historySize: maxHistory,
       input: process.stdin,
       output: process.stdout,

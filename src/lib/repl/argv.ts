@@ -66,7 +66,8 @@ export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>):
       return name
     }
 
-    const aliased = Object.keys(flags).find(key => flags[key].aliases?.includes(name))
+    // oclif reads both kinds of alias after `--`, so `--R` is the same as `-R`.
+    const aliased = Object.keys(flags).find(key => flags[key].aliases?.includes(name) || flags[key].charAliases?.includes(name))
     if (aliased || !name.startsWith('no-')) {
       return aliased
     }

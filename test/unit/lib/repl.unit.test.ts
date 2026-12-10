@@ -200,8 +200,9 @@ describe('HerokuRepl', function () {
       stub(HerokuRepl.prototype, 'fsExistsSync' as any).returns(false)
       stub(HerokuRepl.prototype, 'fsCreateWriteStream' as any).returns({close: stub(), write: stub()})
 
-      repl = new HerokuRepl(config);
-      (repl as any).setValues.set('app', 'myapp')
+      repl = new HerokuRepl(config)
+      const {setValues} = repl as any
+      setValues.set('app', 'myapp')
       repl.close()
       expect(fsWriteStub.calledWith(stateFile, '{"app":"myapp"}')).to.equal(true)
     })
@@ -365,6 +366,73 @@ describe('HerokuRepl', function () {
       expect(runArgv.called).to.equal(false)
       expect(stdout.args.map(([chunk]) => chunk)).to.deep.equal(['<<<BEGIN RESULTS>>>\n', '<<<END RESULTS>>>\n'])
       expect(stderr.firstCall.args[0]).to.include('<<<ERROR>>>\nThe REPL does not run shell syntax: ";" is an operator')
+    })
+  })
+
+  describe('completer', function () {
+    // Manifest-style flag definitions, as config.findCommand returns them.
+    const commands: Record<string, any> = {
+      'apps:create': {
+        args: {},
+        flags: {
+          app: {char: 'a', name: 'app', type: 'option'},
+          remote: {
+            char: 'r', charAliases: ['R'], name: 'remote', type: 'option',
+          },
+        },
+        id: 'apps:create',
+      },
+      'apps:info': {args: {}, flags: {}, id: 'apps:info'},
+      logs: {
+        args: {},
+        flags: {
+          app: {char: 'a', name: 'app', type: 'option'},
+          'dyno-name': {aliases: ['dyno'], name: 'dyno-name', type: 'option'},
+          tail: {char: 't', name: 'tail', type: 'boolean'},
+        },
+        id: 'logs',
+      },
+    }
+
+    beforeEach(function () {
+      stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
+        this.rl = {close: stub(), off: stub()}
+      })
+      config = {
+        commands: Object.values(commands),
+        findCommand: (id: string) => commands[id],
+        root: '/fake/root',
+        runCommand: stub().resolves(),
+      } as any
+      repl = new HerokuRepl(config)
+    })
+
+    it('completes command names', async function () {
+      expect(await (repl as any).complete('apps:')).to.deep.equal([['apps:create', 'apps:info'], 'apps:'])
+    })
+
+    it('completes the names that set accepts', async function () {
+      expect(await (repl as any).complete('set ap')).to.deep.equal([['app'], 'ap'])
+    })
+
+    it('leaves out flags already passed by character, alias or long name', async function () {
+      expect(await (repl as any).complete('logs -t --')).to.deep.equal([['app', 'dyno-name'], ''])
+      expect(await (repl as any).complete('logs --dyno web.1 --')).to.deep.equal([['app', 'tail'], ''])
+      expect(await (repl as any).complete('logs --app myapp -')).to.deep.equal([['t'], ''])
+    })
+
+    // oclif reads `--R` as the character alias `-R`, so the flag and its value are already given.
+    it('leaves out a flag passed by its character alias as a long flag', async function () {
+      expect(await (repl as any).complete('apps:create --R origin --')).to.deep.equal([['app'], ''])
+    })
+
+    it('offers nothing for a malformed line', async function () {
+      expect(await (repl as any).complete('logs --app ${')).to.deep.equal([[], 'logs --app ${'])
+    })
+
+    it('offers nothing in MCP mode', async function () {
+      repl = await withMcpMode(() => new HerokuRepl(config))
+      expect(await (repl as any).complete('apps:')).to.deep.equal([[], 'apps:'])
     })
   })
 

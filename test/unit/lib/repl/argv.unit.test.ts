@@ -77,6 +77,10 @@ describe('REPL argv', function () {
         .to.deep.equal(['dyno-name', 'remote', 'prompt'])
     })
 
+    it('resolves a character alias written as a long flag, and skips its value', function () {
+      expect(scanArgs(['--R', 'origin', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 3, flags: ['remote']})
+    })
+
     it('does not resolve --no- for a flag without allowNo', function () {
       expect(scanArgs(['--no-json'], flags).flags).to.deep.equal(['no-json'])
     })
