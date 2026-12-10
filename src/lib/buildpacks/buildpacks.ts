@@ -1,5 +1,6 @@
 import {BuildpackBody, BuildpackRegistry} from '@heroku/buildpack-registry'
 import * as color from '@heroku/heroku-cli-util/color'
+import {BuildpackNoUsableUrlError} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
 import _ from 'lodash'
 
@@ -121,17 +122,15 @@ export class BuildpackCommand {
     return buildpack
   }
 
-  // The SDK rejects any retained record with no usable URL, and reports its 0-based index after the
-  // splice. Report the first such record by its position in the list the user sees, before any change.
-  // `replaced` is the array position the mutation overwrites or removes (those records are not retained).
-  rethrowNoUsableUrl<T>(buildpacks: BuildpackResponse[], replaced: number | undefined, fn: () => Promise<T>): Promise<T> {
+  // Maps the SDK's typed no-usable-URL error to a user-facing exit. The SDK reports the 1-based
+  // position of the first retained record before the change, so no CLI-side recalculation is needed.
+  rethrowNoUsableUrl<T>(fn: () => Promise<T>): Promise<T> {
     return fn().catch((error: unknown) => {
-      const match = error instanceof Error ? /^Buildpack at index (\d+) has no usable URL\.$/.exec(error.message) : null
-      if (!match) throw error
+      if (error instanceof BuildpackNoUsableUrlError) {
+        ux.error(error.message, {exit: 1})
+      }
 
-      const position = buildpacks.findIndex((b, i) => i !== replaced && !(typeof b.buildpack.url === 'string' && b.buildpack.url.trim()))
-      if (position === -1) throw error
-      ux.error(`Buildpack at position ${position + 1} has no usable URL. Replace or remove it, then try again.`, {exit: 1})
+      throw error
     })
   }
 

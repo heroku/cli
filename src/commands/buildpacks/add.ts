@@ -45,11 +45,12 @@ export default class Add extends Command {
     }
 
     const buildpackUrl = await buildpackCommand.registryNameToUrl(args.buildpack)
-    const buildpackUpdates = await buildpackCommand.rethrowNoUsableUrl(buildpacks, undefined, () => platform.buildpack.add(flags.app, {
+    const buildpackUpdates = await buildpackCommand.rethrowNoUsableUrl(() => platform.buildpack.add(flags.app, {
       buildpack: buildpackUrl,
       ...(flags.index !== undefined && {index: spliceIndex}),
       installations: buildpacks,
       originalBuildpack: args.buildpack,
+      resolvedIdentity: buildpackCommand.registryUrlToName(buildpackUrl, true),
     }))
     if (flags.json) {
       this.logJson(buildpackCommand.normalizeForOutput(buildpackUpdates))

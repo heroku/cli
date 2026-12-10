@@ -1,5 +1,6 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {type BuildpackBody, BuildpackRegistry} from '@heroku/buildpack-registry'
+import {BuildpackAlreadySetError} from '@heroku/sdk/extensions/platform'
 import {expect} from 'chai'
 import {stub} from 'sinon'
 
@@ -208,20 +209,23 @@ describe('buildpacks:add', function () {
     }
   })
 
-  it('pins current behavior: adding a URL that matches a name-only installed buildpack appends a duplicate', async function () {
-    // KNOWN LIMIT (see PR body): the duplicate check matches name, not URL, for name-only records
-    // when the input is a URL. This test pins the current behavior; if it is fixed, this test
-    // must change intentionally.
+  it('rejects adding a URL that matches a name-only installed buildpack as already set, without calling add', async function () {
+    // The SDK duplicate check receives the Platform slug as resolvedIdentity, so a URL input for a
+    // name-only installed record is detected before the PUT. The message names the input the user typed.
     const url = 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'
     const snapshot = [installed('urn:buildpack:hone/test', 0, 'hone/test')]
     const listStub = stub().resolves(snapshot)
-    const addStub = stub().resolves([...snapshot, installed(url, 1)])
+    const addStub = stub().callsFake(async (_app: string, options: {resolvedIdentity?: string}) => {
+      // The CLI must pass the Platform slug so the SDK can match the name-only record.
+      expect(options.resolvedIdentity).to.equal('hone/test')
+      throw new BuildpackAlreadySetError(url)
+    })
     sdkMock = mockSDKPlatform({buildpack: {add: addStub, list: listStub}})
 
-    await runCommand(BuildpacksAdd, [url, '-a', 'example'])
+    const {error} = await runCommand(BuildpacksAdd, [url, '-a', 'example'])
 
+    expect(error?.message).to.equal(`The buildpack ${url} is already set on your app.`)
     expect(addStub.calledOnce).to.be.true
-    expect(addStub.args[0][1].buildpack).to.equal(url)
   })
 
   for (const index of ['-1', '0']) {
