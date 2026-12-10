@@ -37,6 +37,18 @@ const commands = [
   {
     args: {domain: {name: 'domain'}}, flags: {app: {char: 'a', name: 'app', type: 'option'}}, id: 'domains:info',
   },
+  {
+    args: {},
+    flags: {
+      app: {char: 'a', name: 'app', type: 'option'},
+      'dyno-name': {aliases: ['dyno'], name: 'dyno-name', type: 'option'},
+      remote: {
+        char: 'r', charAliases: ['R'], name: 'remote', type: 'option',
+      },
+      tail: {char: 't', name: 'tail', type: 'boolean'},
+    },
+    id: 'logs',
+  },
 ]
 
 // What the commands that completions run print with --json, by the --app they are given.
@@ -81,6 +93,11 @@ describe('REPL completions', function () {
     ['apps:create -', [['--team', '--app', '--region', '--json', '-t', '-a', '-j'], '-']],
     ['apps:create --r', [['--region'], '--r']],
     ['apps:create -t team-a --', [['--app', '--region', '--json'], '--']],
+    // A flag given by its alias, or by its character alias written as a long flag (oclif reads
+    // `--R` as `-R`), is left out too, and its value isn't read as an arg.
+    ['logs --dyno web.1 --', [['--app', '--remote', '--tail'], '--']],
+    ['logs --R origin --', [['--app', '--dyno-name', '--tail'], '--']],
+    ['logs --app myapp -', [['--dyno-name', '--remote', '--tail', '-r', '-t'], '-']],
     // Flag values, from the flag's options or from the API.
     ['apps:create --team team-a --region e', [['eu'], 'e']],
     ['apps:create --team team-a --region ', [['eu', 'us'], '']],

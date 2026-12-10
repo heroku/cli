@@ -81,7 +81,10 @@ describe('REPL argv', function () {
     })
 
     it('resolves a character alias written as a long flag, and skips its value', function () {
-      expect(scanArgs(['--R', 'origin', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 3, flags: ['remote']})
+      expect(scanArgs(['--R', 'origin', 'pos'], flags))
+        .to.deep.equal({
+          args: ['pos'], end: 3, flags: ['remote'], values: {remote: 'origin'},
+        })
     })
 
     it('does not resolve --no- for a flag without allowNo', function () {
