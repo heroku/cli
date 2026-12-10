@@ -40,7 +40,7 @@ describe('authorizations lib', function () {
       expect(formatExpiry(null)).to.equal(undefined)
     })
 
-    it('returns undefined when there is no access token', function () {
+    it('returns undefined when expiration is undefined', function () {
       expect(formatExpiry()).to.equal(undefined)
     })
   })
