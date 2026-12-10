@@ -1,57 +1,19 @@
 /* eslint-disable n/no-process-exit */
 import {hux} from '@heroku/heroku-cli-util'
 import {Config, run} from '@oclif/core'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 // do not use the older node:readline module
 // else things will break
 import * as readline from 'node:readline/promises'
-import {stripVTControlCharacters} from 'node:util'
-import * as shellQuote from 'shell-quote'
-import yargs from 'yargs-parser'
 
-const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
-const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
-
-const maxHistory = 1000
-const mcpMode = process.env.HEROKU_MCP_MODE === 'true'
-/**
- * Map of commands used to provide completion
- * data. The key is the flag or arg name to
- * get data for and the value is an array containing
- * the command name and an array of arguments to
- * pass to the command if needed.
- *
- * @example
- * heroku > pipelines:create --app <tab><tab>
- * heroku > spaces:create --team <tab><tab>
- */
-const completionCommandByName = new Map([
-  ['addon', ['addons', ['--json']]],
-  ['app', ['apps', ['--all', '--json']]],
-  ['domain', ['domains', ['--json']]],
-  ['dyno', ['ps', ['--json']]],
-  ['org', ['orgs', ['--json']]],
-  ['pipeline', ['pipelines', ['--json']]],
-  ['release', ['releases', ['--json']]],
-  ['space', ['spaces', ['--json']]],
-  ['stack', ['apps:stacks', ['--json']]],
-  ['team', ['teams', ['--json']]],
-])
-
-/**
- * Map of completion data by flag or arg name.
- * This is used as a cache for completion data
- * that is retrieved from a remote source.
- *
- * No attempt is made to invalidate these caches
- * at runtime but they are not preserved between
- * sessions.
- */
-const completionResultsByName = new Map()
+import {parseLine, scanArgs} from './repl/argv.js'
+import {ReplCompleter} from './repl/completions.js'
+import {maxHistory, ReplStorage} from './repl/storage.js'
 
 export class HerokuRepl {
+  /**
+   * Tab completion for the readline interface
+   */
+  private completer: ReplCompleter
   /**
    * The OClif config object containing
    * the command metadata and the means
@@ -59,13 +21,9 @@ export class HerokuRepl {
    */
   private config: Config
   /**
-   * The history of the REPL commands used
+   * Whether the REPL is driven by the Heroku MCP server, which reads results between markers
    */
-  private history: string[] = []
-  /**
-   * The write stream for the history file
-   */
-  private historyStream: fs.WriteStream | undefined
+  private readonly mcpMode = process.env.HEROKU_MCP_MODE === 'true'
   /**
    * Processes the line received from the terminal stdin
    *
@@ -78,59 +36,56 @@ export class HerokuRepl {
       return
     }
 
-    this.history.push(input)
-    this.historyStream?.write(input + '\n')
+    this.storage.appendHistory(input)
 
-    const tokens = shellQuote.parse(input)
-    const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
-    // flag/arg extraction
-    const {_: [command, ...positionalArgs], ...flags} = yargs(stringTokens, {
-      configuration: {
-        'boolean-negation': false,
-        'camel-case-expansion': false,
-      },
-    })
-    const args: string[] = Object.entries(flags).flatMap(([key, value]) => {
-      if (typeof value === 'string') {
-        return [`--${key}`, value]
-      }
+    let words: string[]
+    try {
+      words = parseLine(input)
+    } catch (error: unknown) {
+      this.refuseLine(error instanceof Error ? error.message : String(error))
+      return
+    }
 
-      return [`--${key}`]
-    }).concat(positionalArgs.map(String))
+    const [command = '', ...args] = words
 
     if (command === 'exit') {
-      this.historyStream?.close()
+      // process.exit skips readline's close event, which saves the set values.
+      this.saveSetValues()
+      await this.storage.endHistory()
       // eslint-disable-next-line unicorn/no-process-exit
       process.exit(0)
     }
 
     if (command === 'history') {
-      process.stdout.write(this.history.join('\n'))
+      // Oldest first, as a shell prints it. The storage keeps the newest first, as readline does.
+      process.stdout.write([...this.storage.history].reverse().join('\n') + '\n')
       this.rl.prompt()
       return
     }
 
     if (command === 'set' || command === 'unset') {
-      this.updateFlagsByName(command, args, false)
+      this.updateFlagsByName(command, args)
       this.rl.prompt()
       return
     }
 
-    const cmd = this.config.findCommand(String(command))
+    const cmd = this.config.findCommand(command)
 
     if (!cmd) {
-      console.error(`"${command}" is not a valid command`)
-      this.rl.prompt()
+      const hint = command.startsWith('-') ? ' The command name must come first, for example: apps:info --app myapp' : ''
+      this.refuseLine(`"${command}" is not a valid command.${hint}`)
       return
     }
 
     try {
-      const {flags} = cmd
-      for (const [key, value] of this.setValues) {
-        if (Reflect.has(flags, key)) {
-          args.push(`--${key}`, value)
-        }
-      }
+      // Values from `set` go after the user's flags and before any `--`. After `--` they would be
+      // positionals, and before the user's positionals a `multiple` flag would take them as values.
+      // A value is skipped when the user passed the flag, which oclif would reject as a duplicate.
+      const scanned = scanArgs(args, cmd.flags)
+      const setArgs = [...this.setValues]
+        .filter(([key]) => Object.hasOwn(cmd.flags, key) && !scanned.flags.includes(key))
+        .flatMap(([key, value]) => [`--${key}`, value])
+      const argv = [command, ...args.slice(0, scanned.end), ...setArgs, ...args.slice(scanned.end)]
 
       // Any commands that prompt the user will cause
       // the REPL to enter an invalid state. We need
@@ -142,16 +97,16 @@ export class HerokuRepl {
 
       this.rl.close()
       this.rl.off('line', this.processLine)
-      if (mcpMode) {
+      if (this.mcpMode) {
         process.stdout.write('<<<BEGIN RESULTS>>>\n')
       }
 
       process.argv.length = 2
-      process.argv.push(String(command), ...args.filter(Boolean))
-      await run([String(command), ...args.filter(Boolean)], this.config)
+      process.argv.push(...argv)
+      await this.runArgv(argv)
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error)
-      if (mcpMode) {
+      if (this.mcpMode) {
         process.stderr.write(`<<<ERROR>>>\n${errorMessage}\n<<<END ERROR>>>\n`)
       } else {
         console.error(errorMessage)
@@ -161,7 +116,7 @@ export class HerokuRepl {
         process.stdin.setRawMode(true)
       }
 
-      if (mcpMode) {
+      if (this.mcpMode) {
         process.stdout.write('<<<END RESULTS>>>\n')
       }
 
@@ -180,6 +135,10 @@ export class HerokuRepl {
    * the 'set' and 'unset' command
    */
   private setValues = new Map<string, string>()
+  /**
+   * The history and state files
+   */
+  private storage: ReplStorage
 
   /**
    * Constructs a new instance of the HerokuRepl class.
@@ -187,6 +146,16 @@ export class HerokuRepl {
    * @param {Config} config The oclif core config object
    */
   constructor(config: Config) {
+    this.completer = new ReplCompleter(config, this.setValues)
+    this.storage = new ReplStorage(config.dataDir)
+    // The files are read once. The readline interface is recreated after every command.
+    this.storage.loadHistory()
+    // Values saved by `set` in an interactive session would otherwise be added to every MCP tool
+    // call that leaves the flag out, for example running it against an app the user set earlier.
+    if (!this.mcpMode) {
+      this.loadState()
+    }
+
     this.createInterface()
     this.config = config
   }
@@ -198,27 +167,17 @@ export class HerokuRepl {
    */
   close() {
     this.rl.close()
-    this.historyStream?.close()
-  }
-
-  protected fsCreateWriteStream(path: string, options: any): fs.WriteStream {
-    return fs.createWriteStream(path, options)
+    this.storage.closeHistory()
   }
 
   /**
-   * Wrapper methods for file system operations to enable testing
+   * Runs a command line through oclif. A method so tests can see the argv it receives.
+   *
+   * @param {string[]} argv the command name followed by its arguments
+   * @returns {Promise<void>} a promise that resolves when the command has finished
    */
-  protected fsExistsSync(path: string): boolean {
-    return fs.existsSync(path)
-  }
-
-  // eslint-disable-next-line no-undef
-  protected fsReadFileSync(path: string, encoding: BufferEncoding): string {
-    return fs.readFileSync(path, encoding)
-  }
-
-  protected fsWriteFileSync(path: string, data: string): void {
-    fs.writeFileSync(path, data, 'utf8')
+  protected async runArgv(argv: string[]): Promise<void> {
+    await run(argv, this.config)
   }
 
   /**
@@ -231,447 +190,76 @@ export class HerokuRepl {
   }
 
   /**
-   * Build completions for a command.
-   * The completions are based on the
-   * metadata for the command and the
-   * user input.
-   *
-   * @param {Record<string, unknown>} commandMeta the metadata for the command
-   * @param {string[]} flagsOrArgs the flags or args for the command
-   * @param {string} line the current line
-   * @returns {Promise<[string[], string]>} the completions and the current input
-   */
-  private async buildCompletions(commandMeta: any, flagsOrArgs: string[] = [], line = ''): Promise<[string[], string]> {
-    const {args, flags} = commandMeta
-    const {optionalInputs: optionalFlags, requiredInputs: requiredFlags} = this.collectInputsFromManifest(flags)
-    const {optionalInputs: optionalArgs, requiredInputs: requiredArgs} = this.collectInputsFromManifest(args)
-
-    const {_: userArgs, ...userFlags} = yargs(flagsOrArgs, {
-      configuration: {
-        'boolean-negation': false,
-        'camel-case-expansion': false,
-      },
-    })
-    const userArgsStrings = Array.isArray(userArgs) ? userArgs.map(String) : []
-    // eslint-disable-next-line unicorn/prefer-at
-    const current = flagsOrArgs[flagsOrArgs.length - 1] ?? ''
-
-    // Order of precedence:
-    // 1. Required flags
-    // 2. Required args
-    // 3. Optional flags
-    // 4. Optional args
-    // 5. End of line
-    // Flags *must* occur first since they may influence
-    // the completions for args.
-    return await this.getCompletionsForFlag(line, current, requiredFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, requiredArgs, userArgsStrings)
-      || await this.getCompletionsForFlag(line, current, optionalFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, optionalArgs, userArgsStrings)
-      || this.getCompletionsForEndOfLine(line, flags, userFlags)
-  }
-
-  /**
-   * Get completions for a command.
-   * The completions are based on the
-   * metadata for the command and the
-   * user input.
-   *
-   * @param {[string, string]} parts the parts for a line to get completions for
-   * @returns {[string[], string]} the completions and the current input
-   */
-  private async buildSetCompletions(parts: string[]): Promise<[string[], string]> {
-    const [name, current] = parts
-    if (parts.length > 0 && completionCommandByName.has(name)) {
-      return [await this.getCompletion(name, current), current]
-    }
-
-    // Critical to completions operating as expected;
-    // the completions must be filtered to omit keys
-    // that do not match our name (if a name exists).
-    const completions = [...completionCommandByName.keys()]
-      .filter(c => !name || c.startsWith(name))
-
-    return [completions, name ?? current]
-  }
-
-  /**
-   * Capture stdout by deflecting it to a
-   * trap function and returning the output.
-   *
-   * This is useful for silently capturing the output
-   * of a command that normally prints to stdout.
-   *
-   * @param {CallableFunction} fn the function to capture stdout for
-   * @returns {Promise<string>} the output from stdout
-   */
-  private async captureStdout(fn: () => Promise<void>): Promise<string> {
-    const output: string[] = []
-    const originalWrite = process.stdout.write
-    // Replace stdout.write temporarily
-    process.stdout.write = chunk => {
-      output.push(typeof chunk === 'string' ? chunk : chunk.toString())
-      return true
-    }
-
-    try {
-      await fn()
-      return output.join('')
-    } finally {
-      // Restore original stdout
-      process.stdout.write = originalWrite
-    }
-  }
-
-  /**
-   * Collect inputs from the command manifest and sorts
-   * them by type and then by required status.
-   *
-   * @param {Record<string, unknown>} commandMeta the metadata from the command manifest
-   * @returns {{requiredInputs: {long: string, short: string}[], optionalInputs: {long: string, short: string}[]}} the inputs from the command manifest
-   */
-  private collectInputsFromManifest(commandMeta: any): {optionalInputs: Array<{long: string; short: string}>; requiredInputs: Array<{long: string; short: string}>;} {
-    const requiredInputs: Array<{long: string; short: string}> = []
-    const optionalInputs: Array<{long: string; short: string}> = []
-
-    // Prioritize options over booleans
-    const keysByType = Object.keys(commandMeta).sort((a, b) => {
-      const {type: aType} = commandMeta[a]
-      const {type: bType} = commandMeta[b]
-      if (aType === bType) {
-        return 0
-      }
-
-      if (aType === 'option') {
-        return -1
-      }
-
-      if (bType === 'option') {
-        return 1
-      }
-
-      return 0
-    })
-    const includedFlags = new Set()
-    for (const key of keysByType) {
-      const {char: short, name: long, required: isRequired} = commandMeta[key]
-      if (includedFlags.has(long)) {
-        continue
-      }
-
-      includedFlags.add(long)
-      if (isRequired) {
-        requiredInputs.push({long, short})
-        continue
-      }
-
-      optionalInputs.push({long, short})
-    }
-
-    // Prioritize required inputs
-    // over optional inputs
-    // required inputs are sorted
-    // alphabetically. optional
-    // inputs are sorted alphabetically
-    // and then pushed to the end of
-    // the list.
-    requiredInputs.sort((a, b) => {
-      if (a.long < b.long) {
-        return -1
-      }
-
-      if (a.long > b.long) {
-        return 1
-      }
-
-      return 0
-    })
-
-    return {optionalInputs, requiredInputs}
-  }
-
-  /**
    * Creates a new readline interface.
    *
    * @returns {readline.Interface} the readline interface
    */
   private createInterface() {
     this.rl = readline.createInterface({
-      completer: async (line: string): Promise<[string[], string]> => {
-        if (mcpMode) {
-          return [[], line]
-        }
-
-        // Use shell-quote to tokenize the line for robust parsing
-        const tokens = shellQuote.parse(line)
-        const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
-        const [command = '', ...parts] = stringTokens
-        if (command === 'set') {
-          return this.buildSetCompletions(parts)
-        }
-
-        const commandMeta = this.config.findCommand(command)
-        if (!commandMeta) {
-          const matches = this.config.commands.filter(({id}: any) => id.startsWith(command))
-          return [matches.map(({id}: any) => id).sort(), line]
-        }
-
-        return this.buildCompletions(commandMeta, parts, line)
-      },
+      // The MCP server sends whole lines, so there is nothing to complete.
+      ...(this.mcpMode ? {} : {completer: (line: string) => this.completer.complete(line)}),
       historySize: maxHistory,
       input: process.stdin,
       output: process.stdout,
-      prompt: 'heroku > ',
+      prompt: this.setValues.has('app') ? `${this.setValues.get('app')} > ` : 'heroku > ',
       removeHistoryDuplicates: true,
     })
-    this.prepareHistory()
-    this.loadState()
+    this.storage.openHistory()
 
     // @ts-expect-error history exists at runtime but not in types
-    this.rl.history.push(...this.history)
+    this.rl.history.push(...this.storage.history)
     this.rl.on('line', this.processLine)
     this.rl.once('close', () => {
-      this.historyStream?.close()
-      this.fsWriteFileSync(stateFile, JSON.stringify(Object.fromEntries(this.setValues)))
+      this.storage.closeHistory()
+      this.saveSetValues()
     })
     this.rl.prompt()
   }
 
   /**
-   * Get completions for a flag.
-   *
-   * @param {string} flag the flag to get the completion for
-   * @param {string} startsWith the string to match against
-   * @returns {Promise<[string[]]>} the completions
-   */
-  private async getCompletion(flag: string, startsWith: string): Promise<string[]> {
-    // attempt to retrieve the options from the
-    // Heroku API. If the options have already
-    // been retrieved, they will be cached.
-    if (completionCommandByName.has(flag)) {
-      let result: any[] = []
-      if (completionResultsByName.has(flag)) {
-        result = completionResultsByName.get(flag)
-      }
-
-      if (!result || result.length === 0) {
-        const [command, args] = completionCommandByName.get(flag)!
-        const commandStr = Array.isArray(command) ? command[0] : command
-        const argsArray = Array.isArray(args) ? args : [args]
-        const completionsStr = await this.captureStdout(() => this.config.runCommand(commandStr, argsArray as any)) ?? '[]'
-        result = JSON.parse(stripVTControlCharacters(completionsStr))
-        completionResultsByName.set(flag, result)
-      }
-
-      const matched = result
-        .map((obj: any) => obj.name ?? obj.id)
-        .filter((name: string) => !startsWith || name.startsWith(startsWith))
-        .sort()
-
-      return matched
-    }
-
-    return []
-  }
-
-  /**
-   * Get completions for an arg.
-   *
-   * @param {string} current the current input
-   * @param {({long: string}[])} args the args for the command
-   * @param {string[]} userArgs the args that have already been used
-   * @returns {Promise<[string[], string] | null>} the completions and the current input
-   */
-  private async getCompletionsForArg(current: string, args: Array<{long: string}> = [], userArgs: string[] = []): Promise<[string[], string] | null> {
-    if (userArgs.length <= args.length) {
-      const arg = args[userArgs.length]
-      if (arg) {
-        const {long} = arg
-        if (completionCommandByName.has(long)) {
-          const completions = await this.getCompletion(long, current)
-          if (completions.length > 0) {
-            return [completions, current]
-          }
-        }
-
-        return [[`<${long}>`], current]
-      }
-    }
-
-    return null
-  }
-
-  /**
-   * Get completions for the end of the line.
-   *
-   * @param {string} line the current line
-   * @param {Record<string, unknown>} flags the flags for the command
-   * @param {Record<string, unknown>} userFlags the flags that have already been used
-   * @returns {[string[], string]} the completions and the current input
-   */
-  private getCompletionsForEndOfLine(line: string, flags: any, userFlags: any): [string[], string] {
-    const flagKeys = Object.keys(userFlags)
-    // If there are no more flags to complete,
-    // return an empty array.
-    return flagKeys.length < Object.keys(flags).length ? [[line.endsWith(' ') ? '--' : ' --'], ''] : [[], '']
-  }
-
-  /**
-   * Get completions for a flag or flag value.
-   *
-   * @param {string} line the current line
-   * @param {string} current the current input
-   * @param {string[]} flags the flags for the command
-   * @param {string[]} userFlags the flags that have already been used
-   * @param {Record<string, unknown>} commandMeta the metadata for the command
-   * @returns {Promise<[string[], string]>} the completions and the current input
-   */
-  private async getCompletionsForFlag(line: string, current: string, flags: any, userFlags: any, commandMeta: any): Promise<[string[], string] | null> {
-    const commandMetaWithCharKeys = {...commandMeta}
-    // make sure the commandMeta also contains keys for char fields
-    for (const key of Object.keys(commandMeta.flags)) {
-      const flag = commandMeta.flags[key]
-      if (flag.char) {
-        commandMetaWithCharKeys.flags[flag.char] = flag
-      }
-    }
-
-    // flag completion for long and short flags.
-    // flags that have already been used are
-    // not included in the completions.
-    const isFlag = current.startsWith('-')
-    const isLongFlag = current.startsWith('--')
-    if (isFlag) {
-      const rawFlag = isLongFlag ? current.slice(2) : current.slice(1)
-      const prop = isLongFlag ? 'long' : 'short'
-      const matched = flags
-        .filter((flag: any) => !Reflect.has(userFlags, flag.short) && !Reflect.has(userFlags, flag.long)
-          && (!rawFlag || flag[prop]?.startsWith(rawFlag)))
-        .map((f: any) => isLongFlag ? f.long : f.short)
-        .filter(Boolean)
-
-      if (matched?.length > 0) {
-        return [matched, rawFlag]
-      }
-    }
-
-    // Does the flag have a value or is it
-    // expected to have a value?
-    const flagKeys = Object.keys(userFlags)
-    // eslint-disable-next-line unicorn/prefer-at
-    const flag = flagKeys[flagKeys.length - 1]
-    const isBooleanFlag = commandMetaWithCharKeys.flags[flag]?.type === 'boolean'
-    if (this.isFlagValueComplete(line) || isBooleanFlag || current === '--' || current === '-') {
-      return null
-    }
-
-    const {name, options, type} = commandMetaWithCharKeys.flags[flag] ?? {}
-    // Options are defined in the metadata
-    // for the command. If the flag has options
-    // defined, we will attempt to complete
-    // based on the options.
-    if (type === 'option') {
-      if (options?.length > 0) {
-        const optionComplete = options.includes(current)
-        const matched = options.filter((o: string) => o.startsWith(current))
-
-        if (!optionComplete) {
-          return matched.length > 0 ? [matched, current] : [options, current]
-        }
-      }
-
-      return [await this.getCompletion(name, isFlag ? '' : current), current]
-    }
-
-    return null
-  }
-
-  private isFlagValueComplete(input: string): boolean {
-    const tokens = shellQuote.parse(input.trim())
-    const len = tokens.length
-    if (len === 0) {
-      return false
-    }
-
-    const lastToken = tokens[len - 1]
-
-    // "-" or "--" means the flag name is absent
-    if (lastToken === '-' || lastToken === '--') {
-      return false
-    }
-
-    // back up to the last flag and store the index
-    let lastFlagIndex = -1
-    for (let i = len - 1; i >= 0; i--) {
-      const token = tokens[i]
-      if (typeof token === 'string' && token.startsWith('-')) {
-        lastFlagIndex = i
-        break
-      }
-    }
-
-    // No flag, nothing to complete
-    if (lastFlagIndex === -1) {
-      return true
-    }
-
-    // If the last flag is the last token
-    // e.g., "run hello.sh --app"
-    if (lastFlagIndex === len - 1) {
-      return false
-    }
-
-    // If the last flag has a value
-    if (lastFlagIndex === len - 2) {
-      // e.g., "run hello.sh --app heroku-vscode "
-      // If input ends with whitespace assume the value is complete
-      return /\s$/.test(input)
-    }
-
-    // If the last flag is followed by more than one value, treat as complete
-    // since the last value is likely to be an argument
-    return true
-  }
-
-  /**
-   * Loads the previous session state from the state file.
+   * Loads the values saved by `set` in a previous session.
    * @returns {void}
    */
   private loadState() {
-    if (this.fsExistsSync(stateFile)) {
-      try {
-        const state = JSON.parse(this.fsReadFileSync(stateFile, 'utf8'))
-        for (const [key, value] of Object.entries(state)) {
-          this.updateFlagsByName('set', [key, String(value)], true)
+    const state = this.storage.readSetValues()
+    if (state) {
+      for (const [key, value] of Object.entries(state)) {
+        if (key && value) {
+          this.setValues.set(key, String(value))
         }
-
-        process.stdout.write('session restored')
-      } catch {
-        // noop
       }
+
+      process.stdout.write('session restored\n')
     }
   }
 
   /**
-   * Prepares the REPL history by loading
-   * the previous history from the history file
-   * and opening a write stream for new entries.
+   * Reports a line that can't be run and shows the prompt again. In MCP mode the error goes
+   * between the result markers, because the MCP server waits for the end marker.
    *
-   * @returns {Promise<void>} a promise that resolves when the history has been loaded
+   * @param {string} message the reason the line wasn't run
+   * @returns {void}
    */
-  private prepareHistory(): void {
-    this.historyStream = this.fsCreateWriteStream(historyFile, {
-      encoding: 'utf8',
-      flags: 'a',
-    })
+  private refuseLine(message: string): void {
+    if (this.mcpMode) {
+      process.stdout.write('<<<BEGIN RESULTS>>>\n')
+      process.stderr.write(`<<<ERROR>>>\n${message}\n<<<END ERROR>>>\n`)
+      process.stdout.write('<<<END RESULTS>>>\n')
+    } else {
+      console.error(message)
+    }
 
-    // Load existing history first
-    if (this.fsExistsSync(historyFile)) {
-      const lines = this.fsReadFileSync(historyFile, 'utf8')
-        .split('\n')
-        .filter(line => line.trim())
-        .reverse()
-      this.history = lines.slice(0, maxHistory)
+    this.rl.prompt()
+  }
+
+  /**
+   * Saves the values set by `set` for the next session, except in MCP mode, which doesn't use them.
+   *
+   * @returns {void}
+   */
+  private saveSetValues(): void {
+    if (!this.mcpMode) {
+      this.storage.writeSetValues(this.setValues)
     }
   }
 
@@ -680,18 +268,14 @@ export class HerokuRepl {
    *
    * @param {'set'|'unset'} command either 'set' or 'unset'
    * @param {string[]} args an array of arg names
-   * @param {boolean} omitConfirmation when false. no confirmation is printed to stdout
    * @returns {void}
    */
-  private updateFlagsByName(command: 'set' | 'unset', args: string[], omitConfirmation: boolean): void {
+  private updateFlagsByName(command: 'set' | 'unset', args: string[]): void {
     if (command === 'set') {
       const [key, value] = args
       if (key && value) {
         this.setValues.set(key, value)
-
-        if (!omitConfirmation) {
-          process.stdout.write(`setting --${key} to ${value}\n`)
-        }
+        process.stdout.write(`setting --${key} to ${value}\n`)
 
         if (key === 'app') {
           this.rl.setPrompt(`${value} > `)
@@ -715,10 +299,7 @@ export class HerokuRepl {
 
     if (command === 'unset') {
       const [key] = args
-
-      if (!omitConfirmation) {
-        process.stdout.write(`unsetting --${key}\n`)
-      }
+      process.stdout.write(`unsetting --${key}\n`)
 
       this.setValues.delete(key)
       if (key === 'app') {

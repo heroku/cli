@@ -2,6 +2,17 @@ import * as Heroku from '@heroku-cli/schema'
 import {hux} from '@heroku/heroku-cli-util'
 import {addSeconds, formatDistanceToNow} from 'date-fns'
 
+import formatDate from '../certs/format-date.js'
+
+// expires_in is the seconds left when the API responded. It's null for a token that doesn't expire and
+// missing when there's no access token, as with OAuth app grants.
+export function formatExpiry(expiresIn?: null | number): string | undefined {
+  if (expiresIn === null || expiresIn === undefined) return undefined
+  if (expiresIn <= 0) return 'expired'
+  const date = addSeconds(new Date(), expiresIn)
+  return `${formatDate(date.toISOString())} (in ${formatDistanceToNow(date)})`
+}
+
 export function display(auth: Heroku.OAuthAuthorization) {
   interface StyledObject {
     Client?: string;
@@ -29,13 +40,11 @@ export function display(auth: Heroku.OAuthAuthorization) {
   if (auth.access_token) {
     obj.Token = auth.access_token.token
     if (auth.updated_at) {
-      obj['Updated at'] = `${addSeconds(new Date(auth.updated_at), 0)} (${formatDistanceToNow(new Date(auth.updated_at))} ago)`
+      obj['Updated at'] = `${formatDate(auth.updated_at)} (${formatDistanceToNow(new Date(auth.updated_at))} ago)`
     }
 
-    if (auth.access_token.expires_in) {
-      const date = addSeconds(new Date(), auth.access_token.expires_in)
-      obj['Expires at'] = `${date} (in ${formatDistanceToNow(date)})`
-    }
+    const expiry = formatExpiry(auth.access_token.expires_in)
+    if (expiry) obj['Expires at'] = expiry
   }
 
   hux.styledObject(obj, [

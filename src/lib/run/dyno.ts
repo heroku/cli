@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import {APIClient, type IOptions} from '@heroku-cli/command'
 import {type Notification, notify} from '@heroku-cli/notifications'
-import {Dyno as APIDyno} from '@heroku-cli/schema'
+import {Dyno as APIDyno, type App, type Formation} from '@heroku-cli/schema'
 import * as color from '@heroku/heroku-cli-util/color'
 import {HTTP, HTTPError} from '@heroku/http-call'
 import {ux} from '@oclif/core/ux'
@@ -18,6 +18,8 @@ import {URL} from 'node:url'
 import {buildEnvFromFlag} from './helpers.js'
 
 const debug = debugFactory('heroku:run')
+// Single-quote a string for a POSIX shell.
+const shellQuote = (s: string) => `'${s.replaceAll("'", String.raw`'\''`)}'`
 const wait = (ms: number) => new Promise<void>(resolve => {
   setTimeout(() => resolve(), ms)
 })
@@ -36,6 +38,8 @@ export interface DynoOpts {
   notify?: boolean
   showStatus?: boolean
   size?: string
+  // The app's stack name, if the caller has already looked it up. Used with exit-code.
+  stack?: string
   type?: string
 }
 
@@ -74,6 +78,47 @@ export default class Dyno extends Duplex {
     return this.uri
       ? (this.uri.protocol === 'http:' || this.uri.protocol === 'https:')
       : undefined
+  }
+
+  // With --exit-code, append an echo of the exit status that _readData looks for.
+  // The sh -c wrapping below works around runtime behavior on container apps (heroku/cli#1624).
+  // Remove it once the runtime runs one-off commands under a shell or reports the exit status itself.
+  async _buildCommand(): Promise<string> {
+    if (!this.opts['exit-code']) return this.opts.command
+    // Keep a space before `;` so the first token stays a bare process type the runtime can resolve.
+    const command = `${this.opts.command} ; echo "\uFFFF heroku-command-exit-status: $?"`
+    if (this.opts.dyno) return command
+
+    // On container apps whose image has an exec-form ENTRYPOINT, the runtime doesn't use a
+    // shell: it splits the command into words and passes them to the ENTRYPOINT, so `;` and
+    // `$?` would break. Run the command under `sh -c` instead, unless its first word is a
+    // process type, which the runtime resolves to the process's own command.
+    // A failed lookup doesn't stop the run: the command is sent unwrapped, as before. Wrapping
+    // without the formation could turn a process type into `sh -c 'worker …'`, which can't run.
+    const stack = this.opts.stack ?? await this.heroku.get<App>(`/apps/${this.opts.app}`).then(
+      ({body}) => body.stack?.name,
+      (error: unknown): undefined => {
+        debug('exit-code: app lookup failed, not wrapping the command: %O', error)
+      },
+    )
+    if (stack !== 'container') return command
+
+    const processTypes: Array<string | undefined> | undefined = await this.heroku.get<Formation[]>(`/apps/${this.opts.app}/formation`).then(
+      ({body}) => body.map(f => f.type),
+      (error: unknown): undefined => {
+        debug('exit-code: formation lookup failed, not wrapping the command: %O', error)
+      },
+    )
+    if (!processTypes) return command
+    // A plain whitespace split, not shell parsing: a quoted first word or `VAR=x cmd` won't match.
+    const firstWord = this.opts.command.trim().split(/\s+/)[0]
+    if (processTypes.includes(firstWord)) {
+      debug('exit-code: %s is a process type, not wrapping the command', firstWord)
+      return command
+    }
+
+    debug('exit-code: container app, wrapping the command in sh -c')
+    return `sh -c ${shellQuote(command)}`
   }
 
   _connect() {
@@ -125,9 +170,8 @@ export default class Dyno extends Duplex {
     })
   }
 
-  async _doStart(retries = 2): Promise<HTTP<unknown> | undefined> {
-    // Keep a space before `;` so the first token stays a bare process type the runtime can resolve.
-    const command = this.opts['exit-code'] ? `${this.opts.command} ; echo "\uFFFF heroku-command-exit-status: $?"` : this.opts.command
+  async _doStart(retries = 2, command?: string): Promise<HTTP<unknown> | undefined> {
+    command ??= await this._buildCommand()
 
     try {
       const dyno = await this.heroku.post(this.opts.dyno ? `/apps/${this.opts.app}/dynos/${this.opts.dyno}` : `/apps/${this.opts.app}/dynos`, {
@@ -170,7 +214,7 @@ export default class Dyno extends Duplex {
       // one-off dyno. No pause between attempts since this is
       // typically a very short-lived condition.
       if (error.statusCode === 409 && retries > 0) {
-        return this._doStart(retries - 1)
+        return this._doStart(retries - 1, command)
       }
 
       throw error
@@ -419,7 +463,7 @@ export default class Dyno extends Duplex {
       c.on('close', () => {
         debug('dyno connection close')
         if (this.opts['exit-code']) {
-          this.reject!('No exit code returned')
+          this.reject!(new Error('No exit code returned'))
         } else {
           this.resolve!()
         }
