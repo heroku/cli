@@ -138,7 +138,7 @@ export class HerokuRepl {
   /**
    * The history and state files
    */
-  private storage = new ReplStorage()
+  private storage: ReplStorage
 
   /**
    * Constructs a new instance of the HerokuRepl class.
@@ -147,6 +147,7 @@ export class HerokuRepl {
    */
   constructor(config: Config) {
     this.completer = new ReplCompleter(config, this.setValues)
+    this.storage = new ReplStorage(config.dataDir)
     // The files are read once. The readline interface is recreated after every command.
     this.storage.loadHistory()
     // Values saved by `set` in an interactive session would otherwise be added to every MCP tool

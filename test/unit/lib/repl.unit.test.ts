@@ -2,7 +2,6 @@ import {
   Args, Config, Flags, Parser,
 } from '@oclif/core'
 import {expect} from 'chai'
-import * as os from 'node:os'
 import path from 'node:path'
 import {restore, type SinonStub, stub} from 'sinon'
 
@@ -10,7 +9,10 @@ import {HerokuRepl} from '../../../src/lib/repl.js'
 import {ReplCompleter} from '../../../src/lib/repl/completions.js'
 import {ReplStorage} from '../../../src/lib/repl/storage.js'
 
-const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
+// The files in the CLI's data directory. Every test stubs the file system.
+const dataDir = path.join('/fake', 'data')
+const historyFile = path.join(dataDir, 'repl_history')
+const stateFile = path.join(dataDir, 'repl_state.json')
 
 /** Runs fn with HEROKU_MCP_MODE=true. The REPL reads it when it is constructed. */
 async function withMcpMode<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -43,6 +45,7 @@ describe('HerokuRepl', function () {
     // Create a minimal config mock
     config = {
       commands: [],
+      dataDir,
       findCommand: stub().returns(null),
       root: '/fake/root',
       runCommand: stub().resolves(),
@@ -95,8 +98,6 @@ describe('HerokuRepl', function () {
 
     it('should restore state from file if it exists', function () {
       const stateContent = '{"app":"test-app","team":"test-team"}'
-      const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
-      const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
 
       const fsExistsStub = fsExists
       fsExistsStub.withArgs(historyFile).returns(false)
@@ -125,9 +126,6 @@ describe('HerokuRepl', function () {
     })
 
     it('should handle corrupted state file gracefully', function () {
-      const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
-      const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
-
       const fsExistsStub = fsExists
       fsExistsStub.withArgs(historyFile).returns(false)
       fsExistsStub.withArgs(stateFile).returns(true)
@@ -143,7 +141,6 @@ describe('HerokuRepl', function () {
 
   // The readline interface is recreated after every command. The files used to be re-read each time.
   it('reads the files once, and keeps history order and the set app across commands', async function () {
-    const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
     fsExists.returns(true)
     const fsReadStub = fsRead
     fsReadStub.withArgs(historyFile).returns('older\nold\n')
@@ -223,7 +220,7 @@ describe('HerokuRepl', function () {
     beforeEach(function () {
       stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
       stub(ReplStorage.prototype, 'loadHistory')
-      stub(ReplStorage.prototype, 'readSetValues').returns(undefined)
+      stub(ReplStorage.prototype, 'readSetValues')
     })
 
     // Lines written to the history stream were lost when process.exit ran before it flushed.
@@ -302,6 +299,7 @@ describe('HerokuRepl', function () {
 
       config = {
         commands: [],
+        dataDir,
         findCommand: stub().returns({flags: {}, id: 'apps:info'}),
         root: '/fake/root',
         runCommand: stub().resolves(),
@@ -340,7 +338,7 @@ describe('HerokuRepl', function () {
       originalArgv = [...process.argv]
       runArgv = stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
       stub(ReplStorage.prototype, 'loadHistory')
-      stub(ReplStorage.prototype, 'readSetValues').returns(undefined)
+      stub(ReplStorage.prototype, 'readSetValues')
       stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
         rl = {
           close: stub(), history: [], off: stub(), on: stub(), once: stub(), prompt: stub(), setPrompt: stub(), write: stub(),
@@ -349,6 +347,7 @@ describe('HerokuRepl', function () {
       })
       config = {
         commands: Object.values(commands),
+        dataDir,
         findCommand: (id: string) => commands[id],
         root: '/fake/root',
         runCommand: stub().resolves(),
