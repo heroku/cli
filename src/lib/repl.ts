@@ -9,13 +9,13 @@ import path from 'node:path'
 import * as readline from 'node:readline/promises'
 import {stripVTControlCharacters} from 'node:util'
 import * as shellQuote from 'shell-quote'
-import yargs from 'yargs-parser'
+
+import {parseLine, scanArgs} from './repl/argv.js'
 
 const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
 const stateFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_state')
 
 const maxHistory = 1000
-const mcpMode = process.env.HEROKU_MCP_MODE === 'true'
 /**
  * Map of commands used to provide completion
  * data. The key is the flag or arg name to
@@ -51,34 +51,6 @@ const completionCommandByName = new Map([
  */
 const completionResultsByName = new Map()
 
-/**
- * Splits a REPL line into argv the way a shell would, and passes the words to oclif unchanged.
- * Rebuilding them from a yargs-parser result dropped `--` (so a quoted positional such as
- * '--addons=x' was read as a flag), numeric and empty flag values, repeated flags and short flags.
- *
- * @param {string} input the line typed at the prompt
- * @returns {string[]} the command name followed by its arguments
- */
-export function parseLine(input: string): string[] {
-  return shellQuote.parse(input).filter((t): t is string => typeof t === 'string')
-}
-
-/**
- * Whether argv passes a flag, by name (`--app x`, `--app=x`) or character (`-a x`, `-ax`).
- * Arguments after `--` are positional, so they don't count.
- *
- * @param {string[]} argv the arguments after the command name
- * @param {string} name the flag name
- * @param {string} [char] the flag's single-character alias
- * @returns {boolean} whether the flag is present
- */
-export function hasFlag(argv: string[], name: string, char?: string): boolean {
-  const end = argv.indexOf('--')
-  return (end === -1 ? argv : argv.slice(0, end)).some(arg => arg === `--${name}`
-    || arg.startsWith(`--${name}=`)
-    || (char !== undefined && !arg.startsWith('--') && arg.startsWith(`-${char}`)))
-}
-
 export class HerokuRepl {
   /**
    * The OClif config object containing
@@ -95,6 +67,10 @@ export class HerokuRepl {
    */
   private historyStream: fs.WriteStream | undefined
   /**
+   * Whether the REPL is driven by the Heroku MCP server, which reads results between markers
+   */
+  private readonly mcpMode = process.env.HEROKU_MCP_MODE === 'true'
+  /**
    * Processes the line received from the terminal stdin
    *
    * @param {string} input the line to process
@@ -109,7 +85,15 @@ export class HerokuRepl {
     this.history.push(input)
     this.historyStream?.write(input + '\n')
 
-    const [command = '', ...args] = parseLine(input)
+    let words: string[]
+    try {
+      words = parseLine(input)
+    } catch (error: unknown) {
+      this.refuseLine(error instanceof Error ? error.message : String(error))
+      return
+    }
+
+    const [command = '', ...args] = words
 
     if (command === 'exit') {
       this.historyStream?.close()
@@ -132,18 +116,20 @@ export class HerokuRepl {
     const cmd = this.config.findCommand(command)
 
     if (!cmd) {
-      console.error(`"${command}" is not a valid command`)
-      this.rl.prompt()
+      const hint = command.startsWith('-') ? ' The command name must come first, for example: apps:info --app myapp' : ''
+      this.refuseLine(`"${command}" is not a valid command.${hint}`)
       return
     }
 
     try {
-      // Values from `set` go before the user's arguments so they can't land after `--`, and
-      // are skipped when the user passed the flag, which oclif would reject as a duplicate.
+      // Values from `set` go after the user's flags and before any `--`. After `--` they would be
+      // positionals, and before the user's positionals a `multiple` flag would take them as values.
+      // A value is skipped when the user passed the flag, which oclif would reject as a duplicate.
+      const scanned = scanArgs(args, cmd.flags)
       const setArgs = [...this.setValues]
-        .filter(([key]) => Reflect.has(cmd.flags, key) && !hasFlag(args, key, cmd.flags[key].char))
+        .filter(([key]) => Object.hasOwn(cmd.flags, key) && !scanned.flags.includes(key))
         .flatMap(([key, value]) => [`--${key}`, value])
-      const argv = [command, ...setArgs, ...args]
+      const argv = [command, ...args.slice(0, scanned.end), ...setArgs, ...args.slice(scanned.end)]
 
       // Any commands that prompt the user will cause
       // the REPL to enter an invalid state. We need
@@ -155,16 +141,16 @@ export class HerokuRepl {
 
       this.rl.close()
       this.rl.off('line', this.processLine)
-      if (mcpMode) {
+      if (this.mcpMode) {
         process.stdout.write('<<<BEGIN RESULTS>>>\n')
       }
 
       process.argv.length = 2
       process.argv.push(...argv)
-      await run(argv, this.config)
+      await this.runArgv(argv)
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error)
-      if (mcpMode) {
+      if (this.mcpMode) {
         process.stderr.write(`<<<ERROR>>>\n${errorMessage}\n<<<END ERROR>>>\n`)
       } else {
         console.error(errorMessage)
@@ -174,7 +160,7 @@ export class HerokuRepl {
         process.stdin.setRawMode(true)
       }
 
-      if (mcpMode) {
+      if (this.mcpMode) {
         process.stdout.write('<<<END RESULTS>>>\n')
       }
 
@@ -235,6 +221,16 @@ export class HerokuRepl {
   }
 
   /**
+   * Runs a command line through oclif. A method so tests can see the argv it receives.
+   *
+   * @param {string[]} argv the command name followed by its arguments
+   * @returns {Promise<void>} a promise that resolves when the command has finished
+   */
+  protected async runArgv(argv: string[]): Promise<void> {
+    await run(argv, this.config)
+  }
+
+  /**
    * Starts the REPL by showing the prompt.
    *
    * @returns {void}
@@ -259,13 +255,7 @@ export class HerokuRepl {
     const {optionalInputs: optionalFlags, requiredInputs: requiredFlags} = this.collectInputsFromManifest(flags)
     const {optionalInputs: optionalArgs, requiredInputs: requiredArgs} = this.collectInputsFromManifest(args)
 
-    const {_: userArgs, ...userFlags} = yargs(flagsOrArgs, {
-      configuration: {
-        'boolean-negation': false,
-        'camel-case-expansion': false,
-      },
-    })
-    const userArgsStrings = Array.isArray(userArgs) ? userArgs.map(String) : []
+    const {args: userArgs, flags: userFlags} = scanArgs(flagsOrArgs, flags)
     // eslint-disable-next-line unicorn/prefer-at
     const current = flagsOrArgs[flagsOrArgs.length - 1] ?? ''
 
@@ -278,9 +268,9 @@ export class HerokuRepl {
     // Flags *must* occur first since they may influence
     // the completions for args.
     return await this.getCompletionsForFlag(line, current, requiredFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, requiredArgs, userArgsStrings)
+      || await this.getCompletionsForArg(current, requiredArgs, userArgs)
       || await this.getCompletionsForFlag(line, current, optionalFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, optionalArgs, userArgsStrings)
+      || await this.getCompletionsForArg(current, optionalArgs, userArgs)
       || this.getCompletionsForEndOfLine(line, flags, userFlags)
   }
 
@@ -411,25 +401,30 @@ export class HerokuRepl {
   private createInterface() {
     this.rl = readline.createInterface({
       completer: async (line: string): Promise<[string[], string]> => {
-        if (mcpMode) {
+        if (this.mcpMode) {
           return [[], line]
         }
 
-        // Use shell-quote to tokenize the line for robust parsing
-        const tokens = shellQuote.parse(line)
-        const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
-        const [command = '', ...parts] = stringTokens
-        if (command === 'set') {
-          return this.buildSetCompletions(parts)
-        }
+        try {
+          // Use shell-quote to tokenize the line for robust parsing
+          const tokens = shellQuote.parse(line)
+          const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
+          const [command = '', ...parts] = stringTokens
+          if (command === 'set') {
+            return await this.buildSetCompletions(parts)
+          }
 
-        const commandMeta = this.config.findCommand(command)
-        if (!commandMeta) {
-          const matches = this.config.commands.filter(({id}: any) => id.startsWith(command))
-          return [matches.map(({id}: any) => id).sort(), line]
-        }
+          const commandMeta = this.config.findCommand(command)
+          if (!commandMeta) {
+            const matches = this.config.commands.filter(({id}: any) => id.startsWith(command))
+            return [matches.map(({id}: any) => id).sort(), line]
+          }
 
-        return this.buildCompletions(commandMeta, parts, line)
+          return await this.buildCompletions(commandMeta, parts, line)
+        } catch {
+          // A half-typed line can be malformed, such as an unclosed `${`. Offer nothing.
+          return [[], line]
+        }
       },
       historySize: maxHistory,
       input: process.stdin,
@@ -438,14 +433,20 @@ export class HerokuRepl {
       removeHistoryDuplicates: true,
     })
     this.prepareHistory()
-    this.loadState()
+    // Values saved by `set` in an interactive session would otherwise be added to every MCP tool
+    // call that leaves the flag out, for example running it against an app the user set earlier.
+    if (!this.mcpMode) {
+      this.loadState()
+    }
 
     // @ts-expect-error history exists at runtime but not in types
     this.rl.history.push(...this.history)
     this.rl.on('line', this.processLine)
     this.rl.once('close', () => {
       this.historyStream?.close()
-      this.fsWriteFileSync(stateFile, JSON.stringify(Object.fromEntries(this.setValues)))
+      if (!this.mcpMode) {
+        this.fsWriteFileSync(stateFile, JSON.stringify(Object.fromEntries(this.setValues)))
+      }
     })
     this.rl.prompt()
   }
@@ -519,14 +520,13 @@ export class HerokuRepl {
    *
    * @param {string} line the current line
    * @param {Record<string, unknown>} flags the flags for the command
-   * @param {Record<string, unknown>} userFlags the flags that have already been used
+   * @param {string[]} userFlags the names of the flags that have already been used
    * @returns {[string[], string]} the completions and the current input
    */
-  private getCompletionsForEndOfLine(line: string, flags: any, userFlags: any): [string[], string] {
-    const flagKeys = Object.keys(userFlags)
+  private getCompletionsForEndOfLine(line: string, flags: any, userFlags: string[]): [string[], string] {
     // If there are no more flags to complete,
     // return an empty array.
-    return flagKeys.length < Object.keys(flags).length ? [[line.endsWith(' ') ? '--' : ' --'], ''] : [[], '']
+    return new Set(userFlags).size < Object.keys(flags).length ? [[line.endsWith(' ') ? '--' : ' --'], ''] : [[], '']
   }
 
   /**
@@ -535,20 +535,11 @@ export class HerokuRepl {
    * @param {string} line the current line
    * @param {string} current the current input
    * @param {string[]} flags the flags for the command
-   * @param {string[]} userFlags the flags that have already been used
+   * @param {string[]} userFlags the names of the flags that have already been used, in order
    * @param {Record<string, unknown>} commandMeta the metadata for the command
    * @returns {Promise<[string[], string]>} the completions and the current input
    */
-  private async getCompletionsForFlag(line: string, current: string, flags: any, userFlags: any, commandMeta: any): Promise<[string[], string] | null> {
-    const commandMetaWithCharKeys = {...commandMeta}
-    // make sure the commandMeta also contains keys for char fields
-    for (const key of Object.keys(commandMeta.flags)) {
-      const flag = commandMeta.flags[key]
-      if (flag.char) {
-        commandMetaWithCharKeys.flags[flag.char] = flag
-      }
-    }
-
+  private async getCompletionsForFlag(line: string, current: string, flags: any, userFlags: string[], commandMeta: any): Promise<[string[], string] | null> {
     // flag completion for long and short flags.
     // flags that have already been used are
     // not included in the completions.
@@ -558,7 +549,7 @@ export class HerokuRepl {
       const rawFlag = isLongFlag ? current.slice(2) : current.slice(1)
       const prop = isLongFlag ? 'long' : 'short'
       const matched = flags
-        .filter((flag: any) => !Reflect.has(userFlags, flag.short) && !Reflect.has(userFlags, flag.long)
+        .filter((flag: any) => !userFlags.includes(flag.long)
           && (!rawFlag || flag[prop]?.startsWith(rawFlag)))
         .map((f: any) => isLongFlag ? f.long : f.short)
         .filter(Boolean)
@@ -570,15 +561,16 @@ export class HerokuRepl {
 
     // Does the flag have a value or is it
     // expected to have a value?
-    const flagKeys = Object.keys(userFlags)
     // eslint-disable-next-line unicorn/prefer-at
-    const flag = flagKeys[flagKeys.length - 1]
-    const isBooleanFlag = commandMetaWithCharKeys.flags[flag]?.type === 'boolean'
+    const flag = userFlags[userFlags.length - 1]
+    // Names are the command's own flag keys, or a flag it doesn't define, so look up own keys only.
+    const flagMeta = flag !== undefined && Object.hasOwn(commandMeta.flags, flag) ? commandMeta.flags[flag] : undefined
+    const isBooleanFlag = flagMeta?.type === 'boolean'
     if (this.isFlagValueComplete(line) || isBooleanFlag || current === '--' || current === '-') {
       return null
     }
 
-    const {name, options, type} = commandMetaWithCharKeys.flags[flag] ?? {}
+    const {name, options, type} = flagMeta ?? {}
     // Options are defined in the metadata
     // for the command. If the flag has options
     // defined, we will attempt to complete
@@ -686,6 +678,25 @@ export class HerokuRepl {
         .reverse()
       this.history = lines.slice(0, maxHistory)
     }
+  }
+
+  /**
+   * Reports a line that can't be run and shows the prompt again. In MCP mode the error goes
+   * between the result markers, because the MCP server waits for the end marker.
+   *
+   * @param {string} message the reason the line wasn't run
+   * @returns {void}
+   */
+  private refuseLine(message: string): void {
+    if (this.mcpMode) {
+      process.stdout.write('<<<BEGIN RESULTS>>>\n')
+      process.stderr.write(`<<<ERROR>>>\n${message}\n<<<END ERROR>>>\n`)
+      process.stdout.write('<<<END RESULTS>>>\n')
+    } else {
+      console.error(message)
+    }
+
+    this.rl.prompt()
   }
 
   /**
