@@ -49,18 +49,32 @@ type FlagDefinition = {
   type?: string
 }
 
+/** What `scanArgs` found in argv. */
+export type ScannedArgs = {
+  /** The positionals. */
+  args: string[]
+  /** The index of the `--` that ends the flags, or argv's length if there is none. */
+  end: number
+  /** The flags passed, in order. A flag the command doesn't define is listed as typed, without dashes. */
+  flags: string[]
+  /** The option flag that would take a word added at the end: one still waiting for its value, or a greedy `multiple` flag. */
+  pending?: string
+  /** The last value given to each option flag the command defines. */
+  values: Record<string, string>
+}
+
 /**
  * Reads argv the way oclif's parser does, to find which flags it passes. Flags are resolved to
- * their names through aliases, characters (including bundled ones such as `-ta`) and `--no-`, and
- * a value that looks like a flag (`--description -a`) is not mistaken for one.
+ * their names through aliases, characters (including bundled ones such as `-ta`) and `--no-`.
+ * The word after an option flag is read as its value. oclif does the same, except that it reports
+ * a missing value when that word is one of the command's flags (`--description -a`), so such a
+ * line never runs.
  *
  * @param {string[]} argv the arguments after the command name
  * @param {Record<string, FlagDefinition>} flags the command's flag definitions
- * @returns {{args: string[], end: number, flags: string[]}} the positionals; the index of the `--`
- * that ends the flags, or argv's length if there is none; and the flags passed, in order. A flag
- * the command doesn't define is listed as typed, without dashes.
+ * @returns {ScannedArgs} the positionals, flags and flag values found
  */
-export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>): {args: string[]; end: number; flags: string[]} {
+export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>): ScannedArgs {
   const byName = (name: string): string | undefined => {
     if (Object.hasOwn(flags, name)) {
       return name
@@ -81,14 +95,34 @@ export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>):
 
   const found: string[] = []
   const args: string[] = []
+  const values: Record<string, string> = {}
   // oclif gives every later non-flag word to a greedy `multiple` flag, until another option flag.
-  let greedy = false
+  let greedy: string | undefined
+  // An option flag that is the last word, still waiting for its value.
+  let waiting: string | undefined
+  // Reads an option flag's value from the rest of its word, or else from the next word, and
+  // returns the index of the last word read.
+  const readValue = (key: string, rest: string | undefined, i: number): number => {
+    if (rest !== undefined) {
+      values[key] = rest
+      return i
+    }
+
+    if (i + 1 === argv.length) {
+      waiting = key
+    } else {
+      values[key] = argv[i + 1]
+    }
+
+    return i + 1
+  }
+
   const readsValue = (key: string | undefined): key is string => {
     if (key === undefined || flags[key].type !== 'option') {
       return false
     }
 
-    greedy = Boolean(flags[key].multiple && !flags[key].multipleNonGreedy)
+    greedy = flags[key].multiple && !flags[key].multipleNonGreedy ? key : undefined
     return true
   }
 
@@ -96,7 +130,9 @@ export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>):
     const arg = argv[i]
     if (arg === '--') {
       args.push(...argv.slice(i + 1))
-      return {args, end: i, flags: found}
+      return {
+        args, end: i, flags: found, values,
+      }
     }
 
     if (arg.startsWith('--')) {
@@ -104,8 +140,8 @@ export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>):
       const name = arg.slice(2, equals === -1 ? undefined : equals)
       const key = byName(name)
       found.push(key ?? name)
-      if (readsValue(key) && equals === -1) {
-        i++
+      if (readsValue(key)) {
+        i = readValue(key, equals === -1 ? undefined : arg.slice(equals + 1), i)
       }
     } else if (arg.startsWith('-') && arg !== '-' && !(byChar(arg[1]) === undefined && /^-\d/.test(arg))) {
       // Short flags can be bundled: booleans first, then at most one flag that takes a value,
@@ -118,10 +154,8 @@ export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>):
         }
 
         if (readsValue(key)) {
-          if (j === arg.length - 1) {
-            i++
-          }
-
+          const rest = arg.slice(j + 1)
+          i = readValue(key, rest === '' ? undefined : rest.replace(/^=/, ''), i)
           break
         }
       }
@@ -130,5 +164,8 @@ export function scanArgs(argv: string[], flags: Record<string, FlagDefinition>):
     }
   }
 
-  return {args, end: argv.length, flags: found}
+  const pending = waiting ?? greedy
+  return {
+    args, end: argv.length, flags: found, values, ...(pending === undefined ? {} : {pending}),
+  }
 }
