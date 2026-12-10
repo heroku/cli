@@ -1,4 +1,5 @@
 import {Command, Config} from '@oclif/core'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import {stripVTControlCharacters} from 'node:util'
 
 import {parseLine, scanArgs} from './argv.js'
@@ -28,6 +29,63 @@ const completionCommandByName = new Map<string, [string, string[], ((result: any
   ['stack', ['apps:stacks', ['--json']]],
   ['team', ['teams', ['--json']]],
 ])
+
+/**
+ * How long a tab waits for a command that lists completion values. The command keeps running
+ * after that, so a slow one still fills the cache for the next tab.
+ */
+const FETCH_TIMEOUT_MS = 3000
+
+/** The output written by the command running in the current async context, if any. */
+const captures = new AsyncLocalStorage<string[]>()
+/** The number of commands running whose output is being captured. */
+let capturing = 0
+/** stdout's own write, while it is replaced to capture output. */
+let originalWrite: typeof process.stdout.write | undefined
+
+/**
+ * Takes the place of stdout's write while commands run for completion. A write made by one of
+ * them, in its async context, is captured for that command; any other write, such as the
+ * REPL's own, goes to stdout.
+ *
+ * @param {...any} args the arguments to stdout's write
+ * @returns {boolean} what stdout's write returns, or true for a captured write
+ */
+function captureWrite(...args: Parameters<typeof process.stdout.write>): boolean {
+  const output = captures.getStore()
+  if (!output) {
+    return originalWrite!.apply(process.stdout, args)
+  }
+
+  const [chunk] = args
+  output.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString())
+  return true
+}
+
+/**
+ * Runs a function and returns what it writes to stdout instead of printing it. Calls can overlap:
+ * each gets only its own output, and stdout's write is put back when the last one finishes.
+ *
+ * @param {CallableFunction} fn the function to capture stdout for
+ * @returns {Promise<string>} the output from stdout
+ */
+async function captureStdout(fn: () => Promise<void>): Promise<string> {
+  const output: string[] = []
+  if (capturing++ === 0) {
+    originalWrite = process.stdout.write
+    process.stdout.write = captureWrite as typeof process.stdout.write
+  }
+
+  try {
+    await captures.run(output, fn)
+    return output.join('')
+  } finally {
+    if (--capturing === 0) {
+      process.stdout.write = originalWrite!
+      originalWrite = undefined
+    }
+  }
+}
 
 /** The names whose values belong to an app, so they are listed for the app being used. */
 const appScopedNames = new Set(['addon', 'domain', 'dyno', 'release'])
@@ -61,18 +119,25 @@ function flagNames(flags: Record<string, Flag>, given: string[]): string[] {
  */
 export class ReplCompleter {
   /**
-   * Completion data by flag or arg name, and app for names that belong to one, fetched from the Heroku API.
+   * Completion data by flag or arg name, and app for names that belong to one, fetched from the
+   * Heroku API. A fetch still running is shared, so the command runs once however many tabs
+   * wait for it. A fetch that fails is dropped, so the next tab tries again.
    *
    * No attempt is made to invalidate this cache
    * but it is not preserved between sessions.
    */
-  private completionResultsByName = new Map<string, any[]>()
+  private completionResultsByName = new Map<string, Promise<any[]>>()
 
   /**
    * @param {Config} config The oclif core config object
    * @param {ReadonlyMap<string, string>} setValues the values given with `set`, such as the app
+   * @param {number} timeout how long a tab waits, in milliseconds, for a command that lists values
    */
-  constructor(private readonly config: Config, private readonly setValues: ReadonlyMap<string, string> = new Map()) {}
+  constructor(
+    private readonly config: Config,
+    private readonly setValues: ReadonlyMap<string, string> = new Map(),
+    private readonly timeout = FETCH_TIMEOUT_MS,
+  ) {}
 
   /**
    * Completes a line, for readline's completer.
@@ -151,34 +216,6 @@ export class ReplCompleter {
   }
 
   /**
-   * Capture stdout by deflecting it to a
-   * trap function and returning the output.
-   *
-   * This is useful for silently capturing the output
-   * of a command that normally prints to stdout.
-   *
-   * @param {CallableFunction} fn the function to capture stdout for
-   * @returns {Promise<string>} the output from stdout
-   */
-  private async captureStdout(fn: () => Promise<void>): Promise<string> {
-    const output: string[] = []
-    const originalWrite = process.stdout.write
-    // Replace stdout.write temporarily
-    process.stdout.write = chunk => {
-      output.push(typeof chunk === 'string' ? chunk : chunk.toString())
-      return true
-    }
-
-    try {
-      await fn()
-      return output.join('')
-    } finally {
-      // Restore original stdout
-      process.stdout.write = originalWrite
-    }
-  }
-
-  /**
    * The values a flag can take: its options, or the names from the Heroku API.
    *
    * @param {Flag} flag the flag
@@ -201,6 +238,7 @@ export class ReplCompleter {
    * @param {string} [app] the app the command is for, if known. Without it, the command that lists
    * the names finds the app itself, as it would when run.
    * @returns {Promise<string[]>} the names, sorted, or none if the name has no command to list them
+   * or it doesn't finish within the timeout
    */
   private async valuesFor(name: string, app?: string): Promise<string[]> {
     const completionCommand = completionCommandByName.get(name)
@@ -210,13 +248,27 @@ export class ReplCompleter {
 
     const forApp = appScopedNames.has(name) ? app : undefined
     const key = forApp === undefined ? name : `${name} --app ${forApp}`
-    let results = this.completionResultsByName.get(key)
-    if (!results) {
+    let fetching = this.completionResultsByName.get(key)
+    if (!fetching) {
       const [command, args] = completionCommand
       const argv = forApp === undefined ? args : [...args, '--app', forApp]
-      const output = await this.captureStdout(() => this.config.runCommand(command, argv))
-      results = JSON.parse(stripVTControlCharacters(output) || '[]') as any[]
-      this.completionResultsByName.set(key, results)
+      fetching = captureStdout(() => this.config.runCommand(command, argv))
+        .then(output => JSON.parse(stripVTControlCharacters(output) || '[]') as any[])
+      this.completionResultsByName.set(key, fetching)
+      fetching.catch(() => {
+        if (this.completionResultsByName.get(key) === fetching) {
+          this.completionResultsByName.delete(key)
+        }
+      })
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => resolve(undefined), this.timeout)
+    })
+    const results = await Promise.race([fetching, timedOut]).finally(() => clearTimeout(timer))
+    if (!results) {
+      return []
     }
 
     const value = completionCommand[2] ?? ((result: any) => result.name ?? result.id)

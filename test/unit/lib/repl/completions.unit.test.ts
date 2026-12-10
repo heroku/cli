@@ -150,6 +150,100 @@ describe('REPL completions', function () {
     expect(runs).to.deep.equal(['ps --json --app myapp', 'ps --json --app empty-app', 'apps --all --json'])
   })
 
+  describe('running commands for values', function () {
+    const sleep = (ms: number) => new Promise(resolve => {
+      setTimeout(resolve, ms)
+    })
+    const realWrite = process.stdout.write
+
+    // A completer whose commands are run by `run`, with a 30ms timeout.
+    function completerRunning(run: (id: string) => Promise<void>) {
+      const config = {
+        commands,
+        findCommand: (id: string) => commands.find(command => command.id === id),
+        async runCommand(id: string) {
+          runs.push(id)
+          await run(id)
+        },
+      } as any
+      return new ReplCompleter(config, setValues, 30)
+    }
+
+    afterEach(function () {
+      process.stdout.write = realWrite
+    })
+
+    it('gives overlapping completions their own output and puts stdout back', async function () {
+      // `apps` starts first and finishes first, which left the second completion's capture in
+      // place of stdout when each call saved and restored stdout's write on its own.
+      const overlapping = completerRunning(async id => {
+        await sleep(id === 'apps' ? 5 : 15)
+        process.stdout.write(JSON.stringify(apiResults[id][''] ?? []))
+      })
+      const [apps, teams] = await Promise.all([
+        overlapping.complete('apps:open '),
+        overlapping.complete('apps:create --team '),
+      ])
+      expect(apps).to.deep.equal([['alpha', 'beta', 'myapp'], ''])
+      expect(teams).to.deep.equal([['team-a'], ''])
+      expect(process.stdout.write).to.equal(realWrite)
+    })
+
+    it('runs a command once for completions waiting on the same names', async function () {
+      const shared = completerRunning(async id => {
+        await sleep(5)
+        process.stdout.write(JSON.stringify(apiResults[id]['']))
+      })
+      const results = await Promise.all([shared.complete('apps:open '), shared.complete('apps:open b')])
+      expect(results).to.deep.equal([[['alpha', 'beta', 'myapp'], ''], [['beta'], 'b']])
+      expect(runs).to.deep.equal(['apps'])
+    })
+
+    it('stops waiting for a command after the timeout, and passes other output through meanwhile', async function () {
+      const written: string[] = []
+      process.stdout.write = (chunk => {
+        written.push(String(chunk))
+        return true
+      }) as typeof process.stdout.write
+      let finish = () => {}
+      const stalled = completerRunning(async () => {
+        await new Promise<void>(resolve => {
+          finish = resolve
+        })
+        process.stdout.write('[{"name":"late"}]')
+      })
+
+      expect(await stalled.complete('apps:open ')).to.deep.equal([[], ''])
+      // The command is still running. The REPL's own output reaches stdout.
+      process.stdout.write('heroku > ')
+      expect(written).to.deep.equal(['heroku > '])
+
+      // When it finishes, its output is kept for the next tab rather than printed, and the
+      // command isn't run again.
+      finish()
+      await sleep(0)
+      expect(written).to.deep.equal(['heroku > '])
+      process.stdout.write = realWrite
+      expect(await stalled.complete('apps:open ')).to.deep.equal([['late'], ''])
+      expect(runs).to.deep.equal(['apps'])
+    })
+
+    it('runs a command again after it fails', async function () {
+      let calls = 0
+      const flaky = completerRunning(async id => {
+        if (calls++ === 0) {
+          throw new Error('Request timed out')
+        }
+
+        process.stdout.write(JSON.stringify(apiResults[id]['']))
+      })
+      expect(await flaky.complete('apps:open ')).to.deep.equal([[], ''])
+      expect(await flaky.complete('apps:open ')).to.deep.equal([['alpha', 'beta', 'myapp'], ''])
+      expect(runs).to.deep.equal(['apps', 'apps'])
+      expect(process.stdout.write).to.equal(realWrite)
+    })
+  })
+
   // Readline puts the matches' common prefix in place of the returned word. A result that didn't
   // fit the line changed it (`--app <tab>` became `-myapp`) or crashed the REPL (`set <tab>`).
   describe('applied by readline', function () {
