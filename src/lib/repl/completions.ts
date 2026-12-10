@@ -1,11 +1,10 @@
-import {Config} from '@oclif/core'
+import {Command, Config} from '@oclif/core'
 import {stripVTControlCharacters} from 'node:util'
 import * as shellQuote from 'shell-quote'
 
 import {scanArgs} from './argv.js'
 
-type Input = {long: string; short: string}
-type Completions = [string[], string]
+type Flag = Command.Flag.Cached
 
 /**
  * Map of commands used to provide completion
@@ -31,6 +30,25 @@ const completionCommandByName = new Map<string, [string, string[]]>([
 ])
 
 /**
+ * The flags that can still be given, as `--name` and then `-c`: flags not given yet and
+ * `multiple` flags. Required flags come first, then flags that take a value, then booleans.
+ *
+ * @param {Record<string, Flag>} flags the command's flags
+ * @param {string[]} given the names of the flags already given
+ * @returns {string[]} the flags, as they would be typed
+ */
+function flagNames(flags: Record<string, Flag>, given: string[]): string[] {
+  const rank = ({required, type}: Flag) => (required ? 0 : (type === 'option' ? 1 : 2))
+  const available = Object.values(flags)
+    .filter(flag => (flag.type === 'option' && flag.multiple) || !given.includes(flag.name))
+    .sort((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : 1))
+  return [
+    ...available.map(({name}) => `--${name}`),
+    ...available.filter(({char}) => char).map(({char}) => `-${char}`),
+  ]
+}
+
+/**
  * Tab completion for the REPL: command names, `set` names and values, and
  * the flags, flag values and args of a command, from the oclif manifest and
  * from the Heroku API.
@@ -52,91 +70,85 @@ export class ReplCompleter {
   /**
    * Completes a line, for readline's completer.
    *
+   * Readline takes the matches' common prefix and puts it in place of the returned text before
+   * the cursor. So that text is the word being typed, or '' after a space, and every match starts
+   * with it. Anything else changes the line: `--app <tab>` became `-myapp`, and `set <tab>`
+   * crashed the REPL.
+   *
    * @param {string} line the line typed so far
-   * @returns {Promise<[string[], string]>} the completions and the input they replace
+   * @returns {Promise<[string[], string]>} the matches, and the word being typed
    */
-  async complete(line: string): Promise<Completions> {
+  async complete(line: string): Promise<[string[], string]> {
     try {
-      // Use shell-quote to tokenize the line for robust parsing
-      const tokens = shellQuote.parse(line)
-      const stringTokens = tokens.filter((t): t is string => typeof t === 'string')
-      const [command = '', ...parts] = stringTokens
-      if (command === 'set') {
-        return await this.buildSetCompletions(parts)
-      }
-
-      const commandMeta = this.config.findCommand(command)
-      if (!commandMeta) {
-        const matches = this.config.commands.filter(({id}: any) => id.startsWith(command))
-        return [matches.map(({id}: any) => id).sort(), line]
-      }
-
-      return await this.buildCompletions(commandMeta, parts, line)
+      const words = shellQuote.parse(line).filter((token): token is string => typeof token === 'string')
+      // shell-quote drops trailing whitespace, which means the next word hasn't started.
+      const current = /\s$/.test(line) ? '' : words.pop() ?? ''
+      const candidates = await this.candidates(words, current)
+      return [candidates.filter(candidate => candidate.startsWith(current)), current]
     } catch {
       // A half-typed line can be malformed, such as an unclosed `${`. Offer nothing.
-      return [[], line]
+      return [[], '']
     }
   }
 
   /**
-   * Build completions for a command.
-   * The completions are based on the
-   * metadata for the command and the
-   * user input.
+   * What could be typed in place of the current word, before it is matched against what has been
+   * typed of it.
    *
-   * @param {Record<string, unknown>} commandMeta the metadata for the command
-   * @param {string[]} flagsOrArgs the flags or args for the command
-   * @param {string} line the current line
-   * @returns {Promise<[string[], string]>} the completions and the current input
+   * @param {string[]} words the words before the current one
+   * @param {string} current the word being typed, or '' after a space
+   * @returns {Promise<string[]>} the candidates
    */
-  private async buildCompletions(commandMeta: any, flagsOrArgs: string[] = [], line = ''): Promise<Completions> {
-    const {args, flags} = commandMeta
-    const {optionalInputs: optionalFlags, requiredInputs: requiredFlags} = this.collectInputsFromManifest(flags)
-    const {optionalInputs: optionalArgs, requiredInputs: requiredArgs} = this.collectInputsFromManifest(args)
-
-    const {args: userArgs, flags: userFlags} = scanArgs(flagsOrArgs, flags)
-    // eslint-disable-next-line unicorn/prefer-at
-    const current = flagsOrArgs[flagsOrArgs.length - 1] ?? ''
-    // A word still being typed is the arg to complete, not one already given.
-    // eslint-disable-next-line unicorn/prefer-at
-    const typing = current !== '' && !/\s$/.test(line) && userArgs[userArgs.length - 1] === current
-    const givenArgs = typing ? userArgs.slice(0, -1) : userArgs
-
-    // Order of precedence:
-    // 1. Required flags
-    // 2. Required args
-    // 3. Optional flags
-    // 4. Optional args
-    // 5. End of line
-    // Flags *must* occur first since they may influence
-    // the completions for args.
-    return await this.getCompletionsForFlag(line, current, requiredFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, requiredArgs, givenArgs, typing)
-      || await this.getCompletionsForFlag(line, current, optionalFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, optionalArgs, givenArgs, typing)
-      || this.getCompletionsForEndOfLine(line, flags, userFlags)
-  }
-
-  /**
-   * Get completions for the `set` command: a name,
-   * or the values for a name.
-   *
-   * @param {[string, string]} parts the parts for a line to get completions for
-   * @returns {[string[], string]} the completions and the current input
-   */
-  private async buildSetCompletions(parts: string[]): Promise<Completions> {
-    const [name, current] = parts
-    if (parts.length > 0 && completionCommandByName.has(name)) {
-      return [await this.getCompletion(name, current), current]
+  private async candidates(words: string[], current: string): Promise<string[]> {
+    const [command, ...given] = words
+    if (command === undefined) {
+      return this.config.commands.map(({id}) => id).sort()
     }
 
-    // Critical to completions operating as expected;
-    // the completions must be filtered to omit keys
-    // that do not match our name (if a name exists).
-    const completions = [...completionCommandByName.keys()]
-      .filter(c => !name || c.startsWith(name))
+    if (command === 'set') {
+      if (given.length === 0) {
+        return [...completionCommandByName.keys()]
+      }
 
-    return [completions, name ?? current]
+      return given.length === 1 ? this.valuesFor(given[0]) : []
+    }
+
+    const commandMeta = this.config.findCommand(command)
+    if (!commandMeta) {
+      return []
+    }
+
+    const {flags} = commandMeta
+    const scanned = scanArgs(given, flags)
+    // After `--` every word is an arg.
+    const remainingFlags = scanned.end < given.length ? [] : flagNames(flags, scanned.flags)
+    if (current.startsWith('-') && remainingFlags.length > 0) {
+      const equals = current.indexOf('=')
+      if (!current.startsWith('--') || equals === -1) {
+        return remainingFlags
+      }
+
+      // `--app=my<tab>` completes the value.
+      const {pending} = scanArgs([current.slice(0, equals)], flags)
+      return pending ? (await this.flagValues(flags[pending])).map(value => current.slice(0, equals + 1) + value) : []
+    }
+
+    if (scanned.pending) {
+      return this.flagValues(flags[scanned.pending])
+    }
+
+    const arg = Object.values(commandMeta.args ?? {})[scanned.args.length]
+    const argValues = arg ? (await this.valuesFor(arg.name)).filter(value => value.startsWith(current)) : []
+    if (argValues.length > 0) {
+      return argValues
+    }
+
+    // Nothing to complete here, so show that flags can follow.
+    if (remainingFlags.length > 0) {
+      return [current ? `${current} --` : '--']
+    }
+
+    return []
   }
 
   /**
@@ -168,250 +180,39 @@ export class ReplCompleter {
   }
 
   /**
-   * Collect inputs from the command manifest and sorts
-   * them by type and then by required status.
+   * The values a flag can take: its options, or the names from the Heroku API.
    *
-   * @param {Record<string, unknown>} commandMeta the metadata from the command manifest
-   * @returns {{requiredInputs: {long: string, short: string}[], optionalInputs: {long: string, short: string}[]}} the inputs from the command manifest
+   * @param {Flag} flag the flag
+   * @returns {Promise<string[]>} the values
    */
-  private collectInputsFromManifest(commandMeta: any): {optionalInputs: Input[]; requiredInputs: Input[]} {
-    const requiredInputs: Input[] = []
-    const optionalInputs: Input[] = []
-
-    // Prioritize options over booleans
-    const keysByType = Object.keys(commandMeta).sort((a, b) => {
-      const {type: aType} = commandMeta[a]
-      const {type: bType} = commandMeta[b]
-      if (aType === bType) {
-        return 0
-      }
-
-      if (aType === 'option') {
-        return -1
-      }
-
-      if (bType === 'option') {
-        return 1
-      }
-
-      return 0
-    })
-    const includedFlags = new Set()
-    for (const key of keysByType) {
-      const {char: short, name: long, required: isRequired} = commandMeta[key]
-      if (includedFlags.has(long)) {
-        continue
-      }
-
-      includedFlags.add(long)
-      if (isRequired) {
-        requiredInputs.push({long, short})
-        continue
-      }
-
-      optionalInputs.push({long, short})
+  private async flagValues(flag: Flag): Promise<string[]> {
+    if (flag.type === 'option' && flag.options?.length) {
+      return [...flag.options]
     }
 
-    // Prioritize required inputs
-    // over optional inputs
-    // required inputs are sorted
-    // alphabetically. optional
-    // inputs are sorted alphabetically
-    // and then pushed to the end of
-    // the list.
-    requiredInputs.sort((a, b) => {
-      if (a.long < b.long) {
-        return -1
-      }
-
-      if (a.long > b.long) {
-        return 1
-      }
-
-      return 0
-    })
-
-    return {optionalInputs, requiredInputs}
+    return this.valuesFor(flag.name)
   }
 
   /**
-   * Get completions for a flag.
+   * The names from the Heroku API for a flag or arg name such as `app`, fetched once.
    *
-   * @param {string} flag the flag to get the completion for
-   * @param {string} startsWith the string to match against
-   * @returns {Promise<[string[]]>} the completions
+   * @param {string} name the flag or arg name
+   * @returns {Promise<string[]>} the names, sorted, or none if the name has no command to list them
    */
-  private async getCompletion(flag: string, startsWith: string): Promise<string[]> {
-    // attempt to retrieve the options from the
-    // Heroku API. If the options have already
-    // been retrieved, they will be cached.
-    const completionCommand = completionCommandByName.get(flag)
+  private async valuesFor(name: string): Promise<string[]> {
+    const completionCommand = completionCommandByName.get(name)
     if (!completionCommand) {
       return []
     }
 
-    let result = this.completionResultsByName.get(flag) ?? []
-    if (result.length === 0) {
+    let results = this.completionResultsByName.get(name) ?? []
+    if (results.length === 0) {
       const [command, args] = completionCommand
-      const completionsStr = await this.captureStdout(() => this.config.runCommand(command, args)) ?? '[]'
-      result = JSON.parse(stripVTControlCharacters(completionsStr))
-      this.completionResultsByName.set(flag, result)
+      const output = await this.captureStdout(() => this.config.runCommand(command, args))
+      results = JSON.parse(stripVTControlCharacters(output) || '[]')
+      this.completionResultsByName.set(name, results)
     }
 
-    return result
-      .map((obj: any) => obj.name ?? obj.id)
-      .filter((name: string) => !startsWith || name.startsWith(startsWith))
-      .sort()
-  }
-
-  /**
-   * Get completions for an arg.
-   *
-   * @param {string} current the current input
-   * @param {({long: string}[])} args the args for the command
-   * @param {string[]} userArgs the args that have already been used
-   * @param {boolean} typing whether current is a half-typed value for the arg, which a placeholder must not replace
-   * @returns {Promise<[string[], string] | null>} the completions and the current input
-   */
-  private async getCompletionsForArg(current: string, args: Array<{long: string}> = [], userArgs: string[] = [], typing = false): Promise<Completions | null> {
-    if (userArgs.length <= args.length) {
-      const arg = args[userArgs.length]
-      if (arg) {
-        const {long} = arg
-        if (completionCommandByName.has(long)) {
-          const completions = await this.getCompletion(long, current)
-          if (completions.length > 0) {
-            return [completions, current]
-          }
-        }
-
-        return typing ? null : [[`<${long}>`], current]
-      }
-    }
-
-    return null
-  }
-
-  /**
-   * Get completions for the end of the line.
-   *
-   * @param {string} line the current line
-   * @param {Record<string, unknown>} flags the flags for the command
-   * @param {string[]} userFlags the names of the flags that have already been used
-   * @returns {[string[], string]} the completions and the current input
-   */
-  private getCompletionsForEndOfLine(line: string, flags: any, userFlags: string[]): Completions {
-    // If there are no more flags to complete,
-    // return an empty array.
-    return new Set(userFlags).size < Object.keys(flags).length ? [[line.endsWith(' ') ? '--' : ' --'], ''] : [[], '']
-  }
-
-  /**
-   * Get completions for a flag or flag value.
-   *
-   * @param {string} line the current line
-   * @param {string} current the current input
-   * @param {string[]} flags the flags for the command
-   * @param {string[]} userFlags the names of the flags that have already been used, in order
-   * @param {Record<string, unknown>} commandMeta the metadata for the command
-   * @returns {Promise<[string[], string]>} the completions and the current input
-   */
-  private async getCompletionsForFlag(line: string, current: string, flags: any, userFlags: string[], commandMeta: any): Promise<Completions | null> {
-    // flag completion for long and short flags.
-    // flags that have already been used are
-    // not included in the completions.
-    const isFlag = current.startsWith('-')
-    const isLongFlag = current.startsWith('--')
-    if (isFlag) {
-      const rawFlag = isLongFlag ? current.slice(2) : current.slice(1)
-      const prop = isLongFlag ? 'long' : 'short'
-      const matched = flags
-        .filter((flag: any) => !userFlags.includes(flag.long)
-          && (!rawFlag || flag[prop]?.startsWith(rawFlag)))
-        .map((f: any) => isLongFlag ? f.long : f.short)
-        .filter(Boolean)
-
-      if (matched?.length > 0) {
-        return [matched, rawFlag]
-      }
-    }
-
-    // Does the flag have a value or is it
-    // expected to have a value?
-    // eslint-disable-next-line unicorn/prefer-at
-    const flag = userFlags[userFlags.length - 1]
-    // Names are the command's own flag keys, or a flag it doesn't define, so look up own keys only.
-    const flagMeta = flag !== undefined && Object.hasOwn(commandMeta.flags, flag) ? commandMeta.flags[flag] : undefined
-    const isBooleanFlag = flagMeta?.type === 'boolean'
-    if (this.isFlagValueComplete(line) || isBooleanFlag || current === '--' || current === '-') {
-      return null
-    }
-
-    const {name, options, type} = flagMeta ?? {}
-    // Options are defined in the metadata
-    // for the command. If the flag has options
-    // defined, we will attempt to complete
-    // based on the options.
-    if (type === 'option') {
-      if (options?.length > 0) {
-        const optionComplete = options.includes(current)
-        const matched = options.filter((o: string) => o.startsWith(current))
-
-        if (!optionComplete) {
-          return matched.length > 0 ? [matched, current] : [options, current]
-        }
-      }
-
-      return [await this.getCompletion(name, isFlag ? '' : current), current]
-    }
-
-    return null
-  }
-
-  private isFlagValueComplete(input: string): boolean {
-    const tokens = shellQuote.parse(input.trim())
-    const len = tokens.length
-    if (len === 0) {
-      return false
-    }
-
-    const lastToken = tokens[len - 1]
-
-    // "-" or "--" means the flag name is absent
-    if (lastToken === '-' || lastToken === '--') {
-      return false
-    }
-
-    // back up to the last flag and store the index
-    let lastFlagIndex = -1
-    for (let i = len - 1; i >= 0; i--) {
-      const token = tokens[i]
-      if (typeof token === 'string' && token.startsWith('-')) {
-        lastFlagIndex = i
-        break
-      }
-    }
-
-    // No flag, nothing to complete
-    if (lastFlagIndex === -1) {
-      return true
-    }
-
-    // If the last flag is the last token
-    // e.g., "run hello.sh --app"
-    if (lastFlagIndex === len - 1) {
-      return false
-    }
-
-    // If the last flag has a value
-    if (lastFlagIndex === len - 2) {
-      // e.g., "run hello.sh --app heroku-vscode "
-      // If input ends with whitespace assume the value is complete
-      return /\s$/.test(input)
-    }
-
-    // If the last flag is followed by more than one value, treat as complete
-    // since the last value is likely to be an argument
-    return true
+    return results.map((result: any) => result.name ?? result.id).sort()
   }
 }

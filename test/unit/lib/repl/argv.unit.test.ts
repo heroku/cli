@@ -107,6 +107,16 @@ describe('REPL argv', function () {
       expect(scanArgs(['--tags', 'a', 'pos'], flags).args).to.deep.equal(['pos'])
     })
 
+    it('reports the option flag that would take the next word', function () {
+      expect(scanArgs(['--app'], flags).pending).to.equal('app')
+      expect(scanArgs(['-ja'], flags).pending).to.equal('app')
+      expect(scanArgs(['--dyno'], flags).pending).to.equal('dyno-name')
+      expect(scanArgs(['--permissions', 'view'], flags).pending).to.equal('permissions')
+      expect(scanArgs(['--app', 'x'], flags)).to.not.have.property('pending')
+      expect(scanArgs(['--app=x', '--json', '-ax'], flags)).to.not.have.property('pending')
+      expect(scanArgs(['--tags', 'a'], flags)).to.not.have.property('pending')
+    })
+
     it('lists unknown flags as typed', function () {
       expect(scanArgs(['--nope', '-z', 'pos'], flags)).to.deep.equal({args: ['pos'], end: 3, flags: ['nope', 'z']})
     })
