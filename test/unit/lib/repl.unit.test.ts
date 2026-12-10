@@ -160,6 +160,30 @@ describe('HerokuRepl', function () {
     })
   })
 
+  // The readline interface is recreated after every command. The files used to be re-read each time.
+  it('reads the files once, and keeps history order and the set app across commands', async function () {
+    const historyFile = path.join(process.env.HOME || process.env.USERPROFILE || os.homedir(), '.heroku_repl_history')
+    stub(ReplStorage.prototype, 'fsExistsSync' as any).returns(true)
+    const fsReadStub = stub(ReplStorage.prototype, 'fsReadFileSync' as any)
+    fsReadStub.withArgs(historyFile).returns('older\nold\n')
+    fsReadStub.withArgs(stateFile).returns('{"app":"myapp"}')
+    stub(ReplStorage.prototype, 'fsCreateWriteStream' as any).returns({close: stub(), write: stub()})
+    stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
+    stub(process.stdout, 'write').returns(true)
+    config = {...config, findCommand: stub().returns({flags: {}, id: 'apps:info'})} as any
+
+    try {
+      repl = new HerokuRepl(config)
+      await (repl as any).processLine('apps:info')
+    } finally {
+      (process.stdout.write as SinonStub).restore()
+    }
+
+    expect(fsReadStub.callCount).to.equal(2)
+    expect((repl as any).rl.getPrompt()).to.equal('myapp > ')
+    expect((repl as any).rl.history).to.deep.equal(['apps:info', 'old', 'older'])
+  })
+
   describe('history file limits', function () {
     it('should limit history to 1000 entries', function () {
       const longHistory = Array.from({length: 1500}, (_, i) => `command-${i}`).join('\n')
@@ -225,6 +249,26 @@ describe('HerokuRepl', function () {
   describe('processLine', function () {
     beforeEach(function () {
       stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
+      stub(ReplStorage.prototype, 'loadHistory')
+      stub(ReplStorage.prototype, 'readSetValues').returns()
+    })
+
+    // Lines written to the history stream were lost when process.exit ran before it flushed.
+    it('writes the history before exiting', async function () {
+      const order: string[] = []
+      stub(ReplStorage.prototype, 'endHistory').callsFake(async () => {
+        await Promise.resolve()
+        order.push('endHistory')
+      })
+      stub(process, 'exit').callsFake((() => order.push('exit')) as any)
+      stub(console, 'error')
+      stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
+        this.rl = {close: stub(), prompt: stub()}
+      })
+
+      repl = new HerokuRepl(config)
+      await (repl as any).processLine('exit')
+      expect(order).to.deep.equal(['endHistory', 'exit'])
     })
 
     it('passes an empty string to rl.write when clearing the line after command execution', async function () {
@@ -283,6 +327,8 @@ describe('HerokuRepl', function () {
     beforeEach(function () {
       originalArgv = [...process.argv]
       runArgv = stub(HerokuRepl.prototype, 'runArgv' as any).resolves()
+      stub(ReplStorage.prototype, 'loadHistory')
+      stub(ReplStorage.prototype, 'readSetValues').returns()
       stub(HerokuRepl.prototype, 'createInterface' as any).callsFake(function (this: any) {
         rl = {
           close: stub(), history: [], off: stub(), on: stub(), once: stub(), prompt: stub(), setPrompt: stub(), write: stub(),

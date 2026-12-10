@@ -13,7 +13,7 @@ export const maxHistory = 1000
  */
 export class ReplStorage {
   /**
-   * The history of the REPL commands used
+   * The history of the REPL commands used, most recent first, as readline keeps it
    */
   history: string[] = []
   /**
@@ -28,7 +28,8 @@ export class ReplStorage {
    * @returns {void}
    */
   appendHistory(line: string): void {
-    this.history.push(line)
+    this.history.unshift(line)
+    this.history.length = Math.min(this.history.length, maxHistory)
     this.historyStream?.write(line + '\n')
   }
 
@@ -39,6 +40,21 @@ export class ReplStorage {
    */
   closeHistory(): void {
     this.historyStream?.close()
+  }
+
+  /**
+   * Closes the history file once its pending lines are written, so
+   * that none are lost when the process exits right after.
+   *
+   * @returns {Promise<void>} a promise that resolves when the file is written
+   */
+  async endHistory(): Promise<void> {
+    const stream = this.historyStream
+    if (stream) {
+      await new Promise<void>(resolve => {
+        stream.end(() => resolve())
+      })
+    }
   }
 
   /**
@@ -62,8 +78,22 @@ export class ReplStorage {
   }
 
   /**
-   * Loads the history from the history file
-   * and opens a write stream for new entries.
+   * Loads the history from the history file.
+   *
+   * @returns {void}
+   */
+  loadHistory(): void {
+    if (this.fsExistsSync(historyFile)) {
+      const lines = this.fsReadFileSync(historyFile, 'utf8')
+        .split('\n')
+        .filter(line => line.trim())
+        .reverse()
+      this.history = lines.slice(0, maxHistory)
+    }
+  }
+
+  /**
+   * Opens a write stream for new history entries.
    *
    * @returns {void}
    */
@@ -72,14 +102,6 @@ export class ReplStorage {
       encoding: 'utf8',
       flags: 'a',
     })
-
-    if (this.fsExistsSync(historyFile)) {
-      const lines = this.fsReadFileSync(historyFile, 'utf8')
-        .split('\n')
-        .filter(line => line.trim())
-        .reverse()
-      this.history = lines.slice(0, maxHistory)
-    }
   }
 
   /**

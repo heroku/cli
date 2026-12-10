@@ -68,8 +68,11 @@ describe('REPL completions', function () {
     // Args, as a placeholder or from the API.
     ['apps:create ', [['<name>'], '']],
     ['apps:open ', [['alpha', 'beta', 'myapp'], '']],
-    // Records current behavior: the half-typed word counts as the arg, so nothing is offered.
-    ['apps:open b', [[], '']],
+    // A half-typed arg is completed. With no match there is no placeholder to replace it.
+    ['apps:open b', [['beta'], 'b']],
+    ['apps:open zz', [[], '']],
+    ['apps:open beta ', [[], '']],
+    ['apps:create my', [[' --'], '']],
     // Nothing left to complete.
     ['apps:info --app myapp ', [[], '']],
     // A malformed line offers nothing instead of throwing.

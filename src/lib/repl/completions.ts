@@ -97,6 +97,10 @@ export class ReplCompleter {
     const {args: userArgs, flags: userFlags} = scanArgs(flagsOrArgs, flags)
     // eslint-disable-next-line unicorn/prefer-at
     const current = flagsOrArgs[flagsOrArgs.length - 1] ?? ''
+    // A word still being typed is the arg to complete, not one already given.
+    // eslint-disable-next-line unicorn/prefer-at
+    const typing = current !== '' && !/\s$/.test(line) && userArgs[userArgs.length - 1] === current
+    const givenArgs = typing ? userArgs.slice(0, -1) : userArgs
 
     // Order of precedence:
     // 1. Required flags
@@ -107,9 +111,9 @@ export class ReplCompleter {
     // Flags *must* occur first since they may influence
     // the completions for args.
     return await this.getCompletionsForFlag(line, current, requiredFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, requiredArgs, userArgs)
+      || await this.getCompletionsForArg(current, requiredArgs, givenArgs, typing)
       || await this.getCompletionsForFlag(line, current, optionalFlags, userFlags, commandMeta)
-      || await this.getCompletionsForArg(current, optionalArgs, userArgs)
+      || await this.getCompletionsForArg(current, optionalArgs, givenArgs, typing)
       || this.getCompletionsForEndOfLine(line, flags, userFlags)
   }
 
@@ -266,9 +270,10 @@ export class ReplCompleter {
    * @param {string} current the current input
    * @param {({long: string}[])} args the args for the command
    * @param {string[]} userArgs the args that have already been used
+   * @param {boolean} typing whether current is a half-typed value for the arg, which a placeholder must not replace
    * @returns {Promise<[string[], string] | null>} the completions and the current input
    */
-  private async getCompletionsForArg(current: string, args: Array<{long: string}> = [], userArgs: string[] = []): Promise<Completions | null> {
+  private async getCompletionsForArg(current: string, args: Array<{long: string}> = [], userArgs: string[] = [], typing = false): Promise<Completions | null> {
     if (userArgs.length <= args.length) {
       const arg = args[userArgs.length]
       if (arg) {
@@ -280,7 +285,7 @@ export class ReplCompleter {
           }
         }
 
-        return [[`<${long}>`], current]
+        return typing ? null : [[`<${long}>`], current]
       }
     }
 

@@ -49,7 +49,7 @@ export class HerokuRepl {
     const [command = '', ...args] = words
 
     if (command === 'exit') {
-      this.storage.closeHistory()
+      await this.storage.endHistory()
       // eslint-disable-next-line unicorn/no-process-exit
       process.exit(0)
     }
@@ -144,6 +144,14 @@ export class HerokuRepl {
    */
   constructor(config: Config) {
     this.completer = new ReplCompleter(config)
+    // The files are read once. The readline interface is recreated after every command.
+    this.storage.loadHistory()
+    // Values saved by `set` in an interactive session would otherwise be added to every MCP tool
+    // call that leaves the flag out, for example running it against an app the user set earlier.
+    if (!this.mcpMode) {
+      this.loadState()
+    }
+
     this.createInterface()
     this.config = config
   }
@@ -188,15 +196,10 @@ export class HerokuRepl {
       historySize: maxHistory,
       input: process.stdin,
       output: process.stdout,
-      prompt: 'heroku > ',
+      prompt: this.setValues.has('app') ? `${this.setValues.get('app')} > ` : 'heroku > ',
       removeHistoryDuplicates: true,
     })
     this.storage.openHistory()
-    // Values saved by `set` in an interactive session would otherwise be added to every MCP tool
-    // call that leaves the flag out, for example running it against an app the user set earlier.
-    if (!this.mcpMode) {
-      this.loadState()
-    }
 
     // @ts-expect-error history exists at runtime but not in types
     this.rl.history.push(...this.storage.history)
@@ -218,10 +221,12 @@ export class HerokuRepl {
     const state = this.storage.readSetValues()
     if (state) {
       for (const [key, value] of Object.entries(state)) {
-        this.updateFlagsByName('set', [key, String(value)], true)
+        if (key && value) {
+          this.setValues.set(key, String(value))
+        }
       }
 
-      process.stdout.write('session restored')
+      process.stdout.write('session restored\n')
     }
   }
 
