@@ -11,14 +11,20 @@ const finallyHook: Hook<'finally'> = async function (options) {
     getTelemetryDisabledReason, isTelemetryEnabled, scrubCredentials, spawnTelemetryWorker, telemetryDebug,
   } = await import('../../lib/analytics-telemetry/telemetry-utils.js')
 
-  // Use the consolidated telemetry check
+  // The debug lines below scrub the message in the command's process, so they
+  // are only built when debug output is on.
   if (!isTelemetryEnabled()) {
-    const reason = getTelemetryDisabledReason()
-    telemetryDebug('Telemetry disabled (%s): skipping finally hook, not sending error: %s', reason, scrubCredentials(options.error.message))
+    if (telemetryDebug.enabled) {
+      telemetryDebug('Telemetry disabled (%s): skipping finally hook, not sending error: %s', getTelemetryDisabledReason(), scrubCredentials(options.error.message))
+    }
+
     return
   }
 
-  telemetryDebug('Telemetry enabled: finally hook spawning worker to send error: %s', scrubCredentials(options.error.message))
+  if (telemetryDebug.enabled) {
+    telemetryDebug('Telemetry enabled: finally hook spawning worker to send error: %s', scrubCredentials(options.error.message))
+  }
+
   // Spawn background process to send error without blocking
   spawnTelemetryWorker(options.error)
 }

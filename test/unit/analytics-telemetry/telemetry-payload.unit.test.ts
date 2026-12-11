@@ -32,6 +32,16 @@ function rebuild(payload: SerializedError): CLIError {
   return error
 }
 
+// A JWT-shaped string. Once cut, it no longer matches the JWT pattern.
+function jwt(length: number): string {
+  return `eyJ${'a'.repeat(length)}.eyJ${'b'.repeat(16)}.${'c'.repeat(16)}`
+}
+
+// Credential-free filler text of the given length.
+function padding(length: number): string {
+  return 'word '.repeat(Math.ceil(length / 5)).slice(0, length)
+}
+
 describe('telemetry worker payload', function () {
   // A real http-call HTTPError against a nock-intercepted host (no network): the same object graph
   // the CLI sees for an API failure, including the HTTP instance holding the
@@ -185,6 +195,42 @@ describe('telemetry worker payload', function () {
       const payload = roundTrip(Object.assign(new Error('x'), {cliRunDuration: 1_700_000_000, statusCode: 1_700_000_000}))
       expect(payload.cliRunDuration).to.equal(1_700_000_000)
       expect(payload.statusCode).to.equal(1_700_000_000)
+    })
+  })
+
+  describe('long error text', function () {
+    const MAX = 64 * 1024
+    const MARGIN = 16 * 1024
+
+    it('cuts the message to 64 KB and keeps the stack frames', function () {
+      const error = new Error(`failed ?token=${FAKE_QUERY_TOKEN} ${padding(1024 * 1024)}`)
+      const payload = roundTrip(error)
+
+      expect(payload.message.length).to.be.at.most(MAX + ' [truncated]'.length)
+      expect(payload.message).to.match(/^failed \?token=\[SCRUBBED\] word /)
+      expect(payload.message.endsWith(' [truncated]')).to.equal(true)
+      expect(payload.stack).to.match(/ \[truncated\]\n\s+at /)
+      expect(payload.stack!.length).to.be.below(MAX + MARGIN)
+      expect(JSON.stringify(payload)).to.not.include(FAKE_QUERY_TOKEN)
+    })
+
+    it('scrubs a credential that crosses the 64 KB cut before cutting', function () {
+      const text = `${padding(MAX - 50)} ${jwt(200)} ${padding(MAX)}`
+      const {message} = roundTrip(new Error(text))
+
+      expect(message).to.not.include('eyJ')
+    })
+
+    it('drops a credential cut at the end of the scrubbed window when earlier replacements shorten the text', function () {
+      // The first JWT shrinks to [SCRUBBED], moving the cut one at the
+      // window's end back inside the first 64 KB.
+      const early = jwt(MARGIN + 4096)
+      const before = padding(MAX + MARGIN - early.length - 100 - 2)
+      const text = `${early} ${before} ${jwt(400)} ${padding(MAX)}`
+      const {message} = roundTrip(new Error(text))
+
+      expect(message).to.not.include('eyJ')
+      expect(message.startsWith('[SCRUBBED] word ')).to.equal(true)
     })
   })
 

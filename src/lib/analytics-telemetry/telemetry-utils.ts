@@ -222,12 +222,46 @@ export function redactHomeDir(text: string): string {
   return result
 }
 
+// Error text is scrubbed in the command's process before the worker is
+// spawned, and scrubbing time grows with length (about 130 ms per MB), so
+// longer text is cut. A credential that crosses the cut no longer matches its
+// pattern and would be sent partly in the clear, so the scrubbed window is
+// longer than what is kept by more than the longest credential the patterns
+// match (16 KB).
+const MAX_ERROR_TEXT_LENGTH = 64 * 1024
+const SCRUB_MARGIN = 16 * 1024
+
 /**
  * Scrub free text from an error before it leaves the process: credentials
- * first, then the home directory.
+ * first, then the home directory. Text longer than 64 KB is cut to its first
+ * 64 KB.
  */
 export function scrubErrorText<T extends string | undefined>(text: T): T {
-  return (typeof text === 'string' ? redactHomeDir(scrubCredentials(text)) : text) as T
+  if (typeof text !== 'string') return text
+  if (text.length <= MAX_ERROR_TEXT_LENGTH) return redactHomeDir(scrubCredentials(text)) as T
+
+  const window = text.slice(0, MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN)
+  const scrubbed = redactHomeDir(scrubCredentials(window))
+  // Only a credential cut at the window's end can escape scrubbing, and it
+  // starts at least SCRUB_MARGIN before that end. Replacements earlier in the
+  // window can shorten the text and move it closer, so keep that much less.
+  const keep = Math.min(MAX_ERROR_TEXT_LENGTH, MAX_ERROR_TEXT_LENGTH + scrubbed.length - window.length)
+  return `${scrubbed.slice(0, keep)} [truncated]` as T
+}
+
+/**
+ * Scrub an error's stack. A V8 stack starts with `name: message`, so a long
+ * message would push the frames past the cut; the message is replaced with
+ * its already-scrubbed form and the frames are scrubbed on their own.
+ */
+function scrubStack(error: Error, scrubbedMessage: string): string | undefined {
+  const {stack} = error
+  if (typeof stack !== 'string') return stack
+
+  const header = `${error.name}: ${error.message}`
+  return stack.startsWith(header) && error.message
+    ? `${error.name}: ${scrubbedMessage}${scrubErrorText(stack.slice(header.length))}`
+    : scrubErrorText(stack)
 }
 
 /**
@@ -258,13 +292,14 @@ function toSerializedPayload(data: WorkerData): SerializedWorkerData {
     // error was silently dropped. Only the fields the worker and the clients
     // read are copied; free text is scrubbed of credentials.
     const errorData = data as CLIError
+    const message = scrubErrorText(errorData.message)
     const payload: SerializedError = {
       _type: 'error',
       cliRunDuration: errorData.cliRunDuration,
       code: errorData.code,
-      message: scrubErrorText(errorData.message),
+      message,
       name: errorData.name,
-      stack: scrubErrorText(errorData.stack),
+      stack: scrubStack(errorData, message),
       statusCode: errorData.statusCode,
     }
 

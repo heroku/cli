@@ -84,6 +84,22 @@ describe('telemetry debug output', function () {
     expect(lines.join('\n')).to.not.include(FAKE_QUERY_TOKEN)
   })
 
+  it('does not read or scrub the error message in the finally hook when debug output is off', async function () {
+    process.env.IS_HEROKU_TEST_ENV = 'true'
+    debug.disable()
+    let reads = 0
+    const error = new Error('x')
+    Object.defineProperty(error, 'message', {
+      get() {
+        reads++
+        return 'x'
+      },
+    })
+    await (finallyHook as unknown as (options: {error: Error}) => Promise<void>).call({}, {error})
+
+    expect(reads).to.equal(0)
+  })
+
   describe('describeError', function () {
     it('returns the stack of an Error, scrubbed', function () {
       const error = new Error(`GET https://api.heroku.com/x?token=${FAKE_QUERY_TOKEN}`)
