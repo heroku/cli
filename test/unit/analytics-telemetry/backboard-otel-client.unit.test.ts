@@ -7,6 +7,16 @@ import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-utils.js
 
 const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 
+// Flattens an OTLP span's attribute list into a key/value object.
+function attributesOf(span: {attributes: Array<{key: string; value: Record<string, unknown>}>}): Record<string, unknown> {
+  const attributes: Record<string, unknown> = {}
+  for (const attribute of span.attributes) {
+    attributes[attribute.key] = Object.values(attribute.value)[0]
+  }
+
+  return attributes
+}
+
 describe('backboard-otel-client', function () {
   let sandbox: sinon.SinonSandbox
   let client: BackboardOtelClient
@@ -84,7 +94,7 @@ describe('backboard-otel-client', function () {
 
       // Collects every attribute of every span event and the span status from
       // the OTLP request body that reaches the (nock-intercepted) exporter.
-      async function exportedError(error: Error): Promise<{eventAttributes: Record<string, unknown>; statusMessage?: string}> {
+      async function exportedError(error: Error): Promise<{eventAttributes: Record<string, unknown>; spanAttributes: Record<string, unknown>; statusMessage?: string}> {
         let body: any
         const honeycombAPI = nock(isDev ? 'https://backboard.staging.herokudev.com' : 'https://backboard.heroku.com')
           .post('/otel/v1/traces', requestBody => {
@@ -102,7 +112,7 @@ describe('backboard-otel-client', function () {
           eventAttributes[attribute.key] = Object.values(attribute.value)[0]
         }
 
-        return {eventAttributes, statusMessage: span.status?.message}
+        return {eventAttributes, spanAttributes: attributesOf(span), statusMessage: span.status?.message}
       }
 
       it('scrubs credentials from the exception message, stack and status message', async function () {
@@ -113,7 +123,27 @@ describe('backboard-otel-client', function () {
         expect(statusMessage).to.not.include(fakeToken)
         expect(eventAttributes['exception.message']).to.include('?token=[SCRUBBED]')
         expect(statusMessage).to.include('?token=[SCRUBBED]')
-        expect(eventAttributes['exception.stacktrace']).to.be.a('string')
+        expect(eventAttributes['exception.stacktrace']).to.include('?token=[SCRUBBED]')
+      })
+
+      it('scrubs credentials that appear only in the stack', async function () {
+        const error = new Error('request failed')
+        error.stack = `Error: request failed\n    at fetch (https://api.heroku.com/apps/x?token=${fakeToken})`
+        const {eventAttributes} = await exportedError(error)
+
+        expect(eventAttributes['exception.stacktrace']).to.not.include(fakeToken)
+        expect(eventAttributes['exception.stacktrace']).to.include('?token=[SCRUBBED]')
+      })
+
+      it('records whether a SIGINT error came from an interactive terminal', async function () {
+        const error = Object.assign(new Error('Received SIGINT'), {context: {isTTY: false}})
+        const {spanAttributes} = await exportedError(error)
+        expect(spanAttributes['heroku_client.is_tty']).to.equal(false)
+      })
+
+      it('leaves is_tty unset for errors that do not carry it', async function () {
+        const {spanAttributes} = await exportedError(new Error('x'))
+        expect(spanAttributes).to.not.have.property('heroku_client.is_tty')
       })
 
       it('keeps the error code as the exception type so it does not collapse to Error', async function () {
@@ -132,6 +162,33 @@ describe('backboard-otel-client', function () {
         const error = Object.assign(new Error('x'), {config: {headers: {Authorization: `Bearer ${fakeToken}`}}})
         const {eventAttributes} = await exportedError(error)
         expect(JSON.stringify(eventAttributes)).to.not.include(fakeToken)
+      })
+    })
+
+    describe('exported telemetry spans', function () {
+      async function exportedSpanAttributes(telemetry: Telemetry): Promise<Record<string, unknown>> {
+        let body: any
+        const honeycombAPI = nock(isDev ? 'https://backboard.staging.herokudev.com' : 'https://backboard.heroku.com')
+          .post('/otel/v1/traces', requestBody => {
+            body = requestBody
+            return true
+          })
+          .reply(200)
+
+        await client.send(telemetry)
+        honeycombAPI.done()
+        return attributesOf(body.resourceSpans[0].scopeSpans[0].spans[0])
+      }
+
+      it('records is_tty true for an interactive terminal', async function () {
+        const attributes = await exportedSpanAttributes({...mockTelemetry, isTTY: true})
+        expect(attributes['heroku_client.is_tty']).to.equal(true)
+      })
+
+      it('records is_tty false when stdin is not a terminal', async function () {
+        // process.stdin.isTTY is undefined, not false, when stdin is piped.
+        const attributes = await exportedSpanAttributes({...mockTelemetry, isTTY: undefined})
+        expect(attributes['heroku_client.is_tty']).to.equal(false)
       })
     })
 

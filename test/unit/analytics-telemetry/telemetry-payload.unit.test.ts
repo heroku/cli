@@ -132,6 +132,13 @@ describe('telemetry worker payload', function () {
       expect(isExpectedError(rebuild(payload))).to.equal(true)
     })
 
+    it('keeps falsy values the allowlist reads', function () {
+      const error = Object.assign(new Error('Received SIGINT'), {context: {isTTY: false}, oclif: {exit: 0}})
+      const payload = roundTrip(error)
+      expect(payload.context).to.deep.equal({isTTY: false})
+      expect(payload.oclif).to.deep.equal({exit: 0})
+    })
+
     it('still recognizes the other expected-error message checks after scrubbing', function () {
       const error = new Error('Please checkout a branch before running this command')
       expect(isExpectedError(rebuild(roundTrip(error)))).to.equal(true)

@@ -8,6 +8,7 @@ import debug from 'debug'
 
 import {
   CLIError,
+  describeError,
   getToken,
   getVersion,
   isDev,
@@ -67,6 +68,12 @@ export default class BackboardOtelClient {
           code: SpanStatusCode.ERROR,
           message,
         })
+        // Only SIGINT errors carry this, so other errors leave it unset rather
+        // than reporting a guess.
+        if (typeof errorData.context?.isTTY === 'boolean') {
+          span.setAttribute('heroku_client.is_tty', errorData.context.isTTY)
+        }
+
         telemetryDebug('Recorded exception in span: %s', message)
       } else {
         telemetryDebug('Honeycomb payload (telemetry): %O', {
@@ -91,6 +98,7 @@ export default class BackboardOtelClient {
         span.setAttribute('heroku_client.lifecycle_hook.prerun', data.lifecycleHookCompletion.prerun)
         span.setAttribute('heroku_client.lifecycle_hook.postrun', data.lifecycleHookCompletion.postrun)
         span.setAttribute('heroku_client.lifecycle_hook.command_not_found', data.lifecycleHookCompletion.command_not_found)
+        span.setAttribute('heroku_client.is_tty', data.isTTY === true)
         telemetryDebug('Set span attributes for command: %s (duration: %dms)', data.command, data.cliRunDuration)
       }
 
@@ -100,7 +108,7 @@ export default class BackboardOtelClient {
       await processor.forceFlush()
       telemetryDebug('Successfully flushed telemetry to Honeycomb')
     } catch (error) {
-      telemetryDebug('Error sending telemetry to Honeycomb: %O', scrubCredentials(error))
+      telemetryDebug('Error sending telemetry to Honeycomb: %s', describeError(error))
       debug('could not send telemetry')
     }
   }

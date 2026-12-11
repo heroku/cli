@@ -269,6 +269,18 @@ export function scrubCredentials<T>(value: T): T {
 }
 
 /**
+ * Describe a caught error for debug output: its stack (which starts with the
+ * name and message), scrubbed of credentials. Only the text is used, never the
+ * error's other properties, because an HTTP error carries its request headers.
+ * Scrubbing the Error object itself would print nothing useful: the scrubber
+ * copies only enumerable properties, and `message` and `stack` are not.
+ */
+export function describeError(error: unknown): string {
+  const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
+  return scrubCredentials(text)
+}
+
+/**
  * Set CLI version (called once during setup)
  */
 export function setVersion(v: string): void {
@@ -292,6 +304,11 @@ export function spawnTelemetryWorker(data: WorkerData): void {
       // On Windows, prevent console window from appearing
       windowsHide: true,
     })
+
+    // A failed spawn or a worker that exits before reading its input is
+    // reported as an 'error' event, which would crash the CLI if unhandled.
+    child.on('error', error => telemetryDebug('Telemetry worker failed: %s', describeError(error)))
+    child.stdin.on('error', error => telemetryDebug('Could not write to the telemetry worker: %s', describeError(error)))
 
     // Send data via stdin
     child.stdin.write(serialized)

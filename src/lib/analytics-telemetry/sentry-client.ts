@@ -4,7 +4,7 @@ import {
 import * as Sentry from '@sentry/node'
 
 import {
-  CLIError, getVersion, isDev, isTelemetryEnabled, scrubCredentials, telemetryDebug,
+  CLIError, describeError, getVersion, isDev, isTelemetryEnabled, scrubCredentials, telemetryDebug,
 } from './telemetry-utils.js'
 
 const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.ingest.us.sentry.io/4508767754846208'
@@ -28,7 +28,12 @@ export function createSentryScrubber(): Scrubber {
  */
 export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber()): Sentry.NodeOptions {
   return {
-    beforeSend: event => scrubber.scrub(event).data,
+    beforeSend(event) {
+      // The SDK fills server_name with the machine's hostname, which often
+      // contains the user's name. It is not needed to triage CLI errors.
+      delete event.server_name
+      return scrubber.scrub(event).data
+    },
     dsn: SENTRY_DSN,
     environment: isDev ? 'development' : 'production',
     // Breadcrumbs (console output, HTTP requests) can carry KEY=value text that
@@ -68,7 +73,7 @@ export default class SentryClient {
       await Sentry.flush()
       telemetryDebug('Successfully flushed error to Sentry')
     } catch (error) {
-      telemetryDebug('Error sending to Sentry: %O', scrubCredentials(error))
+      telemetryDebug('Error sending to Sentry: %s', describeError(error))
     }
   }
 

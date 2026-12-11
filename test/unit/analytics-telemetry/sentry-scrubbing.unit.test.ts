@@ -40,6 +40,8 @@ describe('sentry options', function () {
       const message = `HTTP Error 500 for GET https://api.heroku.com/apps/x?token=${FAKE_QUERY_TOKEN}&other=1`
       const event = scrub(errorEvent(message))
       expect(JSON.stringify(event)).to.not.include(FAKE_QUERY_TOKEN)
+      expect(event.message).to.include('?token=[SCRUBBED]')
+      expect(event.exception!.values![0].value).to.include('?token=[SCRUBBED]')
     })
 
     it('redacts a password in a connection string', function () {
@@ -82,6 +84,12 @@ describe('sentry options', function () {
       }))
       expect(event.tags).to.deep.equal({command: 'apps:info', plugin: '@heroku-cli/plugin-apps', version: '11.15.0'})
       expect(event.release).to.equal('11.15.0')
+    })
+
+    it('removes the hostname the SDK adds as server_name', function () {
+      const event = scrub(errorEvent('x', {server_name: 'janes-laptop.local'}))
+      expect(event).to.not.have.property('server_name')
+      expect(JSON.stringify(event)).to.not.include('janes-laptop')
     })
 
     it('keeps the exception type and a non-sensitive message intact', function () {
