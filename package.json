@@ -12,6 +12,7 @@
     "@heroku/buildpack-registry": "^1.1.1",
     "@heroku/heroku-cli-util": "^10.10.0",
     "@heroku/http-call": "^5.5.1",
+    "@heroku/js-blanket": "^1.5.0",
     "@heroku/mcp-server": "^1.2.9",
     "@inquirer/prompts": "^8.7",
     "@oclif/core": "^4.8.4",
