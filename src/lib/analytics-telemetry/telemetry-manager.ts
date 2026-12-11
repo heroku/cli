@@ -10,9 +10,9 @@ import type SentryClient from './sentry-client.js'
 
 import {isExpectedError} from './error-classification.js'
 // Import internal dependencies
+import {scrubCredentials} from './telemetry-scrubbing.js'
 import {
   isTelemetryEnabled,
-  scrubCredentials,
   setVersion,
   Telemetry,
   TelemetryData,

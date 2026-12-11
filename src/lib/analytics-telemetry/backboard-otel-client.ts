@@ -6,19 +6,17 @@ import {NodeTracerProvider} from '@opentelemetry/sdk-trace-node'
 import {SemanticResourceAttributes} from '@opentelemetry/semantic-conventions'
 import debug from 'debug'
 
+import {describeError, scrubErrorText} from './telemetry-scrubbing.js'
 import {
-  apiErrorId,
   CLIError,
-  describeError,
-  errorStatusCode,
   getToken,
   getVersion,
   isDev,
   isTelemetryEnabled,
-  scrubErrorText,
   TelemetryData,
   telemetryDebug,
 } from './telemetry-utils.js'
+import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
 // Module-level singleton for OTEL provider and processor
 // This avoids conflicts with global OpenTelemetry registry

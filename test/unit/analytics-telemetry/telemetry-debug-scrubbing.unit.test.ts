@@ -5,7 +5,8 @@ import * as sinon from 'sinon'
 import finallyHook from '../../../src/hooks/finally/send-otel-and-sentry-errors.js'
 import BackboardOtelClient from '../../../src/lib/analytics-telemetry/backboard-otel-client.js'
 import SentryClient from '../../../src/lib/analytics-telemetry/sentry-client.js'
-import {describeError, Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {describeError} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
 
 // Assembled from fragments so secret scanners do not flag this file.
 const FAKE_QUERY_TOKEN = ['query', 'secret', 'value'].join('')

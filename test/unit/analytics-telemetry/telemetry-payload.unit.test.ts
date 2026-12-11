@@ -5,9 +5,9 @@ import nock from 'nock'
 import os from 'node:os'
 
 import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
-import {
-  CLIError, parseWorkerEnvelope, redactHomeDir, scrubCredentials, SerializedError, serializeTelemetryData,
-} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {redactHomeDir, scrubCredentials} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {CLIError, parseWorkerEnvelope, serializeTelemetryData} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {SerializedError} from '../../../src/lib/analytics-telemetry/worker-payload.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
 // flag this file. None of them is a real credential.

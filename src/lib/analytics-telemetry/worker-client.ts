@@ -1,8 +1,9 @@
 /* eslint-disable n/no-process-exit */
 
 import {awaitProcessShutdown, type ShutdownSignal} from '../process-shutdown.js'
+import {describeError} from './telemetry-scrubbing.js'
 import {
-  CLIError, describeError, spawnTelemetryWorker, telemetryDebug, TelemetryGlobal,
+  CLIError, spawnTelemetryWorker, telemetryDebug, TelemetryGlobal,
 } from './telemetry-utils.js'
 
 // Extend global with telemetry property
