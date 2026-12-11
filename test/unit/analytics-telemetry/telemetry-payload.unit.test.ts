@@ -6,7 +6,7 @@ import os from 'node:os'
 
 import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
 import {
-  CLIError, parseWorkerEnvelope, redactHomeDir, scrubCredentials, serializeTelemetryData,
+  CLIError, parseWorkerEnvelope, redactHomeDir, scrubCredentials, SerializedError, serializeTelemetryData,
 } from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
@@ -19,15 +19,15 @@ const ALLOWED_KEYS = new Set([
   '_type', 'body', 'cliRunDuration', 'code', 'context', 'http', 'message', 'name', 'oclif', 'stack', 'statusCode',
 ])
 
-function roundTrip(error: Error): Record<string, unknown> {
-  return parseWorkerEnvelope(serializeTelemetryData(error)).payload as unknown as Record<string, unknown>
+function roundTrip(error: Error): SerializedError {
+  return parseWorkerEnvelope(serializeTelemetryData(error)).payload as SerializedError
 }
 
 // Mirrors telemetry-worker.ts, which rebuilds the Error from the payload.
-function rebuild(payload: Record<string, unknown>): CLIError {
-  const error = new Error(payload.message as string) as CLIError
-  error.name = payload.name as string
-  error.stack = payload.stack as string
+function rebuild(payload: SerializedError): CLIError {
+  const error = new Error(payload.message) as CLIError
+  error.name = payload.name
+  error.stack = payload.stack
   Object.assign(error, payload)
   return error
 }
@@ -37,7 +37,7 @@ describe('telemetry worker payload', function () {
   // the CLI sees for an API failure, including the HTTP instance holding the
   // Authorization header and the live request/response pair.
   async function realHttpError(status: number, path = '/apps/x'): Promise<HTTPError> {
-    nock('http://api.example.test')
+    const scope = nock('http://api.example.test')
       .get(/.*/)
       .reply(status, {id: 'test_error', message: 'something went wrong'})
     const Client = HTTP.create({
@@ -48,6 +48,7 @@ describe('telemetry worker payload', function () {
     try {
       await Client.get(path)
     } catch (error) {
+      scope.done()
       if (error instanceof HTTPError) return error
       throw error
     }
@@ -96,7 +97,7 @@ describe('telemetry worker payload', function () {
       expect(error.message).to.include(FAKE_QUERY_TOKEN)
 
       const wire = serializeTelemetryData(error)
-      const payload = parseWorkerEnvelope(wire).payload as unknown as Record<string, unknown>
+      const payload = parseWorkerEnvelope(wire).payload as SerializedError
       expect(wire).to.not.include(FAKE_QUERY_TOKEN)
       expect(wire).to.not.include(FAKE_AUTH)
       expect(payload.message).to.include('/apps/x?token=[SCRUBBED]')

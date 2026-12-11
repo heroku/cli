@@ -7,10 +7,10 @@ import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-utils.js
 
 const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 
-// Flattens an OTLP span's attribute list into a key/value object.
-function attributesOf(span: {attributes: Array<{key: string; value: Record<string, unknown>}>}): Record<string, unknown> {
+// Flattens the attribute list of an OTLP span or span event into a key/value object.
+function attributesOf(item: {attributes: Array<{key: string; value: Record<string, unknown>}>}): Record<string, unknown> {
   const attributes: Record<string, unknown> = {}
-  for (const attribute of span.attributes) {
+  for (const attribute of item.attributes) {
     attributes[attribute.key] = Object.values(attribute.value)[0]
   }
 
@@ -107,12 +107,7 @@ describe('backboard-otel-client', function () {
         honeycombAPI.done()
 
         const span = body.resourceSpans[0].scopeSpans[0].spans[0]
-        const eventAttributes: Record<string, unknown> = {}
-        for (const attribute of span.events[0].attributes) {
-          eventAttributes[attribute.key] = Object.values(attribute.value)[0]
-        }
-
-        return {eventAttributes, spanAttributes: attributesOf(span), statusMessage: span.status?.message}
+        return {eventAttributes: attributesOf(span.events[0]), spanAttributes: attributesOf(span), statusMessage: span.status?.message}
       }
 
       it('scrubs credentials from the exception message, stack and status message', async function () {
