@@ -64,8 +64,12 @@ export default class Index extends Command {
 
     hux.styledHeader(`Automatic Certificate Management is ${color.success('enabled')} on ${color.app(flags.app)}`)
 
-    if (sniEndpoints.length === 1 && sniEndpoints[0].ssl_cert.acm) {
-      displayCertificateDetails(sniEndpoints[0])
+    // During a key type change (e.g. RSA -> EC) the old ACM cert lingers next to the new one; show the newest.
+    const acmEndpoint = sniEndpoints
+      .filter(e => e.ssl_cert.acm)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+    if (acmEndpoint) {
+      displayCertificateDetails(acmEndpoint)
       ux.stdout('')
     }
 

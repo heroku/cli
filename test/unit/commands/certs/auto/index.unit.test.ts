@@ -184,6 +184,24 @@ describe('heroku certs:auto', function () {
     expect(actual).to.include(expected)
   })
 
+  it('displays the newest ACM certificate when there are several', async function () {
+    const oldRsa = {...letsEncrypt, created_at: '2026-10-21T03:50:23Z', ssl_cert: {...letsEncrypt.ssl_cert, issuer: '/CN=YR2/O=Let\'s Encrypt/C=US'}}
+    const newEc = {...letsEncrypt, created_at: '2026-12-11T19:08:53Z', ssl_cert: {...letsEncrypt.ssl_cert, issuer: '/CN=YE1/O=Let\'s Encrypt/C=US'}}
+    api
+      .get('/apps/example')
+      .reply(200, {acm: true})
+      .get('/apps/example/sni-endpoints')
+      .reply(200, [newEc, oldRsa])
+      .get('/apps/example/domains')
+      .reply(200, [])
+
+    const {stdout} = await runCommand(Cmd, ['--app', 'example'])
+
+    expect(stdout).to.include('Certificate details:')
+    expect(stdout).to.include('/CN=YE1/O=Let\'s Encrypt/C=US')
+    expect(stdout).not.to.include('YR2')
+  })
+
   it('does not have a false positive check with non-ACM lets encrypt certs', async function () {
     const now = new Date().toISOString()
     const sslCert = {...letsEncrypt.ssl_cert, acm: false}
