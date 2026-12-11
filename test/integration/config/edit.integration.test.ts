@@ -275,8 +275,16 @@ const guardedSpawn = function (command, args, options) {
   const argv = Array.isArray(args) ? args : []
   if (argv.some(isTelemetryWorker)) {
     let payload = ''
+    // Shaped like the ChildProcess the telemetry hook uses: it registers error
+    // handlers on the child and its stdin before writing the payload.
     return {
+      on() {
+        return this
+      },
       stdin: {
+        on() {
+          return this
+        },
         write(chunk) {
           payload += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
           return true

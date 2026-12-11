@@ -14,14 +14,14 @@ process.env.HEROKU_UPDATE_INSTRUCTIONS = process.env.HEROKU_UPDATE_INSTRUCTIONS 
 const now = new Date()
 const cliStartTime = now.getTime()
 
-const {getTelemetryDisabledReason, isTelemetryEnabled, telemetryDebug} = await import('../dist/lib/analytics-telemetry/telemetry-utils.js')
+const {getTelemetryDisabledReason, isTelemetryEnabled, telemetryDebug} = await import('../dist/lib/analytics-telemetry/telemetry-config.js')
 const enableTelemetry = isTelemetryEnabled()
 
 if (enableTelemetry) {
   telemetryDebug('Telemetry enabled: setting up handlers (beforeExit, SIGINT, SIGTERM)')
   // Dynamically import telemetry modules
   const {setupTelemetryHandlers} = await import('../dist/lib/analytics-telemetry/worker-client.js')
-  const {computeDuration} = await import('../dist/lib/analytics-telemetry/telemetry-utils.js')
+  const {computeDuration} = await import('../dist/lib/analytics-telemetry/telemetry-config.js')
 
   // Setup all telemetry handlers (beforeExit, SIGINT, SIGTERM)
   setupTelemetryHandlers({

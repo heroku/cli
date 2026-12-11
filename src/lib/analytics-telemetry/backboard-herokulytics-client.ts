@@ -5,7 +5,8 @@ import fs from 'fs-extra'
 import path from 'node:path'
 
 import HerokulyticsConfig from './herokulytics-config.js'
-import {HerokulyticsData, telemetryDebug} from './telemetry-utils.js'
+import {HerokulyticsData, telemetryDebug} from './telemetry-config.js'
+import {describeError} from './telemetry-scrubbing.js'
 
 export interface AnalyticsInterface {
   event: string;
@@ -118,12 +119,12 @@ export default class BackboardHerokulyticsClient {
     if (this.authorizationToken) {
       return this.http.get(`${this.url}?data=${data}`, {headers: {authorization: `Bearer ${this.authorizationToken}`}})
         .then(() => telemetryDebug('Successfully sent Herokulytics data'))
-        .catch(error => telemetryDebug('Error sending to Herokulytics: %O', error))
+        .catch(error => telemetryDebug('Error sending to Herokulytics: %s', describeError(error)))
     }
 
     return this.http.get(`${this.url}?data=${data}`)
       .then(() => telemetryDebug('Successfully sent Herokulytics data'))
-      .catch(error => telemetryDebug('Error sending to Herokulytics: %O', error))
+      .catch(error => telemetryDebug('Error sending to Herokulytics: %s', describeError(error)))
   }
 
   private async ensureInitialized(): Promise<void> {

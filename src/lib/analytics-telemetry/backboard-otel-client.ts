@@ -14,7 +14,9 @@ import {
   isTelemetryEnabled,
   TelemetryData,
   telemetryDebug,
-} from './telemetry-utils.js'
+} from './telemetry-config.js'
+import {describeError, scrubErrorText} from './telemetry-scrubbing.js'
+import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
 // Module-level singleton for OTEL provider and processor
 // This avoids conflicts with global OpenTelemetry registry
@@ -43,19 +45,42 @@ export default class BackboardOtelClient {
 
       if (data instanceof Error) {
         const errorData = data as CLIError
+        // Record a scrubbed copy, never the Error itself: recordException on
+        // the raw error would export every field it carries, and the message
+        // can contain credentials (URLs with ?token=, connection strings) and
+        // paths under the home directory.
+        // `code` is kept so ECONNRESET and friends do not collapse to "Error".
+        const message = scrubErrorText(errorData.message)
+        const stack = scrubErrorText(errorData.stack)
         telemetryDebug('Honeycomb payload (error): %O', {
           cliRunDuration: errorData.cliRunDuration,
           code: errorData.code,
-          message: errorData.message,
+          message,
           name: errorData.name,
-          stack: errorData.stack,
+          stack,
         })
-        span.recordException(data)
+        span.recordException({
+          code: errorData.code,
+          message,
+          name: errorData.name,
+          stack,
+        })
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: data.message,
+          message,
         })
-        telemetryDebug('Recorded exception in span: %s', data.message)
+        // Only SIGINT errors carry this, so other errors leave it unset rather
+        // than reporting a guess.
+        if (typeof errorData.context?.isTTY === 'boolean') {
+          span.setAttribute('heroku_client.is_tty', errorData.context.isTTY)
+        }
+
+        const statusCode = errorStatusCode(errorData)
+        if (statusCode !== undefined) span.setAttribute('heroku_client.status_code', statusCode)
+        const id = apiErrorId(errorData)
+        if (id !== undefined) span.setAttribute('heroku_client.api_error_id', id)
+
+        telemetryDebug('Recorded exception in span: %s', message)
       } else {
         telemetryDebug('Honeycomb payload (telemetry): %O', {
           cliRunDuration: data.cliRunDuration,
@@ -79,6 +104,7 @@ export default class BackboardOtelClient {
         span.setAttribute('heroku_client.lifecycle_hook.prerun', data.lifecycleHookCompletion.prerun)
         span.setAttribute('heroku_client.lifecycle_hook.postrun', data.lifecycleHookCompletion.postrun)
         span.setAttribute('heroku_client.lifecycle_hook.command_not_found', data.lifecycleHookCompletion.command_not_found)
+        span.setAttribute('heroku_client.is_tty', data.isTTY === true)
         telemetryDebug('Set span attributes for command: %s (duration: %dms)', data.command, data.cliRunDuration)
       }
 
@@ -88,7 +114,7 @@ export default class BackboardOtelClient {
       await processor.forceFlush()
       telemetryDebug('Successfully flushed telemetry to Honeycomb')
     } catch (error) {
-      telemetryDebug('Error sending telemetry to Honeycomb: %O', error)
+      telemetryDebug('Error sending telemetry to Honeycomb: %s', describeError(error))
       debug('could not send telemetry')
     }
   }
