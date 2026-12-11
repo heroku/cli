@@ -141,9 +141,27 @@ describe('backboard-otel-client', function () {
         expect(spanAttributes['heroku_client.is_tty']).to.equal(false)
       })
 
-      it('leaves is_tty unset for errors that do not carry it', async function () {
+      it('leaves is_tty, status_code and api_error_id unset for errors that do not carry them', async function () {
         const {spanAttributes} = await exportedError(new Error('x'))
         expect(spanAttributes).to.not.have.property('heroku_client.is_tty')
+        expect(spanAttributes).to.not.have.property('heroku_client.status_code')
+        expect(spanAttributes).to.not.have.property('heroku_client.api_error_id')
+      })
+
+      it('records the status code and API error code of an API failure', async function () {
+        const error = Object.assign(new Error('Couldn\'t find that app.'), {body: {id: 'not_found'}, http: {statusCode: 404}})
+        const {spanAttributes} = await exportedError(error)
+        expect(spanAttributes['heroku_client.status_code']).to.equal(404)
+        expect(spanAttributes['heroku_client.api_error_id']).to.equal('not_found')
+      })
+
+      it('replaces the home directory in the exception message and stack', async function () {
+        const error = new Error('EACCES: open /Users/jane/.netrc')
+        error.stack = `${error.message}\n    at run (/home/jane/.local/share/heroku/run.js:1:2)`
+        const {eventAttributes, statusMessage} = await exportedError(error)
+        expect(eventAttributes['exception.message']).to.equal('EACCES: open ~/.netrc')
+        expect(eventAttributes['exception.stacktrace']).to.include('(~/.local/share/heroku/run.js:1:2)')
+        expect(statusMessage).to.equal('EACCES: open ~/.netrc')
       })
 
       it('keeps the error code as the exception type so it does not collapse to Error', async function () {

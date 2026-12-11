@@ -7,13 +7,15 @@ import {SemanticResourceAttributes} from '@opentelemetry/semantic-conventions'
 import debug from 'debug'
 
 import {
+  apiErrorId,
   CLIError,
   describeError,
+  errorStatusCode,
   getToken,
   getVersion,
   isDev,
   isTelemetryEnabled,
-  scrubCredentials,
+  scrubErrorText,
   TelemetryData,
   telemetryDebug,
 } from './telemetry-utils.js'
@@ -47,10 +49,11 @@ export default class BackboardOtelClient {
         const errorData = data as CLIError
         // Record a scrubbed copy, never the Error itself: recordException on
         // the raw error would export every field it carries, and the message
-        // can contain credentials (URLs with ?token=, connection strings).
+        // can contain credentials (URLs with ?token=, connection strings) and
+        // paths under the home directory.
         // `code` is kept so ECONNRESET and friends do not collapse to "Error".
-        const message = scrubCredentials(errorData.message)
-        const stack = scrubCredentials(errorData.stack)
+        const message = scrubErrorText(errorData.message)
+        const stack = scrubErrorText(errorData.stack)
         telemetryDebug('Honeycomb payload (error): %O', {
           cliRunDuration: errorData.cliRunDuration,
           code: errorData.code,
@@ -73,6 +76,11 @@ export default class BackboardOtelClient {
         if (typeof errorData.context?.isTTY === 'boolean') {
           span.setAttribute('heroku_client.is_tty', errorData.context.isTTY)
         }
+
+        const statusCode = errorStatusCode(errorData)
+        if (statusCode !== undefined) span.setAttribute('heroku_client.status_code', statusCode)
+        const id = apiErrorId(errorData)
+        if (id !== undefined) span.setAttribute('heroku_client.api_error_id', id)
 
         telemetryDebug('Recorded exception in span: %s', message)
       } else {

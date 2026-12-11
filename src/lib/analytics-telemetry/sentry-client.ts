@@ -4,7 +4,16 @@ import {
 import * as Sentry from '@sentry/node'
 
 import {
-  CLIError, describeError, getVersion, isDev, isTelemetryEnabled, scrubCredentials, telemetryDebug,
+  apiErrorId,
+  CLIError,
+  describeError,
+  errorStatusCode,
+  getVersion,
+  isDev,
+  isTelemetryEnabled,
+  redactHomeDir,
+  scrubErrorText,
+  telemetryDebug,
 } from './telemetry-utils.js'
 
 const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.ingest.us.sentry.io/4508767754846208'
@@ -28,10 +37,12 @@ export function createSentryScrubber(): Scrubber {
  */
 export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber()): Sentry.NodeOptions {
   return {
-    beforeSend(event) {
+    beforeSend(event, hint) {
       // The SDK fills server_name with the machine's hostname, which often
       // contains the user's name. It is not needed to triage CLI errors.
       delete event.server_name
+      redactHomeDirs(event)
+      addErrorTags(event, hint.originalException)
       return scrubber.scrub(event).data
     },
     dsn: SENTRY_DSN,
@@ -42,6 +53,36 @@ export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber()):
     release: getVersion(),
     skipOpenTelemetrySetup: true, // needed since we have our own OTEL setup
     tracesSampleRate: 1, // needed to ensure we send OTEL data to Honeycomb
+  }
+}
+
+/**
+ * Tag the event with the HTTP status and the Heroku API error code, so issues
+ * can be filtered and alerted on by them.
+ */
+function addErrorTags(event: Sentry.ErrorEvent, originalException: unknown): void {
+  if (typeof originalException !== 'object' || originalException === null) return
+  const error = originalException as CLIError
+  const statusCode = errorStatusCode(error)
+  const id = apiErrorId(error)
+  if (statusCode !== undefined) event.tags = {...event.tags, status_code: statusCode}
+  if (id !== undefined) event.tags = {...event.tags, api_error_id: id}
+}
+
+/**
+ * Replace the home directory in the event's messages and stack frames. Errors
+ * from the CLI have it removed before they reach the worker, but the SDK also
+ * captures the worker's own uncaught errors, whose frames are absolute paths.
+ */
+function redactHomeDirs(event: Sentry.ErrorEvent): void {
+  if (event.message) event.message = redactHomeDir(event.message)
+  for (const exception of event.exception?.values ?? []) {
+    if (exception.value) exception.value = redactHomeDir(exception.value)
+    for (const frame of exception.stacktrace?.frames ?? []) {
+      if (frame.filename) frame.filename = redactHomeDir(frame.filename)
+      if (frame.abs_path) frame.abs_path = redactHomeDir(frame.abs_path)
+      if (frame.module) frame.module = redactHomeDir(frame.module)
+    }
   }
 }
 
@@ -62,12 +103,12 @@ export default class SentryClient {
     try {
       telemetryDebug('Sentry payload: %O', {
         code: data.code,
-        message: scrubCredentials(data.message),
+        message: scrubErrorText(data.message),
         name: data.name,
-        stack: scrubCredentials(data.stack),
+        stack: scrubErrorText(data.stack),
         statusCode: data.statusCode,
       })
-      telemetryDebug('Capturing exception in Sentry: %s', scrubCredentials(data.message))
+      telemetryDebug('Capturing exception in Sentry: %s', scrubErrorText(data.message))
       Sentry.captureException(data)
       // ensures all events are sent to Sentry before exiting.
       await Sentry.flush()

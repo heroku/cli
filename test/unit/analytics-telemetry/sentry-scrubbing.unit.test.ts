@@ -1,4 +1,4 @@
-import type {ErrorEvent} from '@sentry/node'
+import type {ErrorEvent, EventHint} from '@sentry/node'
 
 import {expect} from 'chai'
 
@@ -12,9 +12,9 @@ const FAKE_BEARER = ['abc123', 'def456', 'ghi789'].join('')
 const FAKE_PG_PASSWORD = ['hunter', '2', 'password'].join('')
 const FAKE_QUERY_TOKEN = ['query', 'secret', 'value'].join('')
 
-function scrub(event: Partial<ErrorEvent>): ErrorEvent {
+function scrub(event: Partial<ErrorEvent>, hint: EventHint = {}): ErrorEvent {
   const {beforeSend} = buildSentryOptions()
-  const result = beforeSend!(event as ErrorEvent, {}) as ErrorEvent
+  const result = beforeSend!(event as ErrorEvent, hint) as ErrorEvent
   return result
 }
 
@@ -90,6 +90,42 @@ describe('sentry options', function () {
       const event = scrub(errorEvent('x', {server_name: 'janes-laptop.local'}))
       expect(event).to.not.have.property('server_name')
       expect(JSON.stringify(event)).to.not.include('janes-laptop')
+    })
+
+    it('replaces the home directory in stack frames and messages', function () {
+      const path = '/Users/jane/.local/share/heroku/client/lib/run.js'
+      const event = scrub({
+        exception: {
+          values: [{
+            stacktrace: {frames: [{abs_path: path, filename: path, module: 'run'}]},
+            type: 'Error',
+            value: 'EACCES: permission denied, open \'/home/jane/.netrc\'',
+          }],
+        },
+        message: String.raw`open C:\Users\jane\_netrc failed`,
+      } as Partial<ErrorEvent>)
+      const frame = event.exception!.values![0].stacktrace!.frames![0]
+      expect(frame.filename).to.equal('~/.local/share/heroku/client/lib/run.js')
+      expect(frame.abs_path).to.equal('~/.local/share/heroku/client/lib/run.js')
+      expect(event.exception!.values![0].value).to.equal('EACCES: permission denied, open \'~/.netrc\'')
+      expect(event.message).to.equal(String.raw`open ~\_netrc failed`)
+      expect(JSON.stringify(event)).to.not.include('jane')
+    })
+
+    it('tags an API failure with its status code and API error code', function () {
+      const error = Object.assign(new Error('Couldn\'t find that app.'), {body: {id: 'not_found'}, http: {statusCode: 404}})
+      const event = scrub(errorEvent('x', {tags: {command: 'apps:info'}}), {originalException: error})
+      expect(event.tags).to.deep.equal({api_error_id: 'not_found', command: 'apps:info', status_code: 404})
+    })
+
+    it('takes the status code from statusCode when there is no http object', function () {
+      const event = scrub(errorEvent('x'), {originalException: Object.assign(new Error('x'), {statusCode: 503})})
+      expect(event.tags).to.deep.equal({status_code: 503})
+    })
+
+    it('adds no tags for an error without an HTTP status or API error code', function () {
+      expect(scrub(errorEvent('x'), {originalException: new Error('x')})).to.not.have.property('tags')
+      expect(scrub(errorEvent('x'), {originalException: 'a string'})).to.not.have.property('tags')
     })
 
     it('keeps the exception type and a non-sensitive message intact', function () {

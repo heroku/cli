@@ -2,10 +2,11 @@ import {HerokuAPIError} from '@heroku-cli/command'
 import {HTTP, HTTPError} from '@heroku/http-call'
 import {expect} from 'chai'
 import nock from 'nock'
+import os from 'node:os'
 
 import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
 import {
-  CLIError, parseWorkerEnvelope, scrubCredentials, serializeTelemetryData,
+  CLIError, parseWorkerEnvelope, redactHomeDir, scrubCredentials, serializeTelemetryData,
 } from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
@@ -15,7 +16,7 @@ const FAKE_QUERY_TOKEN = ['query', 'secret', 'value'].join('')
 const FAKE_PG_PASSWORD = ['hunter', '2', 'password'].join('')
 
 const ALLOWED_KEYS = new Set([
-  '_type', 'cliRunDuration', 'code', 'context', 'http', 'message', 'name', 'oclif', 'stack', 'statusCode',
+  '_type', 'body', 'cliRunDuration', 'code', 'context', 'http', 'message', 'name', 'oclif', 'stack', 'statusCode',
 ])
 
 function roundTrip(error: Error): Record<string, unknown> {
@@ -74,6 +75,7 @@ describe('telemetry worker payload', function () {
       const payload = roundTrip(await realApiError(500))
       expect(Object.keys(payload).filter(key => !ALLOWED_KEYS.has(key))).to.deep.equal([])
       expect(payload.http).to.deep.equal({statusCode: 500})
+      expect(payload.body).to.deep.equal({id: 'test_error'})
     })
 
     it('does not carry the Authorization header or request details', async function () {
@@ -132,6 +134,31 @@ describe('telemetry worker payload', function () {
       expect(isExpectedError(rebuild(payload))).to.equal(true)
     })
 
+    it('keeps only the API error code from the response body', function () {
+      const error = Object.assign(new Error('Couldn\'t find that app.'), {
+        body: {
+          app: {name: 'secret-app'}, id: 'not_found', message: 'Couldn\'t find that app.', url: 'https://x',
+        },
+      })
+      expect(roundTrip(error).body).to.deep.equal({id: 'not_found'})
+    })
+
+    it('drops a body id that is not an API error code', function () {
+      for (const id of ['01234567-89ab-cdef-0123-456789abcdef', 'Not Found', 42, `x${'a'.repeat(64)}`]) {
+        expect(roundTrip(Object.assign(new Error('x'), {body: {id}})), String(id)).to.not.have.property('body')
+      }
+    })
+
+    it('replaces the home directory in the message and the stack', function () {
+      const error = new Error(`ENOENT: no such file or directory, open '${os.homedir()}/.netrc'`)
+      error.stack = `${error.message}\n    at run (file:///Users/jane/.local/share/heroku/client/lib/run.js:1:2)`
+      const payload = roundTrip(error)
+      expect(payload.message).to.equal('ENOENT: no such file or directory, open \'~/.netrc\'')
+      expect(payload.stack).to.include('(file://~/.local/share/heroku/client/lib/run.js:1:2)')
+      expect(JSON.stringify(payload)).to.not.include(os.homedir())
+      expect(JSON.stringify(payload)).to.not.include('jane')
+    })
+
     it('keeps falsy values the allowlist reads', function () {
       const error = Object.assign(new Error('Received SIGINT'), {context: {isTTY: false}, oclif: {exit: 0}})
       const payload = roundTrip(error)
@@ -166,6 +193,27 @@ describe('telemetry worker payload', function () {
       expect(scrubCredentials('plain message 1700000000')).to.equal('plain message 1700000000')
       expect(scrubCredentials(null)).to.equal(null)
       expect(scrubCredentials(42)).to.equal(42)
+    })
+  })
+
+  describe('redactHomeDir', function () {
+    it('replaces the current user\'s home directory', function () {
+      expect(redactHomeDir(`open ${os.homedir()}/x`)).to.equal('open ~/x')
+    })
+
+    it('replaces macOS and Linux homes, including in file URLs', function () {
+      expect(redactHomeDir('/Users/jane/x and /home/sam/y')).to.equal('~/x and ~/y')
+      expect(redactHomeDir('at file:///Users/jane/a.js:1:2')).to.equal('at file://~/a.js:1:2')
+    })
+
+    it('replaces Windows profiles with either slash', function () {
+      expect(redactHomeDir(String.raw`at C:\Users\jane\AppData\a.js:1:2`)).to.equal(String.raw`at ~\AppData\a.js:1:2`)
+      expect(redactHomeDir('at file:///C:/Users/jane/a.js:1:2')).to.equal('at file:///~/a.js:1:2')
+    })
+
+    it('leaves paths outside a home directory alone', function () {
+      const text = '/usr/local/lib/node_modules/heroku/a.js /opt/home/x /var/Users/y'
+      expect(redactHomeDir(text)).to.equal(text)
     })
   })
 })

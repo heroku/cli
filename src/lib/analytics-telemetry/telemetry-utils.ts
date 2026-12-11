@@ -1,6 +1,7 @@
 import {CREDENTIAL_PATTERNS, Scrubber} from '@heroku/js-blanket'
 import debug from 'debug'
 import {spawn} from 'node:child_process'
+import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -22,6 +23,9 @@ let credentialScrubber: Scrubber | undefined
 
 export interface CLIError extends Error {
   _type?: 'error'
+  body?: {
+    id?: unknown
+  }
   cliRunDuration?: number | string
   code?: string
   context?: {
@@ -191,6 +195,60 @@ export function serializeTelemetryData(data: WorkerData): string {
   return JSON.stringify(envelope)
 }
 
+// The user's home directory as it appears in paths: macOS and Linux homes,
+// Windows profiles with either slash (stack traces use file:///C:/Users/...),
+// and the legacy Windows location. The name is any run of characters up to
+// the next separator, whitespace, quote or bracket.
+const HOME_DIR_PATTERNS: readonly RegExp[] = [
+  // Windows first, so `C:/Users/jane` is not matched as a POSIX `/Users/jane`.
+  /\b[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s"'`()<>[\]{}:]{1,255}/gi,
+  /(?<![\w.-])\/(?:Users|home)\/[^/\s"'`()<>[\]{}:]{1,255}/g,
+]
+
+/**
+ * Replace the user's home directory in free text with `~`. Stack frames and
+ * file errors (ENOENT, EACCES) carry absolute paths, and the home directory
+ * usually contains the user's name. Replaces the actual home directory first,
+ * so homes outside the usual locations are covered too, then any path under
+ * a standard home location, which also covers other users' homes.
+ */
+export function redactHomeDir(text: string): string {
+  const home = os.homedir()
+  let result = home.length > 1 ? text.split(home).join('~') : text
+  for (const pattern of HOME_DIR_PATTERNS) {
+    result = result.replace(pattern, '~')
+  }
+
+  return result
+}
+
+/**
+ * Scrub free text from an error before it leaves the process: credentials
+ * first, then the home directory.
+ */
+export function scrubErrorText<T extends string | undefined>(text: T): T {
+  return (typeof text === 'string' ? redactHomeDir(scrubCredentials(text)) : text) as T
+}
+
+/**
+ * The Heroku API's error code (`not_found`, `forbidden`, `two_factor`), from
+ * a HerokuAPIError's response body. A raw HTTPError's body is the whole
+ * response and could hold anything, so only a short snake_case string is
+ * accepted.
+ */
+export function apiErrorId(error: CLIError): string | undefined {
+  const id = error.body?.id
+  return typeof id === 'string' && /^[a-z][a-z\d_]{0,63}$/.test(id) ? id : undefined
+}
+
+/**
+ * The HTTP status of a failed request, from whichever field carries it.
+ */
+export function errorStatusCode(error: CLIError): number | undefined {
+  const statusCode = error.http?.statusCode ?? error.statusCode
+  return typeof statusCode === 'number' ? statusCode : undefined
+}
+
 function toSerializedPayload(data: WorkerData): SerializedWorkerData {
   if (data instanceof Error) {
     // Allowlist, never spread the error. Errors carry live objects that are
@@ -204,10 +262,15 @@ function toSerializedPayload(data: WorkerData): SerializedWorkerData {
       _type: 'error',
       cliRunDuration: errorData.cliRunDuration,
       code: errorData.code,
-      message: scrubCredentials(errorData.message),
+      message: scrubErrorText(errorData.message),
       name: errorData.name,
-      stack: scrubCredentials(errorData.stack),
+      stack: scrubErrorText(errorData.stack),
       statusCode: errorData.statusCode,
+    }
+
+    const id = apiErrorId(errorData)
+    if (id !== undefined) {
+      payload.body = {id}
     }
 
     // isExpectedError reads http.statusCode and oclif.exit; nothing else
@@ -270,14 +333,14 @@ export function scrubCredentials<T>(value: T): T {
 
 /**
  * Describe a caught error for debug output: its stack (which starts with the
- * name and message), scrubbed of credentials. Only the text is used, never the
+ * name and message), scrubbed of credentials and the home directory. Only the text is used, never the
  * error's other properties, because an HTTP error carries its request headers.
  * Scrubbing the Error object itself would print nothing useful: the scrubber
  * copies only enumerable properties, and `message` and `stack` are not.
  */
 export function describeError(error: unknown): string {
   const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
-  return scrubCredentials(text)
+  return scrubErrorText(text)
 }
 
 /**
