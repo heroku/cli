@@ -242,9 +242,10 @@ export function scrubErrorText<T extends string | undefined>(text: T): T {
 
   const window = text.slice(0, MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN)
   const scrubbed = redactHomeDir(scrubCredentials(window))
-  // Only a credential cut at the window's end can escape scrubbing, and it
-  // starts at least SCRUB_MARGIN before that end. Replacements earlier in the
-  // window can shorten the text and move it closer, so keep that much less.
+  // Only a credential cut at the window's end can escape scrubbing. It starts
+  // at most SCRUB_MARGIN before that end, so at or after the 64 KB mark.
+  // Replacements earlier in the window can shorten the text and move it
+  // before the mark, so keep that much less.
   const keep = Math.min(MAX_ERROR_TEXT_LENGTH, MAX_ERROR_TEXT_LENGTH + scrubbed.length - window.length)
   return `${scrubbed.slice(0, keep)} [truncated]` as T
 }
