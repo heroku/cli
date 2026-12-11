@@ -3,14 +3,14 @@ import {
 } from '@heroku/js-blanket'
 import * as Sentry from '@sentry/node'
 
-import {describeError, redactHomeDir, scrubErrorText} from './telemetry-scrubbing.js'
 import {
   CLIError,
   getVersion,
   isDev,
   isTelemetryEnabled,
   telemetryDebug,
-} from './telemetry-utils.js'
+} from './telemetry-config.js'
+import {describeError, redactHomeDir, scrubErrorText} from './telemetry-scrubbing.js'
 import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
 const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.ingest.us.sentry.io/4508767754846208'

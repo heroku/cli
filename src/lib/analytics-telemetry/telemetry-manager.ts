@@ -10,14 +10,14 @@ import type SentryClient from './sentry-client.js'
 
 import {isExpectedError} from './error-classification.js'
 // Import internal dependencies
-import {scrubCredentials} from './telemetry-scrubbing.js'
 import {
   isTelemetryEnabled,
   setVersion,
   Telemetry,
   TelemetryData,
   telemetryDebug,
-} from './telemetry-utils.js'
+} from './telemetry-config.js'
+import {scrubCredentials} from './telemetry-scrubbing.js'
 
 /**
  * Options passed to telemetry setup (from oclif hooks)

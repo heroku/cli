@@ -5,8 +5,8 @@ import fs from 'fs-extra'
 import path from 'node:path'
 
 import HerokulyticsConfig from './herokulytics-config.js'
+import {HerokulyticsData, telemetryDebug} from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
-import {HerokulyticsData, telemetryDebug} from './telemetry-utils.js'
 
 export interface AnalyticsInterface {
   event: string;

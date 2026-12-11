@@ -3,9 +3,8 @@ import childProcess from 'node:child_process'
 import {syncBuiltinESMExports} from 'node:module'
 import * as sinon from 'sinon'
 
-import {
-  parseWorkerEnvelope, spawnTelemetryWorker, Telemetry,
-} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {parseWorkerEnvelope, spawnTelemetryWorker} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 
 const telemetry: Telemetry = {
   _type: 'otel',

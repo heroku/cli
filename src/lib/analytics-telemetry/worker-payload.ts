@@ -1,6 +1,6 @@
 import type {
   CLIError, HerokulyticsData, Telemetry, WorkerData,
-} from './telemetry-utils.js'
+} from './telemetry-config.js'
 
 import {scrubErrorText, scrubStack} from './telemetry-scrubbing.js'
 

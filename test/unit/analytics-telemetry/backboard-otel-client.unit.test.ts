@@ -3,7 +3,7 @@ import nock from 'nock'
 import * as sinon from 'sinon'
 
 import BackboardOtelClient from '../../../src/lib/analytics-telemetry/backboard-otel-client.js'
-import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 
 const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 
