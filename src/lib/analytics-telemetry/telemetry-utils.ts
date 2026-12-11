@@ -1,3 +1,4 @@
+import {CREDENTIAL_PATTERNS, Scrubber} from '@heroku/js-blanket'
 import debug from 'debug'
 import {spawn} from 'node:child_process'
 import path from 'node:path'
@@ -17,6 +18,7 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 // Cached values
 let version: string | undefined
 let cachedToken: string | undefined
+let credentialScrubber: Scrubber | undefined
 
 export interface CLIError extends Error {
   _type?: 'error'
@@ -191,21 +193,39 @@ export function serializeTelemetryData(data: WorkerData): string {
 
 function toSerializedPayload(data: WorkerData): SerializedWorkerData {
   if (data instanceof Error) {
+    // Allowlist, never spread the error. Errors carry live objects that are
+    // not safe to ship: a HerokuAPIError's `http` is an HTTPError whose own
+    // `.http` is the request/response pair, including the Authorization
+    // header. Those objects are circular, so JSON.stringify threw and the
+    // error was silently dropped. Only the fields the worker and the clients
+    // read are copied; free text is scrubbed of credentials.
     const errorData = data as CLIError
-    return {
-      // Include any other enumerable properties first
-      ...data,
-      // Then override with important properties to ensure they're captured
+    const payload: SerializedError = {
       _type: 'error',
       cliRunDuration: errorData.cliRunDuration,
       code: errorData.code,
-      http: errorData.http,
-      message: errorData.message,
+      message: scrubCredentials(errorData.message),
       name: errorData.name,
-      oclif: errorData.oclif,
-      stack: errorData.stack,
+      stack: scrubCredentials(errorData.stack),
       statusCode: errorData.statusCode,
     }
+
+    // isExpectedError reads http.statusCode and oclif.exit; nothing else
+    // from either object is needed.
+    if (errorData.http?.statusCode !== undefined) {
+      payload.http = {statusCode: errorData.http.statusCode}
+    }
+
+    // The SIGINT handler snapshots whether stdin was a TTY at signal time.
+    if (typeof errorData.context?.isTTY === 'boolean') {
+      payload.context = {isTTY: errorData.context.isTTY}
+    }
+
+    if (errorData.oclif?.exit !== undefined) {
+      payload.oclif = {exit: errorData.oclif.exit}
+    }
+
+    return payload
   }
 
   // Discriminate the remaining, non-Error variants of WorkerData by _type
@@ -237,6 +257,18 @@ export function parseWorkerEnvelope(input: string): WorkerEnvelope {
 }
 
 /**
+ * Replace credentials (tokens, Authorization headers, URL passwords, secret
+ * query parameters, JWTs and similar) in free text or in a structure. Uses
+ * only CREDENTIAL_PATTERNS: field-name matching is not applied, so ordinary
+ * values such as `code` or `name` pass through untouched. Non-string
+ * primitives are returned as they are.
+ */
+export function scrubCredentials<T>(value: T): T {
+  credentialScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS]})
+  return credentialScrubber.scrub(value).data
+}
+
+/**
  * Set CLI version (called once during setup)
  */
 export function setVersion(v: string): void {
@@ -249,6 +281,9 @@ export function setVersion(v: string): void {
  */
 export function spawnTelemetryWorker(data: WorkerData): void {
   try {
+    // Serialize before spawning so a payload that cannot be serialized never
+    // leaves an orphaned worker waiting on stdin.
+    const serialized = serializeTelemetryData(data)
     const workerPath = path.join(__dirname, '..', '..', '..', 'dist', 'lib', 'analytics-telemetry', 'telemetry-worker.js')
     const child = spawn(process.execPath, [workerPath], {
       detached: true,
@@ -259,7 +294,7 @@ export function spawnTelemetryWorker(data: WorkerData): void {
     })
 
     // Send data via stdin
-    child.stdin.write(serializeTelemetryData(data))
+    child.stdin.write(serialized)
     child.stdin.end()
 
     // Detach from parent so it can exit immediately

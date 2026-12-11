@@ -4,7 +4,7 @@ import {
 import * as Sentry from '@sentry/node'
 
 import {
-  CLIError, getVersion, isDev, isTelemetryEnabled, telemetryDebug,
+  CLIError, getVersion, isDev, isTelemetryEnabled, scrubCredentials, telemetryDebug,
 } from './telemetry-utils.js'
 
 const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.ingest.us.sentry.io/4508767754846208'
@@ -57,19 +57,18 @@ export default class SentryClient {
     try {
       telemetryDebug('Sentry payload: %O', {
         code: data.code,
-        context: data.context,
-        message: data.message,
+        message: scrubCredentials(data.message),
         name: data.name,
-        stack: data.stack,
+        stack: scrubCredentials(data.stack),
         statusCode: data.statusCode,
       })
-      telemetryDebug('Capturing exception in Sentry: %s', data.message)
+      telemetryDebug('Capturing exception in Sentry: %s', scrubCredentials(data.message))
       Sentry.captureException(data)
       // ensures all events are sent to Sentry before exiting.
       await Sentry.flush()
       telemetryDebug('Successfully flushed error to Sentry')
     } catch (error) {
-      telemetryDebug('Error sending to Sentry: %O', error)
+      telemetryDebug('Error sending to Sentry: %O', scrubCredentials(error))
     }
   }
 

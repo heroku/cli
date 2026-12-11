@@ -79,6 +79,62 @@ describe('backboard-otel-client', function () {
       honeycombAPI.done()
     })
 
+    describe('exported error spans', function () {
+      const fakeToken = ['query', 'secret', 'value'].join('')
+
+      // Collects every attribute of every span event and the span status from
+      // the OTLP request body that reaches the (nock-intercepted) exporter.
+      async function exportedError(error: Error): Promise<{eventAttributes: Record<string, unknown>; statusMessage?: string}> {
+        let body: any
+        const honeycombAPI = nock(isDev ? 'https://backboard.staging.herokudev.com' : 'https://backboard.heroku.com')
+          .post('/otel/v1/traces', requestBody => {
+            body = requestBody
+            return true
+          })
+          .reply(200)
+
+        await client.send(error)
+        honeycombAPI.done()
+
+        const span = body.resourceSpans[0].scopeSpans[0].spans[0]
+        const eventAttributes: Record<string, unknown> = {}
+        for (const attribute of span.events[0].attributes) {
+          eventAttributes[attribute.key] = Object.values(attribute.value)[0]
+        }
+
+        return {eventAttributes, statusMessage: span.status?.message}
+      }
+
+      it('scrubs credentials from the exception message, stack and status message', async function () {
+        const error = new Error(`HTTP Error 500 for GET https://api.heroku.com/apps/x?token=${fakeToken}`)
+        const {eventAttributes, statusMessage} = await exportedError(error)
+
+        expect(JSON.stringify(eventAttributes)).to.not.include(fakeToken)
+        expect(statusMessage).to.not.include(fakeToken)
+        expect(eventAttributes['exception.message']).to.include('?token=[SCRUBBED]')
+        expect(statusMessage).to.include('?token=[SCRUBBED]')
+        expect(eventAttributes['exception.stacktrace']).to.be.a('string')
+      })
+
+      it('keeps the error code as the exception type so it does not collapse to Error', async function () {
+        const error = Object.assign(new Error('socket hang up'), {code: 'ECONNRESET'})
+        const {eventAttributes} = await exportedError(error)
+        expect(eventAttributes['exception.type']).to.equal('ECONNRESET')
+      })
+
+      it('uses the error name as the exception type when there is no code', async function () {
+        const error = new TypeError('bad input')
+        const {eventAttributes} = await exportedError(error)
+        expect(eventAttributes['exception.type']).to.equal('TypeError')
+      })
+
+      it('does not export other properties of the error', async function () {
+        const error = Object.assign(new Error('x'), {config: {headers: {Authorization: `Bearer ${fakeToken}`}}})
+        const {eventAttributes} = await exportedError(error)
+        expect(JSON.stringify(eventAttributes)).to.not.include(fakeToken)
+      })
+    })
+
     it('handles errors gracefully', async function () {
       const honeycombAPI = nock(isDev ? 'https://backboard.staging.herokudev.com' : 'https://backboard.heroku.com')
         .post('/otel/v1/traces')

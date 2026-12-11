@@ -12,6 +12,7 @@ import {isExpectedError} from './error-classification.js'
 // Import internal dependencies
 import {
   isTelemetryEnabled,
+  scrubCredentials,
   setVersion,
   Telemetry,
   TelemetryData,
@@ -79,10 +80,10 @@ class TelemetryManager {
       const skipSentry = isExpectedError(telemetry)
 
       if (skipSentry) {
-        telemetryDebug('Sending error to Honeycomb only (excluded from Sentry): %s', telemetry.message)
+        telemetryDebug('Sending error to Honeycomb only (excluded from Sentry): %s', scrubCredentials(telemetry.message))
         await backboardOtelClient.send(telemetry)
       } else {
-        telemetryDebug('Sending error to Honeycomb and Sentry: %s', telemetry.message)
+        telemetryDebug('Sending error to Honeycomb and Sentry: %s', scrubCredentials(telemetry.message))
         await Promise.all([
           backboardOtelClient.send(telemetry),
           sentryClient.send(telemetry),

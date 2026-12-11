@@ -7,16 +7,18 @@ const finallyHook: Hook<'finally'> = async function (options) {
   }
 
   // Record every error via the telemetry worker; telemetry-manager decides Sentry vs Honeycomb-only.
-  const {getTelemetryDisabledReason, isTelemetryEnabled, spawnTelemetryWorker, telemetryDebug} = await import('../../lib/analytics-telemetry/telemetry-utils.js')
+  const {
+    getTelemetryDisabledReason, isTelemetryEnabled, scrubCredentials, spawnTelemetryWorker, telemetryDebug,
+  } = await import('../../lib/analytics-telemetry/telemetry-utils.js')
 
   // Use the consolidated telemetry check
   if (!isTelemetryEnabled()) {
     const reason = getTelemetryDisabledReason()
-    telemetryDebug('Telemetry disabled (%s): skipping finally hook, not sending error: %s', reason, options.error.message)
+    telemetryDebug('Telemetry disabled (%s): skipping finally hook, not sending error: %s', reason, scrubCredentials(options.error.message))
     return
   }
 
-  telemetryDebug('Telemetry enabled: finally hook spawning worker to send error: %s', options.error.message)
+  telemetryDebug('Telemetry enabled: finally hook spawning worker to send error: %s', scrubCredentials(options.error.message))
   // Spawn background process to send error without blocking
   spawnTelemetryWorker(options.error)
 }

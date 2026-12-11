@@ -12,6 +12,7 @@ import {
   getVersion,
   isDev,
   isTelemetryEnabled,
+  scrubCredentials,
   TelemetryData,
   telemetryDebug,
 } from './telemetry-utils.js'
@@ -43,19 +44,30 @@ export default class BackboardOtelClient {
 
       if (data instanceof Error) {
         const errorData = data as CLIError
+        // Record a scrubbed copy, never the Error itself: recordException on
+        // the raw error would export every field it carries, and the message
+        // can contain credentials (URLs with ?token=, connection strings).
+        // `code` is kept so ECONNRESET and friends do not collapse to "Error".
+        const message = scrubCredentials(errorData.message)
+        const stack = scrubCredentials(errorData.stack)
         telemetryDebug('Honeycomb payload (error): %O', {
           cliRunDuration: errorData.cliRunDuration,
           code: errorData.code,
-          message: errorData.message,
+          message,
           name: errorData.name,
-          stack: errorData.stack,
+          stack,
         })
-        span.recordException(data)
+        span.recordException({
+          code: errorData.code,
+          message,
+          name: errorData.name,
+          stack,
+        })
         span.setStatus({
           code: SpanStatusCode.ERROR,
-          message: data.message,
+          message,
         })
-        telemetryDebug('Recorded exception in span: %s', data.message)
+        telemetryDebug('Recorded exception in span: %s', message)
       } else {
         telemetryDebug('Honeycomb payload (telemetry): %O', {
           cliRunDuration: data.cliRunDuration,
@@ -88,7 +100,7 @@ export default class BackboardOtelClient {
       await processor.forceFlush()
       telemetryDebug('Successfully flushed telemetry to Honeycomb')
     } catch (error) {
-      telemetryDebug('Error sending telemetry to Honeycomb: %O', error)
+      telemetryDebug('Error sending telemetry to Honeycomb: %O', scrubCredentials(error))
       debug('could not send telemetry')
     }
   }
