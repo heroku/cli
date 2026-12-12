@@ -89,6 +89,11 @@ export const legacyEssentialAddon: DeepRequired<Heroku.AddOn> = {
   plan: {...addon.plan, name: 'heroku-postgresql:mini-0'},
 }
 
+export const legacyShieldAddon: DeepRequired<Heroku.AddOn> = {
+  ...addon,
+  plan: {...addon.plan, name: 'heroku-postgresql:shield-0'},
+}
+
 export const nonPostgresAddon: DeepRequired<Heroku.AddOn> = {
   ...addon,
   addon_service: {

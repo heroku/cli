@@ -27,6 +27,8 @@ export default class Index extends Command {
     if (database) {
       const dbResolver = new utils.pg.DatabaseResolver(this.heroku)
       const {addon} = await dbResolver.getAttachment(app, database)
+      if (utils.pg.isAdvancedDatabase(addon))
+        throw new Error(`pg:links isn't available for Advanced-tier databases.\nUse ${color.code(`heroku data:pg:links ${addon.name} -a ${app}`)} instead.`)
       dbs = [addon]
     } else {
       const dbResolver = new utils.pg.DatabaseResolver(this.heroku)
