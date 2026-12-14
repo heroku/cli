@@ -102,6 +102,7 @@ jobs:
   scope:
     name: pick jobs
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       source: ${{ steps.scope.outputs.source }}
       published: ${{ steps.scope.outputs.published }}
@@ -146,6 +147,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.source == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -269,6 +271,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.published == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
