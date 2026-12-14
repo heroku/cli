@@ -1,9 +1,11 @@
 import {expect} from 'chai'
-import {
+import fs, {
   existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs'
+import {syncBuiltinESMExports} from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import * as sinon from 'sinon'
 
 import {
   handOffPayload, MAX_ENV_PAYLOAD_LENGTH, PAYLOAD_ENV, readWorkerInput, STALE_PAYLOAD_FILE_MS, sweepStalePayloadFiles,
@@ -67,6 +69,21 @@ describe('worker hand-off', function () {
 
       expect(readWorkerInput(env, args, tmpDir)).to.equal(serialized)
       expect(existsSync(args[0])).to.be.false
+    })
+
+    it('still returns the payload when the file cannot be deleted', function () {
+      const serialized = 'z'.repeat(MAX_ENV_PAYLOAD_LENGTH + 1)
+      const {args, env} = handOffPayload(serialized, {}, tmpDir)
+      const rmSync = sinon.stub(fs, 'rmSync').throws(Object.assign(new Error('EBUSY'), {code: 'EBUSY'}))
+      syncBuiltinESMExports()
+
+      try {
+        expect(readWorkerInput(env, args, tmpDir)).to.equal(serialized)
+        expect(rmSync.calledOnce).to.be.true
+      } finally {
+        rmSync.restore()
+        syncBuiltinESMExports()
+      }
     })
 
     it('neither reads nor deletes a file that is not a payload file', function () {

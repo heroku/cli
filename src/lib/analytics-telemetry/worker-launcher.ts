@@ -1,14 +1,14 @@
 import {spawn, type StdioOptions} from 'node:child_process'
 import {
-  closeSync, mkdirSync, openSync, rmSync,
+  closeSync, mkdirSync, openSync, rmSync, statSync,
 } from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 import {getVersion, telemetryDebug, type WorkerData} from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
-import {handOffPayload} from './worker-handoff.js'
-import {type SerializedWorkerData, toSerializedPayload} from './worker-payload.js'
+import {handOffPayload, type WorkerEnvelope} from './worker-handoff.js'
+import {toSerializedPayload} from './worker-payload.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -18,16 +18,10 @@ const DEFAULT_WORKER_PATH = path.join(__dirname, '..', '..', '..', 'dist', 'lib'
 /** Name of the file, in the CLI's cache directory, that workers log to under DEBUG. */
 export const WORKER_LOG_FILE = 'telemetry-worker.log'
 
-let workerLogDir: string | undefined
+/** The worker log starts over once it is larger than this. */
+export const MAX_WORKER_LOG_BYTES = 1024 * 1024
 
-// Envelope handed to the worker. The worker runs in a separate Node process,
-// so module-level state in the command's process (e.g. the CLI version cached
-// via setVersion) does not carry across. Fields the worker needs to re-hydrate
-// before initializing clients belong here.
-export interface WorkerEnvelope {
-  cliVersion: string
-  payload: SerializedWorkerData
-}
+let workerLogDir: string | undefined
 
 export interface SpawnTelemetryWorkerOptions {
   /** Worker script to run. Tests point this at a stub. */
@@ -38,7 +32,7 @@ export interface SpawnTelemetryWorkerOptions {
  * Serialize data for the telemetry worker.
  *
  * Every payload is wrapped in a WorkerEnvelope. The worker relies on this
- * shape unconditionally — see parseWorkerEnvelope.
+ * shape unconditionally — see parseWorkerEnvelope in worker-handoff.ts.
  */
 export function serializeTelemetryData(data: WorkerData): string {
   const envelope: WorkerEnvelope = {cliVersion: getVersion(), payload: toSerializedPayload(data)}
@@ -46,36 +40,32 @@ export function serializeTelemetryData(data: WorkerData): string {
 }
 
 /**
- * Parse a worker envelope. Pure — no side effects.
- *
- * The caller is responsible for applying the envelope's cliVersion via
- * setVersion before any client (Sentry, OTEL) reads getVersion(). Keeping
- * the parse and the state hydration in the caller makes the ordering
- * visible at the call site.
- */
-export function parseWorkerEnvelope(input: string): WorkerEnvelope {
-  return JSON.parse(input) as WorkerEnvelope
-}
-
-/**
- * Set the directory workers log to under DEBUG (the CLI's cache directory).
- * Without one, a worker's output is discarded.
+ * Set the directory workers log to when heroku:analytics debugging is on
+ * (the CLI's cache directory). Without one, a worker's output is discarded.
  */
 export function setWorkerLogDir(dir: string | undefined): void {
   workerLogDir = dir
 }
 
 /**
- * Under DEBUG, open the worker log for appending, so workers' output survives
- * the CLI exiting. Workers never write to the CLI's stderr: one that
- * outlives the CLI would print over the user's prompt.
+ * When heroku:analytics debugging is on, open the worker log for appending,
+ * so workers' output survives the CLI exiting. Workers never write to the
+ * CLI's stderr: one that outlives the CLI would print over the user's prompt.
+ * Only the current user can read the log; it starts over past 1 MB.
  */
 function openWorkerLog(): number | undefined {
-  if (!process.env.DEBUG || !workerLogDir) return undefined
+  if (!telemetryDebug.enabled || !workerLogDir) return undefined
   try {
     mkdirSync(workerLogDir, {recursive: true})
     const file = path.join(workerLogDir, WORKER_LOG_FILE)
-    const fd = openSync(file, 'a')
+    let flags = 'a'
+    try {
+      if (statSync(file).size > MAX_WORKER_LOG_BYTES) flags = 'w'
+    } catch {
+      // No log yet.
+    }
+
+    const fd = openSync(file, flags, 0o600)
     telemetryDebug('Telemetry worker output goes to %s', file)
     return fd
   } catch (error) {

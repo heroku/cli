@@ -9,8 +9,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 
 import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {MAX_ENV_PAYLOAD_LENGTH} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
-import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
+import {MAX_ENV_PAYLOAD_LENGTH, parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // The built launcher, so the CLI process below starts as fast as the real one.
@@ -18,8 +17,8 @@ const LAUNCHER = path.resolve(__dirname, '../../../dist/lib/analytics-telemetry/
 
 // The stub worker waits this long before it reads its payload, like a real
 // worker starting Node and loading its imports, only slower.
-const WORKER_DELAY_MS = 2000
-// How soon the CLI must exit after it starts the worker.
+const WORKER_DELAY_MS = 3000
+// How soon the CLI must exit, and close its output, after it starts the worker.
 const MAX_EXIT_MS = 1000
 
 const STUB_WORKER = `
@@ -57,7 +56,12 @@ const telemetry: Telemetry = {
   version: '1.0.0',
 }
 
-/** Run the CLI stand-in; resolve with how long it took to exit after starting the worker. */
+/**
+ * Run the CLI stand-in; resolve with how long after starting the worker it
+ * exited and its stdout and stderr closed. Timing to 'close', not 'exit',
+ * catches a worker that holds the CLI's output open, which would make
+ * `$x = heroku version` or `heroku apps | jq` wait for the worker.
+ */
 function runCli(env: NodeJS.ProcessEnv): Promise<number> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [env.STUB_CLI!], {env, stdio: ['ignore', 'pipe', 'pipe']})
@@ -70,7 +74,7 @@ function runCli(env: NodeJS.ProcessEnv): Promise<number> {
       stderr += chunk
     })
     child.on('error', reject)
-    child.on('exit', code => {
+    child.on('close', code => {
       if (code !== 0 || spawnedAt === undefined) {
         reject(new Error(`The CLI stand-in exited ${code} before starting the worker: ${stderr}`))
       } else {

@@ -2,7 +2,8 @@ import {expect} from 'chai'
 import * as sinon from 'sinon'
 
 import * as telemetryConfig from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {parseWorkerEnvelope, serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
+import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 
 describe('telemetry-config', function () {
   let sandbox: sinon.SinonSandbox

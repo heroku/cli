@@ -333,10 +333,11 @@ function budgetWarnings(options, results) {
 
 // Runs the CLI once under DEBUG and returns everything it and its telemetry
 // workers logged. Builds since the telemetry worker hand-off change log their
-// workers to telemetry-worker.log in the cache directory; older builds pass
-// their stderr on to the workers. Stderr is a file, not a pipe: on macOS and
-// Linux a pipe is a socket, and the first worker to exit ends it for every
-// process that shares it, so later workers' lines would be lost.
+// workers to a file, telemetry-worker.log in the cache directory, and print
+// its path; older builds pass their stderr on to the workers. Stderr is a
+// file, not a pipe: on macOS and Linux a pipe is a socket, and the first
+// worker to exit ends it for every process that shares it, so later workers'
+// lines would be lost.
 async function runWithDebug({args, entry, node}, env, file) {
   const workerLog = path.join(env.HEROKU_CACHE_DIR, 'telemetry-worker.log')
   rmSync(workerLog, {force: true})
@@ -348,7 +349,10 @@ async function runWithDebug({args, entry, node}, env, file) {
       child.once('exit', (exitCode, exitSignal) => resolve({code: exitCode, signal: exitSignal}))
     })
     await waitForWorkers()
-    const stderr = readFileSync(file, 'utf8') + (existsSync(workerLog) ? readFileSync(workerLog, 'utf8') : '')
+    const cliStderr = readFileSync(file, 'utf8')
+    const logged = [...cliStderr.matchAll(/Telemetry worker output goes to (.+?)\r?$/gm)].map(match => match[1])
+    const workerLogs = [...new Set(logged.length > 0 ? logged : [workerLog])]
+    const stderr = cliStderr + workerLogs.map(log => (existsSync(log) ? readFileSync(log, 'utf8') : '')).join('')
     if (code !== 0) throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}\n${stderr}`)
     return stderr
   } finally {

@@ -4,7 +4,9 @@ import {fileURLToPath} from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
-const root = path.resolve(__dirname, '../../../package.json')
+/** The CLI's root directory, the one with its package.json. */
+export const CLI_ROOT = path.resolve(__dirname, '../../..')
+const root = path.join(CLI_ROOT, 'package.json')
 
 // Debug instance for telemetry operations
 export const telemetryDebug = debug('heroku:analytics')
@@ -39,7 +41,6 @@ export interface CLIError extends Error {
 // Herokulytics data type
 export interface HerokulyticsData {
   _type: 'herokulytics'
-  argv: string[]
   Command: {
     id: string
     plugin?: {

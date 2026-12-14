@@ -31,7 +31,6 @@ export interface AnalyticsInterface {
 // Widening to oclif's Command.Class hid a divergence risk without buying
 // any real type information.
 export interface RecordOpts {
-  argv: string[];
   Command: HerokulyticsData['Command'];
 }
 

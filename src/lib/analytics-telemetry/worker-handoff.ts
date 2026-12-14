@@ -5,6 +5,8 @@ import {
 import os from 'node:os'
 import path from 'node:path'
 
+import type {SerializedWorkerData} from './worker-payload.js'
+
 /**
  * How the CLI hands a telemetry payload to its worker.
  *
@@ -29,6 +31,27 @@ const PAYLOAD_FILE_SUFFIX = '.json'
 
 /** Payload files older than this were left by a worker that died. */
 export const STALE_PAYLOAD_FILE_MS = 10 * 60 * 1000
+
+// Envelope handed to the worker. The worker runs in a separate Node process,
+// so module-level state in the command's process (e.g. the CLI version cached
+// via setVersion) does not carry across. Fields the worker needs to re-hydrate
+// before initializing clients belong here.
+export interface WorkerEnvelope {
+  cliVersion: string
+  payload: SerializedWorkerData
+}
+
+/**
+ * Parse a worker envelope. Pure — no side effects.
+ *
+ * The caller is responsible for applying the envelope's cliVersion via
+ * setVersion before any client (Sentry, OTEL) reads getVersion(). Keeping
+ * the parse and the state hydration in the caller makes the ordering
+ * visible at the call site.
+ */
+export function parseWorkerEnvelope(input: string): WorkerEnvelope {
+  return JSON.parse(input) as WorkerEnvelope
+}
 
 export interface WorkerHandoff {
   /** Arguments to pass to the worker after its script path. */
@@ -78,11 +101,15 @@ export function readWorkerInput(
 
   const [file] = args
   if (!file || !isPayloadFile(file, tmpDir)) return undefined
+  const payload = readFileSync(file, 'utf8')
   try {
-    return readFileSync(file, 'utf8')
-  } finally {
     rmSync(file, {force: true})
+  } catch {
+    // Still send the payload; the sweep deletes the file later. (On Windows,
+    // a scanner can hold a new file open briefly.)
   }
+
+  return payload
 }
 
 /**

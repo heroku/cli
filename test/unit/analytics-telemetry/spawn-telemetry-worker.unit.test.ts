@@ -1,17 +1,17 @@
 import {expect} from 'chai'
 import childProcess from 'node:child_process'
 import {
-  existsSync, fstatSync, mkdtempSync, readFileSync, rmSync,
+  existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import {syncBuiltinESMExports} from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import * as sinon from 'sinon'
 
-import {Telemetry} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {MAX_ENV_PAYLOAD_LENGTH, PAYLOAD_ENV} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {MAX_ENV_PAYLOAD_LENGTH, parseWorkerEnvelope, PAYLOAD_ENV} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
 import {
-  parseWorkerEnvelope, setWorkerLogDir, spawnTelemetryWorker, WORKER_LOG_FILE,
+  MAX_WORKER_LOG_BYTES, setWorkerLogDir, spawnTelemetryWorker, WORKER_LOG_FILE,
 } from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 
 const telemetry: Telemetry = {
@@ -32,7 +32,6 @@ const telemetry: Telemetry = {
 
 describe('spawnTelemetryWorker', function () {
   let sandbox: sinon.SinonSandbox
-  let originalDebug: string | undefined
 
   function stubSpawn() {
     const child = {on: sandbox.stub(), unref: sandbox.stub()}
@@ -41,18 +40,22 @@ describe('spawnTelemetryWorker', function () {
     return {child, spawn}
   }
 
+  // debug reads DEBUG once, at load; setting `enabled` overrides it and null
+  // clears the override.
+  function setAnalyticsDebug(enabled: boolean | null) {
+    (telemetryDebug as {enabled: boolean | null}).enabled = enabled
+  }
+
   beforeEach(function () {
     sandbox = sinon.createSandbox()
-    originalDebug = process.env.DEBUG
-    delete process.env.DEBUG
+    setAnalyticsDebug(false)
   })
 
   afterEach(function () {
     sandbox.restore()
     syncBuiltinESMExports()
     setWorkerLogDir(undefined)
-    if (originalDebug === undefined) delete process.env.DEBUG
-    else process.env.DEBUG = originalDebug
+    setAnalyticsDebug(null)
   })
 
   it('hands the envelope to a detached worker in its environment and lets the CLI exit', function () {
@@ -125,11 +128,11 @@ describe('spawnTelemetryWorker', function () {
     expect(spawn.notCalled).to.be.true
   })
 
-  describe('under DEBUG', function () {
+  describe('with heroku:analytics debugging on', function () {
     let logDir: string
 
     beforeEach(function () {
-      process.env.DEBUG = 'heroku:analytics'
+      setAnalyticsDebug(true)
       logDir = path.join(mkdtempSync(path.join(os.tmpdir(), 'worker-log-test-')), 'cache')
     })
 
@@ -153,6 +156,31 @@ describe('spawnTelemetryWorker', function () {
       expect(() => fstatSync(stdout as number)).to.throw()
     })
 
+    it('creates the log readable only by the current user', function () {
+      if (process.platform === 'win32') this.skip()
+      stubSpawn()
+      setWorkerLogDir(logDir)
+
+      spawnTelemetryWorker(telemetry)
+
+      expect(statSync(path.join(logDir, WORKER_LOG_FILE)).mode.toString(8).slice(-3)).to.equal('600')
+    })
+
+    it('starts the log over once it is larger than the limit', function () {
+      stubSpawn()
+      setWorkerLogDir(logDir)
+      mkdirSync(logDir, {recursive: true})
+      const file = path.join(logDir, WORKER_LOG_FILE)
+
+      writeFileSync(file, 'x'.repeat(100))
+      spawnTelemetryWorker(telemetry)
+      expect(statSync(file).size, 'small log kept').to.equal(100)
+
+      writeFileSync(file, 'x'.repeat(MAX_WORKER_LOG_BYTES + 1))
+      spawnTelemetryWorker(telemetry)
+      expect(statSync(file).size, 'large log emptied').to.equal(0)
+    })
+
     it('discards worker output when no log directory is set', function () {
       const {spawn} = stubSpawn()
 
@@ -160,5 +188,20 @@ describe('spawnTelemetryWorker', function () {
 
       expect((spawn.firstCall.args[2] as childProcess.SpawnOptions).stdio).to.deep.equal(['ignore', 'ignore', 'ignore'])
     })
+  })
+
+  it('discards worker output when heroku:analytics debugging is off, even with a log directory', function () {
+    const {spawn} = stubSpawn()
+    const logDir = mkdtempSync(path.join(os.tmpdir(), 'worker-log-test-'))
+    try {
+      setWorkerLogDir(logDir)
+
+      spawnTelemetryWorker(telemetry)
+
+      expect((spawn.firstCall.args[2] as childProcess.SpawnOptions).stdio).to.deep.equal(['ignore', 'ignore', 'ignore'])
+      expect(existsSync(path.join(logDir, WORKER_LOG_FILE))).to.be.false
+    } finally {
+      rmSync(logDir, {force: true, recursive: true})
+    }
   })
 })

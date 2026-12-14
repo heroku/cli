@@ -8,13 +8,13 @@
  */
 
 import {
-  CLIError, setVersion, TelemetryData, telemetryDebug,
+  CLI_ROOT, CLIError, setVersion, TelemetryData, telemetryDebug,
 } from './telemetry-config.js'
-import {readWorkerInput, sweepStalePayloadFiles} from './worker-handoff.js'
+import {parseWorkerEnvelope, readWorkerInput, sweepStalePayloadFiles} from './worker-handoff.js'
 
 // Maximum lifetime of the worker, so it never lingers on a slow network or
 // any other failure. Sends normally finish well within it.
-const MAX_WORKER_LIFETIME_MS = 5000
+const MAX_WORKER_LIFETIME_MS = 10_000
 
 setTimeout(() => {
   telemetryDebug('Worker timeout reached after %dms, force exiting', MAX_WORKER_LIFETIME_MS)
@@ -27,7 +27,6 @@ async function main(): Promise<void> {
   if (process.argv[2]) sweepStalePayloadFiles()
   if (input === undefined) throw new Error('No telemetry payload')
 
-  const {parseWorkerEnvelope} = await import('./worker-launcher.js')
   const envelope = parseWorkerEnvelope(input)
   // Restore the CLI version in this worker's module scope so any client
   // that lazily reads getVersion() (Sentry.init, OTEL tracer) sees the
@@ -43,11 +42,13 @@ async function main(): Promise<void> {
       import('@oclif/core/config'),
     ])
 
-    // Recreate Config from serialized data
-    const config = await Config.load()
+    // Load the CLI's own config. Without a root, Config.load() loads
+    // @oclif/core's own package instead: the wrong CLI name, version, user
+    // agent and install ID, and a user's skipAnalytics setting ignored.
+    const config = await Config.load(CLI_ROOT)
     const client = new BackboardHerokulyticsClient(config)
 
-    await client.send({argv: parsed.argv, Command: parsed.Command})
+    await client.send({Command: parsed.Command})
     return
   }
 
