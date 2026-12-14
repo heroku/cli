@@ -10,7 +10,7 @@ import {
   isTelemetryEnabled,
   telemetryDebug,
 } from './telemetry-config.js'
-import {describeError, redactHomeDir, scrubErrorText} from './telemetry-scrubbing.js'
+import {describeError, redactLocalDetails, scrubErrorText} from './telemetry-scrubbing.js'
 import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
 const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.ingest.us.sentry.io/4508767754846208'
@@ -37,13 +37,15 @@ export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber()):
     beforeSend(event, hint) {
       // The SDK fills server_name with the machine's hostname, which often
       // contains the user's name. It is not needed to triage CLI errors.
+      // includeServerName stops the SDK reading it; this is a second layer.
       delete event.server_name
-      redactHomeDirs(event)
+      redactLocalDetailsInEvent(event)
       addErrorTags(event, hint.originalException)
       return scrubber.scrub(event).data
     },
     dsn: SENTRY_DSN,
     environment: isDev ? 'development' : 'production',
+    includeServerName: false,
     // Breadcrumbs (console output, HTTP requests) can carry KEY=value text that
     // no pattern can reliably catch, so they are not collected at all.
     maxBreadcrumbs: 0,
@@ -67,18 +69,19 @@ function addErrorTags(event: Sentry.ErrorEvent, originalException: unknown): voi
 }
 
 /**
- * Replace the home directory in the event's messages and stack frames. Errors
- * from the CLI have it removed before they reach the worker, but the SDK also
- * captures the worker's own uncaught errors, whose frames are absolute paths.
+ * Replace the user's home directory and name, and the machine's name, in the
+ * event's messages and stack frames. Errors from the CLI have them removed
+ * before they reach the worker, but the SDK also captures the worker's own
+ * uncaught errors, whose frames are absolute paths.
  */
-function redactHomeDirs(event: Sentry.ErrorEvent): void {
-  if (event.message) event.message = redactHomeDir(event.message)
+function redactLocalDetailsInEvent(event: Sentry.ErrorEvent): void {
+  if (event.message) event.message = redactLocalDetails(event.message)
   for (const exception of event.exception?.values ?? []) {
-    if (exception.value) exception.value = redactHomeDir(exception.value)
+    if (exception.value) exception.value = redactLocalDetails(exception.value)
     for (const frame of exception.stacktrace?.frames ?? []) {
-      if (frame.filename) frame.filename = redactHomeDir(frame.filename)
-      if (frame.abs_path) frame.abs_path = redactHomeDir(frame.abs_path)
-      if (frame.module) frame.module = redactHomeDir(frame.module)
+      if (frame.filename) frame.filename = redactLocalDetails(frame.filename)
+      if (frame.abs_path) frame.abs_path = redactLocalDetails(frame.abs_path)
+      if (frame.module) frame.module = redactLocalDetails(frame.module)
     }
   }
 }

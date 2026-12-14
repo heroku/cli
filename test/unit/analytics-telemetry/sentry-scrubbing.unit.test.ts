@@ -35,6 +35,10 @@ describe('sentry options', function () {
     expect(buildSentryOptions().skipOpenTelemetrySetup).to.equal(true)
   })
 
+  it('does not collect the hostname', function () {
+    expect(buildSentryOptions().includeServerName).to.equal(false)
+  })
+
   describe('beforeSend scrubbing', function () {
     it('redacts a ?token= query parameter in a URL', function () {
       const message = `HTTP Error 500 for GET https://api.heroku.com/apps/x?token=${FAKE_QUERY_TOKEN}&other=1`
@@ -110,6 +114,25 @@ describe('sentry options', function () {
       expect(event.exception!.values![0].value).to.equal('EACCES: permission denied, open \'~/.netrc\'')
       expect(event.message).to.equal(String.raw`open ~\_netrc failed`)
       expect(JSON.stringify(event)).to.not.include('jane')
+    })
+
+    it('replaces a Windows profile with a space in its name and other Windows paths', function () {
+      const path = String.raw`C:\Users\jane doe\AppData\Local\heroku\client\lib\run.js`
+      const event = scrub({
+        exception: {
+          values: [{
+            stacktrace: {frames: [{abs_path: path, filename: path}]},
+            type: 'Error',
+            value: String.raw`ENOENT: no such file or directory, open '\\fileserver\home\jane\_netrc'`,
+          }],
+        },
+        message: String.raw`open \\wsl$\Ubuntu\home\jane\.netrc failed`,
+      } as Partial<ErrorEvent>)
+      const frame = event.exception!.values![0].stacktrace!.frames![0]
+      expect(frame.abs_path).to.equal(String.raw`~\AppData\Local\heroku\client\lib\run.js`)
+      expect(event.exception!.values![0].value).to.equal(String.raw`ENOENT: no such file or directory, open '<unc>\_netrc'`)
+      expect(event.message).to.equal(String.raw`open ~\.netrc failed`)
+      expect(JSON.stringify(event)).to.not.match(/jane|fileserver/)
     })
 
     it('tags an API failure with its status code and API error code', function () {
