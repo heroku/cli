@@ -11,7 +11,9 @@ name: Windows telemetry repro
 # before #3610).
 #
 # Windows jobs also report whether Defender real-time protection is on, since
-# the installer adds no Defender exclusion for real users.
+# the installer adds no Defender exclusion for real users. Hosted runners ship
+# with it off and C:\ and D:\ excluded, so each Windows job also runs a
+# second time with Defender turned on and the exclusions removed.
 #
 # Report only: a job fails only if a build, download, telemetry check or CLI
 # run fails. Numbers are in the step summary and the JSON artifacts.
@@ -56,19 +58,30 @@ env:
 
 jobs:
   time-source:
-    name: source / ${{ matrix.os }} / ${{ matrix.target }}
+    name: source / ${{ matrix.os }} / ${{ matrix.target }}${{ matrix.defender == 'enabled' && ' / Defender on' || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
         target: [ref, control]
+        defender: [default, enabled]
+        exclude:
+          - os: ubuntu-latest
+            defender: enabled
     steps:
       - name: Check out the timing scripts
         uses: actions/checkout@v7
         with:
           path: harness
           sparse-checkout: scripts/perf
+
+      # Before the build, so files are scanned as they're written, as on a
+      # real machine.
+      - name: Turn on Windows Defender
+        if: matrix.defender == 'enabled'
+        shell: pwsh
+        run: ./harness/scripts/perf/enable-defender.ps1
 
       - name: Report Windows Defender status
         if: runner.os == 'Windows'
@@ -116,6 +129,7 @@ jobs:
         env:
           OS: ${{ matrix.os }}
           TARGET: ${{ matrix.target }}
+          DEFENDER: ${{ matrix.defender }}
           REF: ${{ steps.pick.outputs.ref }}
           RUNS: ${{ inputs.runs || '10' }}
         run: |
@@ -124,9 +138,9 @@ jobs:
           verify=()
           if [ "$TARGET" = ref ]; then verify=(--verify-telemetry); fi
           node ../harness/scripts/perf/time-command.mjs \
-            --label "source, $OS, $TARGET ($REF @ $(git rev-parse --short HEAD))" \
+            --label "source, $OS, $TARGET ($REF @ $(git rev-parse --short HEAD)), Defender $DEFENDER" \
             --runs "$RUNS" \
-            --json "../timing-source-$OS-$TARGET.json" \
+            --json "../timing-source-$OS-$TARGET-$DEFENDER.json" \
             "${verify[@]}" \
             -- version
 
@@ -134,26 +148,35 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: timing-source-${{ matrix.os }}-${{ matrix.target }}
-          path: timing-source-${{ matrix.os }}-${{ matrix.target }}.json
+          name: timing-source-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.defender }}
+          path: timing-source-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.defender }}.json
           if-no-files-found: ignore
 
   time-tarball:
-    name: tarball / ${{ matrix.os }} / ${{ matrix.build }}
+    name: tarball / ${{ matrix.os }} / ${{ matrix.build }}${{ matrix.defender == 'enabled' && ' / Defender on' || '' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: windows-latest, target: win32-x64, build: current}
-          - {os: windows-latest, target: win32-x64, build: old}
-          - {os: ubuntu-latest, target: linux-x64, build: current}
-          - {os: ubuntu-latest, target: linux-x64, build: old}
+          - {os: windows-latest, target: win32-x64, build: current, defender: default}
+          - {os: windows-latest, target: win32-x64, build: old, defender: default}
+          - {os: windows-latest, target: win32-x64, build: current, defender: enabled}
+          - {os: windows-latest, target: win32-x64, build: old, defender: enabled}
+          - {os: ubuntu-latest, target: linux-x64, build: current, defender: default}
+          - {os: ubuntu-latest, target: linux-x64, build: old, defender: default}
     steps:
       - name: Check out the timing scripts
         uses: actions/checkout@v7
         with:
           sparse-checkout: scripts/perf
+
+      # Before the download, so files are scanned as they're extracted, as on
+      # a real machine.
+      - name: Turn on Windows Defender
+        if: matrix.defender == 'enabled'
+        shell: pwsh
+        run: ./scripts/perf/enable-defender.ps1
 
       - name: Report Windows Defender status
         if: runner.os == 'Windows'
@@ -218,6 +241,7 @@ jobs:
         env:
           OS: ${{ matrix.os }}
           BUILD: ${{ matrix.build }}
+          DEFENDER: ${{ matrix.defender }}
           ENTRY: ${{ steps.tarball.outputs.entry }}
           NODE: ${{ steps.tarball.outputs.node }}
           WHAT: ${{ steps.tarball.outputs.what }}
@@ -228,11 +252,11 @@ jobs:
           verify=()
           if [ "$BUILD" = current ]; then verify=(--verify-telemetry); fi
           node scripts/perf/time-command.mjs \
-            --label "tarball, $OS, $BUILD ($WHAT)" \
+            --label "tarball, $OS, $BUILD ($WHAT), Defender $DEFENDER" \
             --entry "$ENTRY" \
             --node "$NODE" \
             --runs "$RUNS" \
-            --json "timing-tarball-$OS-$BUILD.json" \
+            --json "timing-tarball-$OS-$BUILD-$DEFENDER.json" \
             "${verify[@]}" \
             -- version
 
@@ -240,6 +264,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: timing-tarball-${{ matrix.os }}-${{ matrix.build }}
-          path: timing-tarball-${{ matrix.os }}-${{ matrix.build }}.json
+          name: timing-tarball-${{ matrix.os }}-${{ matrix.build }}-${{ matrix.defender }}
+          path: timing-tarball-${{ matrix.os }}-${{ matrix.build }}-${{ matrix.defender }}.json
           if-no-files-found: ignore
