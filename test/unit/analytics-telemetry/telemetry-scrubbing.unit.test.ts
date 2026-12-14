@@ -23,6 +23,11 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('open /srv/people/jane/x')).to.equal('open ~/x')
       })
 
+      it('keeps the path in a file URL under it', function () {
+        onMachine({homedir: '/home/jane'})
+        expect(redactLocalDetails('at file:///home/jane/proj/x.js:1:2')).to.equal('at file://~/proj/x.js:1:2')
+      })
+
       // Outside C:\Users, so only the home step can produce these.
       it('replaces a Windows home with either slash, URL-encoded, doubled, and in any case', function () {
         onMachine({homedir: String.raw`D:\people\jane doe`, platform: 'win32'})
@@ -103,13 +108,17 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails(String.raw`\\wsl.localhost\Ubuntu-22.04\home\jane\x`)).to.equal(String.raw`~\x`)
       })
 
-      it('replaces a whole UNC path, with either slash', function () {
+      it('replaces a whole UNC path, in any of its forms', function () {
         expect(redactLocalDetails(String.raw`open \\fileserver.corp\home\jane\.netrc failed`)).to.equal('open <unc> failed')
         expect(redactLocalDetails(String.raw`open \\srv\c$\Users\jane\x`)).to.equal('open <unc>')
         expect(redactLocalDetails(String.raw`\\?\UNC\fileserver\users$\jane\x`)).to.equal('<unc>')
         expect(redactLocalDetails(String.raw`\\fileserver\share`)).to.equal('<unc>')
         expect(redactLocalDetails('open //srv/dfs/home/jane/x')).to.equal('open <unc>')
         expect(redactLocalDetails('at file://srv/share/jane/a.js:1:2')).to.equal('at file:<unc>:1:2')
+        expect(redactLocalDetails('at file:////srv/share/jane/a.js:1:2')).to.equal('at file:<unc>:1:2')
+        expect(redactLocalDetails('smb://srv/share/jane/x')).to.equal('smb:<unc>')
+        expect(redactLocalDetails(String.raw`{path: '\\\\srv\\share\\jane\\x'}`)).to.equal("{path: '<unc>'}")
+        expect(redactLocalDetails(String.raw`\\srv/share/jane/x and //srv\share\jane`)).to.equal('<unc> and <unc>')
       })
 
       it('leaves URLs, device paths and paths outside a home alone', function () {
@@ -117,6 +126,8 @@ describe('local detail scrubbing', function () {
           'https://api.heroku.com/apps/x',
           'file:///opt/heroku/a.js',
           String.raw`\\.\pipe\heroku-ipc`,
+          String.raw`\\\\.\\pipe\\heroku-ipc`,
+          String.raw`'D:\\work\\repo\\x.js' 'src\\lib\\x.js'`,
           String.raw`D:\work\repo\x.js`,
           String.raw`xC:\Users\jane`,
           '/usr/local/lib/node_modules/heroku/a.js /opt/home/x /var/Users/y /opt/c/Users/jane',
@@ -147,7 +158,14 @@ describe('local detail scrubbing', function () {
 
       it('leaves an email address whole for the PII scrubber', function () {
         onMachine({env: {USERDNSDOMAIN: 'contoso.com', USERDOMAIN: 'CONTOSO'}, hostname: 'jane-pc'})
-        expect(redactLocalDetails('denied for jane.doe@contoso.com and ops@jane-pc')).to.equal('denied for jane.doe@contoso.com and ops@jane-pc')
+        expect(redactLocalDetails('denied for jane.doe@contoso.com and ops@jane-pc.corp')).to.equal('denied for jane.doe@contoso.com and ops@jane-pc.corp')
+      })
+
+      it('replaces the machine and the user after @ when no email domain follows', function () {
+        onMachine({env: {USERDOMAIN: 'CONTOSO'}, hostname: 'jane-pc', username: 'tester'})
+        expect(redactLocalDetails('tester@jane-pc: Permission denied (publickey)')).to.equal('<user>@<host>: Permission denied (publickey)')
+        expect(redactLocalDetails('ssh://tester@CONTOSO/x git@jane-pc:repo.git')).to.equal('ssh://<user>@<domain>/x git@<host>:repo.git')
+        expect(redactLocalDetails('tester@example tester')).to.equal('tester@example tester')
       })
 
       it('leaves a one-label name alone inside a dotted name', function () {

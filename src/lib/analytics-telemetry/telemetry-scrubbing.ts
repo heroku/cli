@@ -11,8 +11,12 @@ const NAME = `${NAME_CHAR}{1,255}`
 // A Windows profile name may contain spaces (`C:\Users\jane doe`). A name
 // with spaces is only taken when a separator or closing quote follows, so a
 // bare `C:\Users\jane and more text` doesn't swallow the rest of the line.
-// A server or share name in a UNC path.
-const UNC_PART = String.raw`[^\\/\s"'<>|*:]{1,255}`
+// A server or share name in a UNC path. Not `~`, which an earlier step left
+// for the home directory (`file://~/a.js`).
+const UNC_PART = String.raw`(?!~[\\/])[^\\/\s"'<>|*:]{1,255}`
+// A separator in a UNC path: either slash, doubled in inspected objects
+// (`'\\\\srv\\share'`).
+const UNC_SEP = String.raw`[\\/]{1,2}`
 const PROFILE_NAME = String.raw`(?:${NAME_CHAR}{1,64}(?: ${NAME_CHAR}{1,64}){1,4}(?=[\\/"'` + '`' + String.raw`])|${NAME})`
 
 // Paths that contain a user's name, with what each is replaced by.
@@ -21,12 +25,16 @@ const LOCAL_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(String.raw`[\\/]{2}wsl(?:\$|\.localhost)[\\/][^\\/\s]{1,255}[\\/]home[\\/]${NAME}`, 'gi'), '~'],
   // Other UNC paths, \\server\share\... and \\?\UNC\server\share\...,
   // whole: a user's name can sit at any depth (\\srv\c$\Users\jane,
-  // \\srv\dfs\home\jane). Not \\?\C:\ or \\.\pipe.
-  [new RegExp(String.raw`\\\\(?:\?\\UNC\\)?(?![?.]\\)${UNC_PART}\\${UNC_PART}(?:[\\/]${NAME})*`, 'gi'), '<unc>'],
-  // The same with forward slashes (//srv/share/..., file://srv/share/...).
-  // Not after another `:` or word character, so URLs (https://host/path) are
-  // left alone, and not `///`, the start of a local file URL.
-  [new RegExp(String.raw`(?:(?<=file:)|(?<![\w:/]))\/\/${UNC_PART}\/${UNC_PART}(?:[\\/]${NAME})*`, 'gi'), '<unc>'],
+  // \\srv\dfs\home\jane). Backslashes may be doubled and later separators
+  // may be forward slashes. Not \\?\C:\ or \\.\pipe, nor the rest of one
+  // (`\\pipe\\x` in `\\\\.\\pipe\\x`), nor a path with doubled backslashes
+  // (`C:\\Users`, `src\\lib`).
+  [new RegExp(String.raw`(?<![\w.?:\\])(?:\\\\){1,2}(?:\?${UNC_SEP}UNC${UNC_SEP})?(?![?.]\\)${UNC_PART}${UNC_SEP}${UNC_PART}(?:${UNC_SEP}${NAME})*`, 'gi'), '<unc>'],
+  // The same starting with forward slashes (//srv/share/..., file://srv/share/...,
+  // file:////srv/share/..., smb://srv/share/...). Not after another `:` or
+  // word character, so URLs (https://host/path) are left alone, and not
+  // `///`, the start of a local file URL.
+  [new RegExp(String.raw`(?:(?<=\bfile:)(?:\/\/)?|(?<=\bsmb:)|(?<![\w:/]))\/\/${UNC_PART}${UNC_SEP}${UNC_PART}(?:${UNC_SEP}${NAME})*`, 'gi'), '<unc>'],
   // Windows profiles, with either slash (stack traces use file:///C:/Users/...),
   // including the legacy location and \\?\C:\Users. Before the POSIX pattern,
   // so `C:/Users/jane` is not matched as `/Users/jane`.
@@ -49,6 +57,10 @@ const GENERIC_NAMES = new Set([
 function escapeRegExp(text: string): string {
   return text.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`)
 }
+
+// What follows `@` in an email address that the PII scrubber matches: a
+// domain ending in a top-level label of letters, as in js-blanket's pattern.
+const EMAIL_DOMAIN_AHEAD = String.raw`(?=[A-Za-z0-9.-]{0,253}\.[A-Za-z]{2,63}\b)`
 
 // The distinct values at least minLength long, longest first, so that
 // `jane-pc.corp.example` is replaced before `jane-pc`.
@@ -96,13 +108,14 @@ function homeDirForms(homedir: string): string[] {
  *    users' homes: macOS and Linux, Windows profiles (names may contain
  *    spaces), WSL, Git Bash and Cygwin. UNC paths become `<unc>`.
  * 3. This machine's hostname and `COMPUTERNAME` become `<host>` and
- *    `USERDOMAIN` becomes `<domain>`, as whole words, except inside an email
- *    address or after `.` (`api.heroku.com`); names under 3 characters
- *    and generic names (`localhost`, `WORKGROUP`) are left alone.
+ *    `USERDOMAIN` becomes `<domain>`, as whole words, except in the domain
+ *    of an email address or after `.` (`api.heroku.com`); names under 3
+ *    characters and generic names (`localhost`, `WORKGROUP`) are left alone.
  * 4. The username becomes `<user>` where it is a whole path segment (for
- *    example `D:\work\jane\repo`). Only in paths, because a username is often
- *    an ordinary word; names under 3 characters and generic account names
- *    (`node`, `app`, `root`) are left alone.
+ *    example `D:\work\jane\repo`) or before `@<host>` (`jane@JANE-PC`). Not
+ *    elsewhere, because a username is often an ordinary word; names under 3
+ *    characters and generic account names (`node`, `app`, `root`) are left
+ *    alone.
  */
 export function redactLocalDetails(text: string): string {
   const {env} = process
@@ -126,17 +139,24 @@ export function redactLocalDetails(text: string): string {
   ]
   for (const [values, replacement] of words) {
     for (const value of values) {
-      // Not after `@`, so an email address stays whole for the PII scrubber
-      // (`jane@contoso.com`, not `jane@<domain>.com`). A single label is also
-      // not matched after `.`, so a domain of `heroku` leaves `api.heroku.com`
-      // alone; a dotted name still is (`<host>.corp.example`).
-      const before = value.includes('.') ? String.raw`(?<![\w@-])` : String.raw`(?<![\w@.-])`
-      result = result.replaceAll(new RegExp(String.raw`${before}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement)
+      // Not in the domain of an email address, so the address stays whole for
+      // the PII scrubber (`jane@contoso.com`, not `jane@<domain>.com`). Still
+      // after `@` when no email domain follows (`jane@JANE-PC`, as in ssh
+      // and git errors). A single label is also not matched after `.`, so a
+      // domain of `heroku` leaves `api.heroku.com` alone; a dotted name still
+      // is (`<host>.corp.example`).
+      const notAfter = value.includes('.') ? String.raw`(?<![\w-])` : String.raw`(?<![\w.-])`
+      const notEmail = String.raw`(?:(?<![\w.%+-]@)|(?!${EMAIL_DOMAIN_AHEAD}))`
+      result = result.replaceAll(new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement)
     }
   }
 
   for (const name of unique([safely(() => os.userInfo().username), env.USERNAME, env.USER], 3)) {
-    result = result.replaceAll(new RegExp(String.raw`(?<=[\\/])${escapeRegExp(name)}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>')
+    const user = escapeRegExp(name)
+    result = result
+      .replaceAll(new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>')
+      // The user at this machine or domain (`jane@<host>`, as in ssh errors).
+      .replaceAll(new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), '<user>')
   }
 
   return result
