@@ -19,9 +19,10 @@ name: Test CLI performance
 # script's local sink, and block-telemetry-hosts.sh points the OTel and
 # Sentry hosts (production and staging) at 127.0.0.1 before anything runs.
 #
-# Windows jobs turn Defender real-time protection on first, since the
-# installer adds no Defender exclusion for real users. Hosted runners ship
-# with it off and C:\ and D:\ excluded.
+# Windows jobs turn Defender real-time protection on, since the installer
+# adds no Defender exclusion for real users. Hosted runners ship with it off
+# and C:\ and D:\ excluded. The source job turns it on after building, so
+# npm ci isn't scanned; published turns it on before extracting the tarball.
 #
 # What runs:
 # - a PR that changes this workflow or scripts/perf: both jobs;
@@ -165,19 +166,6 @@ jobs:
         shell: bash
         run: ./harness/scripts/perf/block-telemetry-hosts.sh
 
-      # Before the build, so files are scanned as they're written, as on a
-      # real machine.
-      - name: Turn on Windows Defender
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./harness/scripts/perf/enable-defender.ps1
-
-      - name: Report Windows Defender status
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: ./harness/scripts/perf/defender-status.ps1
-
       - name: Check out the CLI to time
         uses: actions/checkout@v7
         with:
@@ -206,12 +194,37 @@ jobs:
           path: base
           ref: ${{ env.BASE_REF }}
 
+      # Most PRs don't change dependencies. When the base's lockfile is the
+      # same, it reuses this build's node_modules (a junction on Windows)
+      # instead of installing them again, so both builds also run on the
+      # same dependency files.
       - name: Build the base
         if: env.BASE_REF != ''
         working-directory: base
+        shell: bash
         run: |
-          npm ci
+          if cmp -s package-lock.json ../cli/package-lock.json; then
+            echo "Same package-lock.json as the build being timed: reusing its node_modules."
+            node -e "require('fs').symlinkSync(require('path').resolve('../cli/node_modules'), 'node_modules', 'junction')"
+          else
+            echo "package-lock.json differs from the build being timed: installing."
+            npm ci
+          fi
           npm run build
+
+      # After the builds, so npm ci doesn't run under real-time scanning.
+      # The CLI's files are then scanned when they're first read, so the
+      # first run of each build pays for that; the medians don't.
+      - name: Turn on Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./harness/scripts/perf/enable-defender.ps1
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./harness/scripts/perf/defender-status.ps1
 
       # Inputs reach the shell only through env, never through ${{ }} in run.
       - name: Time version and plugins
