@@ -62,6 +62,7 @@ function parseOptions(argv) {
       runs: {default: '10', type: 'string'},
       'verify-telemetry': {default: false, type: 'boolean'},
       warmup: {default: '2', type: 'string'},
+      'warn-delta-ms': {type: 'string'},
     },
   })
 
@@ -87,6 +88,7 @@ function parseOptions(argv) {
     runs: toCount('runs', 1),
     verifyTelemetry: values['verify-telemetry'],
     warmup: toCount('warmup', 0),
+    warnDeltaMs: values['warn-delta-ms'] === undefined ? undefined : toCount('warn-delta-ms', 0),
   }
 }
 
@@ -156,6 +158,10 @@ function formatMs(ms) {
   return `${Math.round(ms)} ms`
 }
 
+function onOffDelta(results) {
+  return median(results.on.timed) - median(results.off.timed)
+}
+
 function report(options, {nodeVersion, output, results, sinkRequests, workersPerRun}) {
   const lines = [
     `### ${options.label}: \`${path.basename(options.entry)} ${options.args.join(' ')}\``,
@@ -172,8 +178,13 @@ function report(options, {nodeVersion, output, results, sinkRequests, workersPer
     lines.push(`| ${cell} | ${formatMs(cold)} | ${formatMs(median(timed))} | ${formatMs(percentile(timed, 90))} | ${formatMs(Math.max(...timed))} | ${sinkRequests[cell]} |`)
   }
 
-  const delta = median(results.on.timed) - median(results.off.timed)
+  const delta = onOffDelta(results)
   lines.push('', `**on − off median: ${delta >= 0 ? '+' : ''}${formatMs(delta)}**`, '')
+  if (options.warnDeltaMs !== undefined) {
+    const over = delta > options.warnDeltaMs
+    lines.push(`${over ? '⚠️ Over' : 'Within'} the ${formatMs(options.warnDeltaMs)} budget for what telemetry may add.`, '')
+  }
+
   if (workersPerRun !== undefined) lines.push(`Telemetry workers spawned per run with telemetry on (from DEBUG output): ${workersPerRun}`, '')
   return lines.join('\n')
 }
@@ -232,6 +243,12 @@ async function main() {
       nodeVersion, output, results, sinkRequests, workersPerRun,
     })
     console.log(markdown)
+    // Report only: a GitHub warning annotation, never a failure.
+    const delta = onOffDelta(results)
+    if (options.warnDeltaMs !== undefined && delta > options.warnDeltaMs) {
+      console.log(`::warning title=Telemetry cost over budget::${options.label}: telemetry adds ${formatMs(delta)} to the median run, over the ${formatMs(options.warnDeltaMs)} budget.`)
+    }
+
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`)
     if (options.json) {
       writeFileSync(options.json, `${JSON.stringify({

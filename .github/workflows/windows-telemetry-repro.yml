@@ -19,16 +19,27 @@ name: Windows telemetry repro
 # worker to read its stdin before it can exit on Windows, and which other
 # ways of handing over the payload avoid that wait.
 #
+# On pull requests:
+# - a PR that changes this workflow or scripts/perf runs every job;
+# - a PR that only changes the CLI's telemetry code (or bin/) runs just the
+#   source timing of its own commit, on Windows and Linux.
+# To run every job against a branch after this file is on main:
+#   gh workflow run windows-telemetry-repro.yml --ref <branch>
+#
 # Report only: a job fails only if a build, download, telemetry check or CLI
-# run fails. Numbers are in the step summary and the JSON artifacts.
+# run fails. When telemetry adds more than the budget below to the median
+# run, the job posts a warning annotation instead of failing: source builds
+# are too noisy between runners to gate on. The release-time timing test is
+# the gate. Numbers are in the step summary and the JSON artifacts.
 
 on:
-  # Runs on the PR that changes it. workflow_dispatch only works once the file
-  # is on the default branch.
   pull_request:
     paths:
       - .github/workflows/windows-telemetry-repro.yml
       - scripts/perf/**
+      - src/lib/analytics-telemetry/**
+      - src/hooks/**
+      - bin/**
   workflow_dispatch:
     inputs:
       ref:
@@ -55,24 +66,66 @@ on:
 
 permissions:
   contents: read
+  # To list a PR's changed files.
+  pull-requests: read
 
 env:
   DEFAULT_CONTROL_REF: 84eb64866d1204cb393bae80ae8b4c58eabcb1cc
   DEFAULT_OLD_VERSION: 11.0.0
+  # Most that telemetry may add to the median run (on − off) before a job
+  # warns. Matches the release-time timing test's budget.
+  TELEMETRY_BUDGET_WINDOWS_MS: 300
+  TELEMETRY_BUDGET_OTHER_MS: 100
 
 jobs:
+  scope:
+    name: pick jobs
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      source_matrix: ${{ steps.scope.outputs.source_matrix }}
+    steps:
+      - name: Pick the jobs to run
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          full=true
+          if [ "$EVENT" = pull_request ]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+            if ! grep -qE '^(\.github/workflows/windows-telemetry-repro\.yml|scripts/perf/)' <<<"$files"; then
+              full=false
+            fi
+          fi
+
+          if [ "$full" = true ]; then
+            matrix='{"include":[
+              {"os":"windows-latest","target":"ref","defender":"default"},
+              {"os":"windows-latest","target":"ref","defender":"enabled"},
+              {"os":"windows-latest","target":"control","defender":"default"},
+              {"os":"windows-latest","target":"control","defender":"enabled"},
+              {"os":"ubuntu-latest","target":"ref","defender":"default"},
+              {"os":"ubuntu-latest","target":"control","defender":"default"}]}'
+          else
+            matrix='{"include":[
+              {"os":"windows-latest","target":"ref","defender":"default"},
+              {"os":"ubuntu-latest","target":"ref","defender":"default"}]}'
+          fi
+
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "source_matrix=$(jq -c . <<<"$matrix")" >> "$GITHUB_OUTPUT"
+          echo "Every job: $full"
+
   time-source:
     name: source / ${{ matrix.os }} / ${{ matrix.target }}${{ matrix.defender == 'enabled' && ' / Defender on' || '' }}
+    needs: scope
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-        target: [ref, control]
-        defender: [default, enabled]
-        exclude:
-          - os: ubuntu-latest
-            defender: enabled
+      matrix: ${{ fromJSON(needs.scope.outputs.source_matrix) }}
     steps:
       - name: Check out the timing scripts
         uses: actions/checkout@v7
@@ -136,16 +189,18 @@ jobs:
           DEFENDER: ${{ matrix.defender }}
           REF: ${{ steps.pick.outputs.ref }}
           RUNS: ${{ inputs.runs || '10' }}
+          BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
         run: |
           # The telemetry check matches DEBUG messages that only exist after
-          # #3610, so it runs only on the ref under test.
-          verify=()
-          if [ "$TARGET" = ref ]; then verify=(--verify-telemetry); fi
+          # #3610, and the budget applies to today's code, so both run only on
+          # the ref under test.
+          extra=()
+          if [ "$TARGET" = ref ]; then extra=(--verify-telemetry --warn-delta-ms "$BUDGET_MS"); fi
           node ../harness/scripts/perf/time-command.mjs \
             --label "source, $OS, $TARGET ($REF @ $(git rev-parse --short HEAD)), Defender $DEFENDER" \
             --runs "$RUNS" \
             --json "../timing-source-$OS-$TARGET-$DEFENDER.json" \
-            "${verify[@]}" \
+            "${extra[@]}" \
             -- version
 
       - name: Upload raw timings
@@ -158,6 +213,8 @@ jobs:
 
   time-tarball:
     name: tarball / ${{ matrix.os }} / ${{ matrix.build }}${{ matrix.defender == 'enabled' && ' / Defender on' || '' }}
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -250,11 +307,13 @@ jobs:
           NODE: ${{ steps.tarball.outputs.node }}
           WHAT: ${{ steps.tarball.outputs.what }}
           RUNS: ${{ inputs.runs || '10' }}
+          BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
         run: |
           # The telemetry check matches DEBUG messages that only exist after
-          # #3610, so it runs only on the current build.
+          # #3610, and the budget applies to today's code, so both run only on
+          # the current build.
           verify=()
-          if [ "$BUILD" = current ]; then verify=(--verify-telemetry); fi
+          if [ "$BUILD" = current ]; then verify=(--verify-telemetry --warn-delta-ms "$BUDGET_MS"); fi
           node scripts/perf/time-command.mjs \
             --label "tarball, $OS, $BUILD ($WHAT), Defender $DEFENDER" \
             --entry "$ENTRY" \
@@ -276,6 +335,8 @@ jobs:
   # designs that would avoid it, with a stand-in child instead of the CLI.
   pipe-experiment:
     name: pipe experiment / ${{ matrix.os }}${{ matrix.defender == 'enabled' && ' / Defender on' || '' }}
+    needs: scope
+    if: needs.scope.outputs.full == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
