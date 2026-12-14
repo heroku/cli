@@ -15,6 +15,10 @@ name: Windows telemetry repro
 # with it off and C:\ and D:\ excluded, so each Windows job also runs a
 # second time with Defender turned on and the exclusions removed.
 #
+# pipe-experiment tests whether the parent has to wait for the telemetry
+# worker to read its stdin before it can exit on Windows, and which other
+# ways of handing over the payload avoid that wait.
+#
 # Report only: a job fails only if a build, download, telemetry check or CLI
 # run fails. Numbers are in the step summary and the JSON artifacts.
 
@@ -266,4 +270,47 @@ jobs:
         with:
           name: timing-tarball-${{ matrix.os }}-${{ matrix.build }}-${{ matrix.defender }}
           path: timing-tarball-${{ matrix.os }}-${{ matrix.build }}-${{ matrix.defender }}.json
+          if-no-files-found: ignore
+
+  # Tests the stdin-pipe hypothesis for the Windows cost, and the hand-off
+  # designs that would avoid it, with a stand-in child instead of the CLI.
+  pipe-experiment:
+    name: pipe experiment / ${{ matrix.os }}${{ matrix.defender == 'enabled' && ' / Defender on' || '' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, defender: default}
+          - {os: windows-latest, defender: enabled}
+          - {os: ubuntu-latest, defender: default}
+    steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/perf
+
+      - name: Turn on Windows Defender
+        if: matrix.defender == 'enabled'
+        shell: pwsh
+        run: ./scripts/perf/enable-defender.ps1
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+
+      - name: Run the pipe hand-off experiment
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          DEFENDER: ${{ matrix.defender }}
+        run: node scripts/perf/pipe-handoff-experiment.mjs --runs 5 --delays 0,2000 --json "pipe-experiment-$OS-$DEFENDER.json"
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pipe-experiment-${{ matrix.os }}-${{ matrix.defender }}
+          path: pipe-experiment-${{ matrix.os }}-${{ matrix.defender }}.json
           if-no-files-found: ignore
