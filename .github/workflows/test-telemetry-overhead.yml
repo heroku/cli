@@ -1,0 +1,274 @@
+name: Test telemetry overhead
+
+# Times `version` with telemetry forced on and forced off, on Windows and
+# Linux, and reports how much telemetry adds (on − off). W-25261249.
+#
+# - source times a source build of a commit: the PR's, or a ref given to
+#   workflow_dispatch.
+# - published times the release tarball on a channel, on its bundled Node,
+#   which is what users run.
+#
+# Windows jobs turn Defender real-time protection on first, since the
+# installer adds no Defender exclusion for real users. Hosted runners ship
+# with it off and C:\ and D:\ excluded.
+#
+# What runs:
+# - a PR that changes this workflow or scripts/perf: both jobs;
+# - a PR that only changes the CLI's telemetry code (or bin/): source only;
+# - workflow_dispatch: published, plus source unless turned off;
+# - workflow_call (from the release workflow): published only.
+#
+# Report only: a job fails only if a build, download, telemetry check or CLI
+# run fails. When telemetry adds more than the budget below to the median
+# run, the job posts a warning annotation instead. Numbers are in the step
+# summary and the JSON artifacts.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-telemetry-overhead.yml
+      - scripts/perf/**
+      - src/lib/analytics-telemetry/**
+      - src/hooks/**
+      - bin/**
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Also time a source build of ref
+        type: boolean
+        default: true
+      ref:
+        description: Branch, tag or SHA to build from source and time
+        type: string
+        default: main
+      channel:
+        description: Channel of the published tarball to time
+        type: choice
+        options: [stable, beta]
+        default: stable
+      runs:
+        description: Timed runs per cell
+        type: string
+        default: '10'
+  workflow_call:
+    inputs:
+      channel:
+        description: Channel of the published tarball to time (stable or beta)
+        type: string
+        default: stable
+      runs:
+        description: Timed runs per cell
+        type: string
+        default: '10'
+
+permissions:
+  contents: read
+
+env:
+  # Most that telemetry may add to the median run (on − off) before a job
+  # warns.
+  TELEMETRY_BUDGET_WINDOWS_MS: 300
+  TELEMETRY_BUDGET_OTHER_MS: 100
+
+jobs:
+  scope:
+    name: pick jobs
+    runs-on: ubuntu-latest
+    outputs:
+      source: ${{ steps.scope.outputs.source }}
+      published: ${{ steps.scope.outputs.published }}
+    steps:
+      # On a PR this is the merge commit, so its first parent is the base and
+      # the diff between them is the PR's change. (The heroku org's IP allow
+      # list blocks the REST API from hosted runners.)
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
+      # In a called workflow, github.event_name is the caller's event and
+      # inputs.source isn't defined, so a call times the published build only.
+      - name: Pick the jobs to run
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+            echo "Changed files:"; echo "$files"
+            source=true
+            if grep -qE '^(\.github/workflows/test-telemetry-overhead\.yml|scripts/perf/)' <<<"$files"; then
+              published=true
+            else
+              published=false
+            fi
+          else
+            if [ "$SOURCE" = true ]; then source=true; else source=false; fi
+            published=true
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "Source build: $source. Published build: $published."
+
+  source:
+    name: source / ${{ matrix.os }}
+    needs: scope
+    if: needs.scope.outputs.source == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          path: harness
+          sparse-checkout: scripts/perf
+
+      # Before the build, so files are scanned as they're written, as on a
+      # real machine.
+      - name: Turn on Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./harness/scripts/perf/enable-defender.ps1
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./harness/scripts/perf/defender-status.ps1
+
+      - name: Check out the CLI to time
+        uses: actions/checkout@v7
+        with:
+          path: cli
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+
+      - name: Build
+        working-directory: cli
+        run: |
+          npm ci
+          npm run build
+
+      # Inputs reach the shell only through env, never through ${{ }} in run.
+      - name: Time version with telemetry on and off
+        working-directory: cli
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          REF: ${{ inputs.ref || github.sha }}
+          RUNS: ${{ inputs.runs || '10' }}
+          BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
+        run: |
+          node ../harness/scripts/perf/time-telemetry-overhead.mjs \
+            --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
+            --runs "$RUNS" \
+            --json "../timing-source-$OS.json" \
+            --verify-telemetry \
+            --warn-delta-ms "$BUDGET_MS" \
+            -- version
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-source-${{ matrix.os }}
+          path: timing-source-${{ matrix.os }}.json
+          if-no-files-found: ignore
+
+  published:
+    name: published / ${{ matrix.os }} / ${{ inputs.channel || 'stable' }}
+    needs: scope
+    if: needs.scope.outputs.published == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, target: win32-x64}
+          - {os: ubuntu-latest, target: linux-x64}
+    steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/perf
+
+      # Before the download, so files are scanned as they're extracted, as on
+      # a real machine.
+      - name: Turn on Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/perf/enable-defender.ps1
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/perf/defender-status.ps1
+
+      # The harness runs on setup-node's Node; the CLI runs on its bundled Node.
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+
+      - name: Download and extract the tarball
+        id: tarball
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+        run: |
+          case "$CHANNEL" in stable|beta) ;; *) echo "::error::Unknown channel: $CHANNEL"; exit 1 ;; esac
+          url="https://cli-assets.heroku.com/channels/$CHANNEL/heroku-$TARGET.tar.gz"
+          echo "Downloading $url"
+          curl -fsSL --retry 3 -o heroku.tar.gz "$url"
+          mkdir tarball
+          tar -xzf heroku.tar.gz -C tarball
+
+          root=tarball/heroku
+          node="$root/bin/node"
+          [ -f "$node.exe" ] && node="$node.exe"
+          ls "$root/bin"
+          {
+            echo "entry=$root/bin/run.js"
+            echo "node=$node"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Time version with telemetry on and off
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+          ENTRY: ${{ steps.tarball.outputs.entry }}
+          NODE: ${{ steps.tarball.outputs.node }}
+          RUNS: ${{ inputs.runs || '10' }}
+          BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
+        run: |
+          node scripts/perf/time-telemetry-overhead.mjs \
+            --label "published, $OS ($CHANNEL channel)" \
+            --entry "$ENTRY" \
+            --node "$NODE" \
+            --runs "$RUNS" \
+            --json "timing-published-$OS.json" \
+            --verify-telemetry \
+            --warn-delta-ms "$BUDGET_MS" \
+            -- version
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-published-${{ matrix.os }}
+          path: timing-published-${{ matrix.os }}.json
+          if-no-files-found: ignore

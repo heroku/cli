@@ -2,7 +2,7 @@
 // Times a CLI command with telemetry forced on and forced off, and reports the
 // difference. Run it from the root of a built CLI checkout:
 //
-//   npm run build && node scripts/perf/time-command.mjs --runs 5 -- version
+//   npm run build && node scripts/perf/time-telemetry-overhead.mjs --runs 5 -- version
 //
 // Each run is wall-clock from spawn until the CLI process exits, which is what
 // a user waits for. The two cells run interleaved (on/off, then off/on, ...) so
