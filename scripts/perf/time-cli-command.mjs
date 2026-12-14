@@ -14,25 +14,36 @@
 // Each run is wall-clock from spawn until the CLI process exits, which is what
 // a user waits for. The cells run interleaved, in an order that rotates each
 // iteration, so drift on a shared machine doesn't land on one cell. The first
-// run of each cell is reported on its own as the cold run, then warm-up runs
-// are thrown away, then the timed runs are summarized.
+// run of each cell is reported on its own, then warm-up runs are thrown away,
+// then the timed runs are summarized. The first run includes one-time costs,
+// such as Defender scanning files it hasn't seen, so compare medians.
+//
+// After a run with telemetry on, the script waits for that run's telemetry
+// workers to exit before the next run, so a lingering worker doesn't slow
+// the next one. It reports how long the workers outlived the CLI.
+//
+// The CLI runs with a temporary home, data, cache and config directory, so it
+// reads no Heroku token and loads none of the user's plugins.
 //
 // Telemetry is kept away from production: Herokulytics goes to a local sink
-// started by this script, and OTel goes to staging (IS_DEV_ENVIRONMENT=true).
-// In CI, block-telemetry-hosts.sh also points the OTel and Sentry hosts at
-// 127.0.0.1, so nothing reaches a live service. A local run still sends OTel
-// to staging.
+// started by this script, OTel goes to staging (IS_DEV_ENVIRONMENT=true)
+// without a token, and Sentry only sends errors, which fail the run. In CI,
+// block-telemetry-hosts.sh also points the OTel and Sentry hosts at
+// 127.0.0.1, so nothing reaches a live service.
 // The sink must be a listening server, not a closed port: on Windows a
 // connection to a refused localhost port retries for about 2 s.
 
 /* eslint-disable no-await-in-loop -- runs are sequential on purpose, so they don't compete for CPU */
-import {spawn, spawnSync} from 'node:child_process'
-import {appendFileSync, existsSync, writeFileSync} from 'node:fs'
+import {execFile, spawn, spawnSync} from 'node:child_process'
+import {
+  appendFileSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs'
 import {createServer} from 'node:http'
+import os from 'node:os'
 import path from 'node:path'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
-import {parseArgs} from 'node:util'
+import {parseArgs, promisify} from 'node:util'
 
 // The environment each cell runs with. `base` is the other build, with
 // telemetry off.
@@ -42,13 +53,21 @@ const CELLS = {
   on: {ENABLE_WINDOWS_TELEMETRY: 'true'},
 }
 
-// What bin/run.js logs under DEBUG=heroku:analytics for each cell. Every hook
-// that spawns a telemetry worker (prerun, postrun, beforeExit) logs
-// "spawning worker", so the on cell must spawn at least one.
+// What the CLI must and must not log under DEBUG=heroku:analytics for each
+// cell. Every hook that spawns a telemetry worker (prerun, postrun,
+// beforeExit) logs "spawning worker", so the on cell must spawn at least one.
 const VERIFY_PATTERNS = {
-  off: [/Telemetry disabled/],
-  on: [/Telemetry enabled/, /spawning worker/],
+  off: {expect: [/Telemetry disabled/], reject: [/Telemetry enabled/, /spawning worker/]},
+  on: {expect: [/Telemetry enabled/, /spawning worker/], reject: [/Telemetry disabled/]},
 }
+
+// Lines a worker logs once it has read and parsed its input: the Herokulytics
+// worker (spawned by prerun) and the OTel worker (postrun or beforeExit). The
+// worker inherits the CLI's stderr under DEBUG, so they land in its output.
+const WORKER_READ_INPUT = /Initializing Herokulytics client|Sending telemetry for command/g
+const HEROKULYTICS_SPAWN = /prerun hook spawning worker/g
+
+const execFileAsync = promisify(execFile)
 
 export function median(values) {
   return percentile(values, 50)
@@ -76,7 +95,7 @@ function parseOptions(argv) {
       'pause-ms': {default: '1000', type: 'string'},
       runs: {default: '10', type: 'string'},
       'verify-telemetry': {default: false, type: 'boolean'},
-      warmup: {default: '2', type: 'string'},
+      warmup: {default: '4', type: 'string'},
       'warn-delta-ms': {type: 'string'},
       'warn-slower-pct': {type: 'string'},
     },
@@ -128,11 +147,29 @@ function startSink() {
   })
 }
 
-function cellEnv(cell, port, extra = {}) {
+// A temporary home and oclif directories, shared by every run so only the
+// first run of each cell starts from empty. A temporary home means no
+// ~/.netrc, so the CLI has no Heroku token to put on its OTel requests.
+function makeSandbox() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'heroku-timing-'))
+  return {
+    env: {
+      HEROKU_CACHE_DIR: path.join(root, 'cache'),
+      HEROKU_CONFIG_DIR: path.join(root, 'config'),
+      HEROKU_DATA_DIR: path.join(root, 'data'),
+      HOME: root,
+      USERPROFILE: root,
+    },
+    root,
+  }
+}
+
+function cellEnv(cell, {port, sandbox}, extra = {}) {
   const env = {...process.env}
-  for (const name of ['DEBUG', 'DISABLE_TELEMETRY', 'ENABLE_WINDOWS_TELEMETRY', 'IS_HEROKU_TEST_ENV']) delete env[name]
+  for (const name of ['DEBUG', 'DISABLE_TELEMETRY', 'ENABLE_WINDOWS_TELEMETRY', 'HEROKU_API_KEY', 'IS_HEROKU_TEST_ENV']) delete env[name]
   return {
     ...env,
+    ...sandbox.env,
     ...CELLS[cell],
     // The path tells the sink which cell a request came from, even when a
     // detached worker sends after its parent has exited.
@@ -176,6 +213,38 @@ async function runOnce({args, entry, node}, env) {
   return {ms, stderr, stdout}
 }
 
+// How many telemetry workers are running on this machine.
+async function liveWorkers() {
+  if (process.platform === 'win32') {
+    const {stdout} = await execFileAsync('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "@(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*telemetry-worker.js*' }).Count",
+    ], {windowsHide: true})
+    return Number(stdout.trim())
+  }
+
+  const {stdout} = await execFileAsync('ps', ['-A', '-o', 'args='])
+  return stdout.split('\n').filter(line => line.includes('telemetry-worker.js')).length
+}
+
+// Waits until no telemetry worker is running, up to a bit more than a
+// worker's 10 s lifetime. Returns how long it waited.
+async function waitForWorkers(timeoutMs = 12_000) {
+  const start = Date.now()
+  while (await liveWorkers() > 0) {
+    if (Date.now() - start > timeoutMs) {
+      console.warn(`Telemetry workers still running after ${timeoutMs} ms; going on.`)
+      break
+    }
+
+    await sleep(100)
+  }
+
+  return Date.now() - start
+}
+
 function formatMs(ms) {
   return `${Math.round(ms)} ms`
 }
@@ -199,11 +268,13 @@ function report(options, {nodeVersion, output, results, sinkRequests, workersPer
   const lines = [
     `### ${options.label}: \`${path.basename(options.entry)} ${options.args.join(' ')}\``,
     '',
-    `${process.platform}-${process.arch}, Node ${nodeVersion} (\`${options.node}\`), ${options.runs} timed runs after 1 cold + ${options.warmup} warm-up per cell.`,
+    `${process.platform}-${process.arch}, Node ${nodeVersion} (\`${options.node}\`), ${options.runs} timed runs after 1 first + ${options.warmup} warm-up per cell.`,
     '',
     `CLI output: \`${output}\``,
     '',
-    '| Build | Telemetry | Cold | Median | p90 | Max | Herokulytics sink requests |',
+    'The first run includes one-time costs, such as Defender scanning new files, so compare medians.',
+    '',
+    '| Build | Telemetry | First run | Median | p90 | Max | Herokulytics sink requests |',
     '|---|---|---|---|---|---|---|',
   ]
   for (const cell of Object.keys(results)) {
@@ -229,7 +300,14 @@ function report(options, {nodeVersion, output, results, sinkRequests, workersPer
     }
   }
 
-  if (workersPerRun !== undefined) lines.push(`Telemetry workers spawned per run with telemetry on (from DEBUG output): ${workersPerRun}`, '')
+  const linger = results.on.lingerMs
+  lines.push(`Telemetry workers outlived the CLI by a median of ${formatMs(median(linger))} (max ${formatMs(Math.max(...linger))}). `
+    + 'Each run waited for them to exit before the next run.', '')
+  if (workersPerRun !== undefined) {
+    lines.push(`Telemetry workers per run with telemetry on (from DEBUG output): ${workersPerRun.spawned}, `
+      + `of which ${workersPerRun.herokulytics} send Herokulytics. Only commands that run the prerun hook send Herokulytics; \`version\` doesn't.`, '')
+  }
+
   return lines.join('\n')
 }
 
@@ -253,19 +331,58 @@ function budgetWarnings(options, results) {
   return warnings
 }
 
-// Returns how many telemetry workers one run spawns with telemetry on.
-async function verifyTelemetry(options, port) {
-  let workersPerRun = 0
+// Runs the CLI once under DEBUG and returns everything it and its telemetry
+// workers wrote to stderr. Stderr is a file, not a pipe: on macOS and Linux a
+// pipe is a socket, and the first worker to exit ends it for every process
+// that shares it, so later workers' lines would be lost.
+async function runWithDebug({args, entry, node}, env, file) {
+  const fd = openSync(file, 'w')
+  try {
+    const child = spawn(node, [entry, ...args], {env: {...env, DEBUG: 'heroku:analytics'}, stdio: ['ignore', 'ignore', fd], windowsHide: true})
+    const {code, signal} = await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('exit', (exitCode, exitSignal) => resolve({code: exitCode, signal: exitSignal}))
+    })
+    await waitForWorkers()
+    const stderr = readFileSync(file, 'utf8')
+    if (code !== 0) throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}\n${stderr}`)
+    return stderr
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function countMatches(text, pattern) {
+  return (text.match(pattern) ?? []).length
+}
+
+// Runs each cell once under DEBUG and checks what telemetry logs: off spawns
+// no worker, on spawns at least one, every worker reads its input, and every
+// Herokulytics worker reaches the sink. Returns the worker counts for one run.
+async function verifyTelemetry(options, context) {
+  let workersPerRun
   for (const cell of ['on', 'off']) {
-    const {stderr} = await runOnce(options, cellEnv(cell, port, {DEBUG: 'heroku:analytics'}))
-    for (const pattern of VERIFY_PATTERNS[cell]) {
-      if (!pattern.test(stderr)) {
-        throw new Error(`Telemetry ${cell} cell: expected DEBUG output to match ${pattern}, got:\n${stderr}`)
-      }
+    const sinkBefore = context.hits[cell]
+    const stderr = await runWithDebug(options, cellEnv(cell, context), path.join(context.sandbox.root, `debug-${cell}.log`))
+    const fail = message => {
+      throw new Error(`Telemetry ${cell} cell: ${message}. DEBUG output:\n${stderr}`)
     }
 
-    if (cell === 'on') workersPerRun = stderr.match(/spawning worker/g).length
-    console.log(`verified: telemetry ${cell} cell logs ${VERIFY_PATTERNS[cell].join(' and ')}`)
+    for (const pattern of VERIFY_PATTERNS[cell].expect) if (!pattern.test(stderr)) fail(`expected a line matching ${pattern}`)
+    for (const pattern of VERIFY_PATTERNS[cell].reject) if (pattern.test(stderr)) fail(`expected no line matching ${pattern}`)
+
+    if (cell === 'on') {
+      const spawned = countMatches(stderr, /spawning worker/g)
+      const readInput = countMatches(stderr, WORKER_READ_INPUT)
+      const herokulytics = countMatches(stderr, HEROKULYTICS_SPAWN)
+      const sent = context.hits.on - sinkBefore
+      if (readInput !== spawned) fail(`${spawned} workers spawned, but ${readInput} logged that they read their input`)
+      if (sent < herokulytics) fail(`${herokulytics} Herokulytics workers spawned, but the sink got ${sent} requests`)
+      workersPerRun = {herokulytics, spawned}
+      console.log(`verified: telemetry on: ${spawned} workers spawned and read their input; the sink got ${sent} Herokulytics requests`)
+    } else {
+      console.log('verified: telemetry off: no worker spawned')
+    }
   }
 
   return workersPerRun
@@ -276,32 +393,33 @@ async function main() {
   if (process.env.IS_HEROKU_TEST_ENV) console.warn('IS_HEROKU_TEST_ENV is set; removing it for the CLI runs, because it turns telemetry off.')
 
   const {hits, port, server} = await startSink()
+  const sandbox = makeSandbox()
+  const context = {hits, port, sandbox}
   try {
     const cells = options.baseEntry ? ['base', 'off', 'on'] : ['off', 'on']
     const results = Object.fromEntries(cells.map(cell => [cell, {cold: 0, timed: []}]))
+    results.on.lingerMs = []
     let output = ''
     const iterations = 1 + options.warmup + options.runs
     for (let i = 0; i < iterations; i++) {
-      // The cold iteration runs in the order above, so the on cell's cold run
-      // comes after this build's off run and shows only the cost of the files
-      // telemetry adds. After that, rotate the order each iteration.
+      // Rotate the order each iteration, so no cell always follows another.
       const order = cells.map((_, j) => cells[(i + j) % cells.length])
       for (const cell of order) {
         const entry = cell === 'base' ? options.baseEntry : options.entry
-        const {ms, stdout} = await runOnce({...options, entry}, cellEnv(cell, port))
+        const {ms, stdout} = await runOnce({...options, entry}, cellEnv(cell, context))
         if (i === 0) results[cell].cold = ms
         else if (i > options.warmup) results[cell].timed.push(ms)
         if (i === 0 && cell === 'off') output = stdout.trim().split('\n')[0] ?? ''
+        if (cell === 'on') results.on.lingerMs.push(await waitForWorkers())
         if (options.pauseMs > 0) await sleep(options.pauseMs)
       }
     }
 
-    // Give a detached worker from the last run time to send before counting.
-    await sleep(Math.max(options.pauseMs, 1000))
+    // Every worker has exited (or timed out), so the sink has every request.
     const sinkRequests = {...hits}
 
-    // After timing, so the extra runs don't warm the cold runs.
-    const workersPerRun = options.verifyTelemetry ? await verifyTelemetry(options, port) : undefined
+    // After timing, so the extra runs don't warm the first runs.
+    const workersPerRun = options.verifyTelemetry ? await verifyTelemetry(options, context) : undefined
 
     const nodeVersion = spawnSync(options.node, ['-p', 'process.version'], {encoding: 'utf8'}).stdout.trim()
 
@@ -333,6 +451,7 @@ async function main() {
   } finally {
     server.closeAllConnections()
     server.close()
+    rmSync(sandbox.root, {force: true, maxRetries: 3, recursive: true})
   }
 }
 

@@ -1,6 +1,6 @@
 name: Test CLI performance
 
-# Times `version` on Windows and Linux and reports two things:
+# Times `version` and `plugins` on Windows and Linux and reports two things:
 # - how much telemetry adds: telemetry forced on against forced off;
 # - how fast the CLI is: on a PR, this build against the PR's base, both with
 #   telemetry off, built and timed in the same job.
@@ -10,6 +10,10 @@ name: Test CLI performance
 #   input).
 # - published times the release tarball on a channel, on its bundled Node,
 #   which is what users run. It has no base build to compare against.
+#
+# `version` runs only the init hooks and the beforeExit telemetry worker;
+# `plugins` runs the whole command lifecycle, so it spawns a Herokulytics
+# worker in prerun and an OTel worker in postrun. Neither makes API calls.
 #
 # Nothing reaches a live telemetry service. Herokulytics goes to the timing
 # script's local sink, and block-telemetry-hosts.sh points the OTel and
@@ -60,7 +64,7 @@ on:
       runs:
         description: Timed runs per cell
         type: string
-        default: '10'
+        default: '15'
   workflow_call:
     inputs:
       channel:
@@ -70,10 +74,17 @@ on:
       runs:
         description: Timed runs per cell
         type: string
-        default: '10'
+        default: '15'
 
 permissions:
   contents: read
+
+# A new push to a PR cancels that PR's run in progress. Other runs never
+# share a group. The prefix is fixed because in a called workflow
+# github.workflow is the caller's name.
+concurrency:
+  group: test-cli-performance-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   # Most that telemetry may add to the median run (on − off) before a job
@@ -100,6 +111,7 @@ jobs:
       - uses: actions/checkout@v7
         if: github.event_name == 'pull_request'
         with:
+          persist-credentials: false
           fetch-depth: 2
           sparse-checkout: .github
       # In a called workflow, github.event_name is the caller's event and
@@ -145,6 +157,7 @@ jobs:
       - name: Check out the timing scripts
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: harness
           sparse-checkout: scripts/perf
 
@@ -168,6 +181,7 @@ jobs:
       - name: Check out the CLI to time
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: cli
           ref: ${{ inputs.ref || github.sha }}
 
@@ -188,6 +202,7 @@ jobs:
         if: env.BASE_REF != ''
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           path: base
           ref: ${{ env.BASE_REF }}
 
@@ -199,13 +214,13 @@ jobs:
           npm run build
 
       # Inputs reach the shell only through env, never through ${{ }} in run.
-      - name: Time version
+      - name: Time version and plugins
         working-directory: cli
         shell: bash
         env:
           OS: ${{ matrix.os }}
           REF: ${{ inputs.ref || github.sha }}
-          RUNS: ${{ inputs.runs || '10' }}
+          RUNS: ${{ inputs.runs || '15' }}
           BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
           SLOWER_PCT: ${{ runner.os == 'Windows' && env.SLOWER_BUDGET_WINDOWS_PCT || env.SLOWER_BUDGET_OTHER_PCT }}
         run: |
@@ -217,21 +232,23 @@ jobs:
               --warn-slower-pct "$SLOWER_PCT"
             )
           fi
-          node ../harness/scripts/perf/time-cli-command.mjs \
-            --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
-            --runs "$RUNS" \
-            --json "../timing-source-$OS.json" \
-            --verify-telemetry \
-            --warn-delta-ms "$BUDGET_MS" \
-            "${base[@]}" \
-            -- version
+          for command in version plugins; do
+            node ../harness/scripts/perf/time-cli-command.mjs \
+              --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
+              --runs "$RUNS" \
+              --json "../timing-source-$OS-$command.json" \
+              --verify-telemetry \
+              --warn-delta-ms "$BUDGET_MS" \
+              "${base[@]}" \
+              -- "$command"
+          done
 
       - name: Upload raw timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: timing-source-${{ matrix.os }}
-          path: timing-source-${{ matrix.os }}.json
+          path: timing-source-${{ matrix.os }}-*.json
           if-no-files-found: ignore
 
   published:
@@ -249,6 +266,7 @@ jobs:
       - name: Check out the timing scripts
         uses: actions/checkout@v7
         with:
+          persist-credentials: false
           sparse-checkout: scripts/perf
 
       - name: Block the telemetry services
@@ -297,30 +315,32 @@ jobs:
             echo "node=$node"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Time version
+      - name: Time version and plugins
         shell: bash
         env:
           OS: ${{ matrix.os }}
           CHANNEL: ${{ inputs.channel || 'stable' }}
           ENTRY: ${{ steps.tarball.outputs.entry }}
           NODE: ${{ steps.tarball.outputs.node }}
-          RUNS: ${{ inputs.runs || '10' }}
+          RUNS: ${{ inputs.runs || '15' }}
           BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
         run: |
-          node scripts/perf/time-cli-command.mjs \
-            --label "published, $OS ($CHANNEL channel)" \
-            --entry "$ENTRY" \
-            --node "$NODE" \
-            --runs "$RUNS" \
-            --json "timing-published-$OS.json" \
-            --verify-telemetry \
-            --warn-delta-ms "$BUDGET_MS" \
-            -- version
+          for command in version plugins; do
+            node scripts/perf/time-cli-command.mjs \
+              --label "published, $OS ($CHANNEL channel)" \
+              --entry "$ENTRY" \
+              --node "$NODE" \
+              --runs "$RUNS" \
+              --json "timing-published-$OS-$command.json" \
+              --verify-telemetry \
+              --warn-delta-ms "$BUDGET_MS" \
+              -- "$command"
+          done
 
       - name: Upload raw timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: timing-published-${{ matrix.os }}
-          path: timing-published-${{ matrix.os }}.json
+          path: timing-published-${{ matrix.os }}-*.json
           if-no-files-found: ignore

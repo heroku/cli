@@ -23,7 +23,11 @@ case "$(uname -s)" in
   *) echo "::error::block-telemetry-hosts.sh supports Linux and Windows runners only"; exit 1 ;;
 esac
 
+# Start on a new line if the file doesn't end with one, or the first entry
+# would join its last line. Skip hosts already blocked, so it can run twice.
+if [ -n "$(tail -c 1 "$file")" ]; then echo | "${as_root[@]}" tee -a "$file" > /dev/null; fi
 for host in "${hosts[@]}"; do
+  if grep -qE "^127\.0\.0\.1[[:space:]]+${host//./\\.}([[:space:]]|$)" "$file"; then continue; fi
   printf '127.0.0.1 %s\n' "$host" | "${as_root[@]}" tee -a "$file" > /dev/null
 done
 
