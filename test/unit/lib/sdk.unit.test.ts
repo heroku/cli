@@ -475,5 +475,19 @@ describe('lib/sdk', function () {
       await expect(sdk.platform.withOptions({reauthorize: false}).account.info()).to.be.rejected
       expect(heroku.login.called).to.equal(false)
     })
+
+    it('does not retry on a service that opts out via clientOptionsByService', async function () {
+      nock(vars.apiUrl).get('/account').reply(401, {id: 'unauthorized'})
+
+      const heroku = herokuThatRefreshesOnLogin()
+      const sdk = createSDK(heroku, {
+        clientOptionsByService: {
+          platform: {reauthorize: undefined},
+        },
+      })
+
+      await expect(sdk.platform.account.info()).to.be.rejected
+      expect(heroku.login.called).to.equal(false)
+    })
   })
 })
