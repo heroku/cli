@@ -166,6 +166,20 @@ describe('spawnTelemetryWorker', function () {
       expect(statSync(path.join(logDir, WORKER_LOG_FILE)).mode.toString(8).slice(-3)).to.equal('600')
     })
 
+    it('makes an existing log readable only by the current user', function () {
+      if (process.platform === 'win32') this.skip()
+      stubSpawn()
+      setWorkerLogDir(logDir)
+      mkdirSync(logDir, {recursive: true})
+      const file = path.join(logDir, WORKER_LOG_FILE)
+      writeFileSync(file, 'old lines\n', {mode: 0o644})
+
+      spawnTelemetryWorker(telemetry)
+
+      expect(statSync(file).mode.toString(8).slice(-3)).to.equal('600')
+      expect(readFileSync(file, 'utf8')).to.equal('old lines\n')
+    })
+
     it('starts the log over once it is larger than the limit', function () {
       stubSpawn()
       setWorkerLogDir(logDir)

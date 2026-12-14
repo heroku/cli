@@ -1,6 +1,6 @@
 import {spawn, type StdioOptions} from 'node:child_process'
 import {
-  closeSync, mkdirSync, openSync, rmSync, statSync,
+  closeSync, fchmodSync, mkdirSync, openSync, rmSync, statSync,
 } from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -66,6 +66,14 @@ function openWorkerLog(): number | undefined {
     }
 
     const fd = openSync(file, flags, 0o600)
+    // openSync only sets the mode on a file it creates, so tighten a log that
+    // already existed. Windows ignores most of the mode.
+    try {
+      fchmodSync(fd, 0o600)
+    } catch {
+      // Keep logging with the file's current mode.
+    }
+
     telemetryDebug('Telemetry worker output goes to %s', file)
     return fd
   } catch (error) {
