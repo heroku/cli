@@ -12,6 +12,9 @@
 //
 // Telemetry is kept away from production: Herokulytics goes to a local sink
 // started by this script, and OTel goes to staging (IS_DEV_ENVIRONMENT=true).
+// In CI, block-telemetry-hosts.sh also points the OTel and Sentry hosts at
+// 127.0.0.1, so nothing reaches a live service. A local run still sends OTel
+// to staging.
 // The sink must be a listening server, not a closed port: on Windows a
 // connection to a refused localhost port retries for about 2 s.
 
