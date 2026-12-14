@@ -1,0 +1,114 @@
+name: Windows telemetry repro
+
+# Times `bin/run.js version` from a source build, with telemetry forced on and
+# forced off, on Windows and Linux. Each OS times two refs: the ref under test
+# and a control ref from before telemetry was turned off on Windows (#3610),
+# which should show the original slowdown. Report only: the job fails only if
+# the build, the telemetry check or a CLI run fails. Numbers are in the step
+# summary. W-25261249.
+
+on:
+  # Runs on the PR that changes it. workflow_dispatch only works once the file
+  # is on the default branch.
+  pull_request:
+    paths:
+      - .github/workflows/windows-telemetry-repro.yml
+      - scripts/perf/**
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or SHA to time
+        type: string
+        default: main
+      control_ref:
+        description: Control ref (default is the commit before #3610)
+        type: string
+        default: 84eb64866d1204cb393bae80ae8b4c58eabcb1cc
+      runs:
+        description: Timed runs per cell
+        type: string
+        default: '10'
+
+permissions:
+  contents: read
+
+env:
+  DEFAULT_CONTROL_REF: 84eb64866d1204cb393bae80ae8b4c58eabcb1cc
+
+jobs:
+  time-version:
+    name: ${{ matrix.os }} / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        target: [ref, control]
+    steps:
+      # Inputs reach the shell only through env, never through ${{ }} in run.
+      - name: Pick the ref to time
+        id: pick
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          REF: ${{ inputs.ref }}
+          CONTROL_REF: ${{ inputs.control_ref }}
+        run: |
+          if [ "$TARGET" = control ]; then
+            echo "ref=${CONTROL_REF:-$DEFAULT_CONTROL_REF}" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${REF:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out the timing script
+        uses: actions/checkout@v7
+        with:
+          path: harness
+          sparse-checkout: scripts/perf
+
+      - name: Check out the CLI to time
+        uses: actions/checkout@v7
+        with:
+          path: cli
+          ref: ${{ steps.pick.outputs.ref }}
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+
+      - name: Build
+        working-directory: cli
+        run: |
+          npm ci
+          npm run build
+
+      - name: Time version with telemetry on and off
+        working-directory: cli
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          TARGET: ${{ matrix.target }}
+          REF: ${{ steps.pick.outputs.ref }}
+          RUNS: ${{ inputs.runs || '10' }}
+        run: |
+          # The telemetry check matches DEBUG messages that only exist after
+          # #3610, so it runs only on the ref under test.
+          verify=()
+          if [ "$TARGET" = ref ]; then verify=(--verify-telemetry); fi
+          node ../harness/scripts/perf/time-command.mjs \
+            --label "$OS, $TARGET ($REF @ $(git rev-parse --short HEAD))" \
+            --runs "$RUNS" \
+            --json "../timing-$OS-$TARGET.json" \
+            "${verify[@]}" \
+            -- version
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-${{ matrix.os }}-${{ matrix.target }}
+          path: timing-${{ matrix.os }}-${{ matrix.target }}.json
+          if-no-files-found: ignore
