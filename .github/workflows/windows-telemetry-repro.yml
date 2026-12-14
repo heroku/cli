@@ -1,11 +1,20 @@
 name: Windows telemetry repro
 
-# Times `bin/run.js version` from a source build, with telemetry forced on and
-# forced off, on Windows and Linux. Each OS times two refs: the ref under test
-# and a control ref from before telemetry was turned off on Windows (#3610),
-# which should show the original slowdown. Report only: the job fails only if
-# the build, the telemetry check or a CLI run fails. Numbers are in the step
-# summary. W-25261249.
+# Times `version` with telemetry forced on and forced off, on Windows and
+# Linux, and reports the difference. W-25261249.
+#
+# time-source builds from source and times two refs: the ref under test and a
+# control ref from before telemetry was turned off on Windows (#3610).
+#
+# time-tarball times published release tarballs on their bundled Node: the
+# current build on a channel, and an older version (default v11.0.0, a week
+# before #3610).
+#
+# Windows jobs also report whether Defender real-time protection is on, since
+# the installer adds no Defender exclusion for real users.
+#
+# Report only: a job fails only if a build, download, telemetry check or CLI
+# run fails. Numbers are in the step summary and the JSON artifacts.
 
 on:
   # Runs on the PR that changes it. workflow_dispatch only works once the file
@@ -17,13 +26,22 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Branch, tag or SHA to time
+        description: Branch, tag or SHA to build from source and time
         type: string
         default: main
       control_ref:
-        description: Control ref (default is the commit before #3610)
+        description: Control ref to build from source (default is the commit before #3610)
         type: string
         default: 84eb64866d1204cb393bae80ae8b4c58eabcb1cc
+      channel:
+        description: Channel for the current published tarball
+        type: choice
+        options: [stable, beta]
+        default: stable
+      old_version:
+        description: Older published version to time (default is v11.0.0, before #3610)
+        type: string
+        default: 11.0.0
       runs:
         description: Timed runs per cell
         type: string
@@ -34,10 +52,11 @@ permissions:
 
 env:
   DEFAULT_CONTROL_REF: 84eb64866d1204cb393bae80ae8b4c58eabcb1cc
+  DEFAULT_OLD_VERSION: 11.0.0
 
 jobs:
-  time-version:
-    name: ${{ matrix.os }} / ${{ matrix.target }}
+  time-source:
+    name: source / ${{ matrix.os }} / ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -45,6 +64,18 @@ jobs:
         os: [windows-latest, ubuntu-latest]
         target: [ref, control]
     steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          path: harness
+          sparse-checkout: scripts/perf
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./harness/scripts/perf/defender-status.ps1
+
       # Inputs reach the shell only through env, never through ${{ }} in run.
       - name: Pick the ref to time
         id: pick
@@ -59,12 +90,6 @@ jobs:
           else
             echo "ref=${REF:-$GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Check out the timing script
-        uses: actions/checkout@v7
-        with:
-          path: harness
-          sparse-checkout: scripts/perf
 
       - name: Check out the CLI to time
         uses: actions/checkout@v7
@@ -99,9 +124,9 @@ jobs:
           verify=()
           if [ "$TARGET" = ref ]; then verify=(--verify-telemetry); fi
           node ../harness/scripts/perf/time-command.mjs \
-            --label "$OS, $TARGET ($REF @ $(git rev-parse --short HEAD))" \
+            --label "source, $OS, $TARGET ($REF @ $(git rev-parse --short HEAD))" \
             --runs "$RUNS" \
-            --json "../timing-$OS-$TARGET.json" \
+            --json "../timing-source-$OS-$TARGET.json" \
             "${verify[@]}" \
             -- version
 
@@ -109,6 +134,112 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: timing-${{ matrix.os }}-${{ matrix.target }}
-          path: timing-${{ matrix.os }}-${{ matrix.target }}.json
+          name: timing-source-${{ matrix.os }}-${{ matrix.target }}
+          path: timing-source-${{ matrix.os }}-${{ matrix.target }}.json
+          if-no-files-found: ignore
+
+  time-tarball:
+    name: tarball / ${{ matrix.os }} / ${{ matrix.build }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, target: win32-x64, build: current}
+          - {os: windows-latest, target: win32-x64, build: old}
+          - {os: ubuntu-latest, target: linux-x64, build: current}
+          - {os: ubuntu-latest, target: linux-x64, build: old}
+    steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/perf
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/perf/defender-status.ps1
+
+      # The harness runs on setup-node's Node; the CLI runs on its bundled Node.
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+
+      # Inputs reach the shell only through env, never through ${{ }} in run.
+      - name: Download and extract the tarball
+        id: tarball
+        shell: bash
+        env:
+          BUILD: ${{ matrix.build }}
+          TARGET: ${{ matrix.target }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+          OLD_VERSION: ${{ inputs.old_version }}
+        run: |
+          if [ "$BUILD" = current ]; then
+            case "$CHANNEL" in stable|beta) ;; *) echo "::error::Unknown channel: $CHANNEL"; exit 1 ;; esac
+            url="https://cli-assets.heroku.com/channels/$CHANNEL/heroku-$TARGET.tar.gz"
+            what="$CHANNEL channel"
+          else
+            version="${OLD_VERSION:-$DEFAULT_OLD_VERSION}"
+            if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z]+\.[0-9]+)?$ ]]; then
+              echo "::error::old_version must look like 11.0.0 or 11.0.0-beta.1, got: $version"
+              exit 1
+            fi
+            # Versioned tarballs are keyed by the short SHA of the release
+            # commit. For an annotated tag, the peeled ^{} line comes last.
+            sha=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "v$version" "v$version^{}" | tail -n 1 | cut -c1-7)
+            if [ -z "$sha" ]; then echo "::error::No tag v$version"; exit 1; fi
+            url="https://cli-assets.heroku.com/versions/$version/$sha/heroku-v$version-$sha-$TARGET.tar.gz"
+            what="v$version"
+          fi
+
+          echo "Downloading $url"
+          curl -fsSL --retry 3 -o heroku.tar.gz "$url"
+          mkdir tarball
+          tar -xzf heroku.tar.gz -C tarball
+
+          root=tarball/heroku
+          # bin/run.js after #3610; bin/run before it.
+          entry="$root/bin/run.js"
+          [ -f "$entry" ] || entry="$root/bin/run"
+          node="$root/bin/node"
+          [ -f "$node.exe" ] && node="$node.exe"
+          ls "$root/bin"
+          {
+            echo "entry=$entry"
+            echo "node=$node"
+            echo "what=$what"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Time version with telemetry on and off
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          BUILD: ${{ matrix.build }}
+          ENTRY: ${{ steps.tarball.outputs.entry }}
+          NODE: ${{ steps.tarball.outputs.node }}
+          WHAT: ${{ steps.tarball.outputs.what }}
+          RUNS: ${{ inputs.runs || '10' }}
+        run: |
+          # The telemetry check matches DEBUG messages that only exist after
+          # #3610, so it runs only on the current build.
+          verify=()
+          if [ "$BUILD" = current ]; then verify=(--verify-telemetry); fi
+          node scripts/perf/time-command.mjs \
+            --label "tarball, $OS, $BUILD ($WHAT)" \
+            --entry "$ENTRY" \
+            --node "$NODE" \
+            --runs "$RUNS" \
+            --json "timing-tarball-$OS-$BUILD.json" \
+            "${verify[@]}" \
+            -- version
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-tarball-${{ matrix.os }}-${{ matrix.build }}
+          path: timing-tarball-${{ matrix.os }}-${{ matrix.build }}.json
           if-no-files-found: ignore

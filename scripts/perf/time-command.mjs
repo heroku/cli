@@ -16,7 +16,7 @@
 // connection to a refused localhost port retries for about 2 s.
 
 /* eslint-disable no-await-in-loop -- runs are sequential on purpose, so they don't compete for CPU */
-import {spawn} from 'node:child_process'
+import {spawn, spawnSync} from 'node:child_process'
 import {appendFileSync, existsSync, writeFileSync} from 'node:fs'
 import {createServer} from 'node:http'
 import path from 'node:path'
@@ -57,6 +57,7 @@ function parseOptions(argv) {
       entry: {type: 'string'},
       json: {type: 'string'},
       label: {type: 'string'},
+      node: {type: 'string'},
       'pause-ms': {default: '1000', type: 'string'},
       runs: {default: '10', type: 'string'},
       'verify-telemetry': {default: false, type: 'boolean'},
@@ -79,6 +80,9 @@ function parseOptions(argv) {
     entry: path.resolve(entry),
     json: values.json,
     label: values.label ?? path.basename(process.cwd()),
+    // A packaged CLI runs on its bundled Node (bin/node or bin/node.exe), and
+    // its telemetry worker inherits that Node through process.execPath.
+    node: values.node ? path.resolve(values.node) : process.execPath,
     pauseMs: toCount('pause-ms', 0),
     runs: toCount('runs', 1),
     verifyTelemetry: values['verify-telemetry'],
@@ -109,7 +113,10 @@ function cellEnv(cell, port, extra = {}) {
     // The path tells the sink which cell a request came from, even when a
     // detached worker sends after its parent has exited.
     HEROKU_ANALYTICS_URL: `http://127.0.0.1:${port}/${cell}`,
-    // Keeps the background update check out of the timings.
+    // Keeps the auto-update (plugin-update) and the update-available check
+    // (plugin-warn-if-update-available) out of the timings. On a packaged CLI
+    // the first run would otherwise start `heroku update --autoupdate`.
+    HEROKU_DISABLE_AUTOUPDATE: 'true',
     HEROKU_SKIP_NEW_VERSION_CHECK: 'true',
     IS_DEV_ENVIRONMENT: 'true',
     ...extra,
@@ -118,9 +125,9 @@ function cellEnv(cell, port, extra = {}) {
 
 // Must stay async: a sync spawn would block this process's event loop, and
 // with it the sink, while the CLI waits on a telemetry send.
-async function runOnce(entry, args, env) {
+async function runOnce({args, entry, node}, env) {
   const start = process.hrtime.bigint()
-  const child = spawn(process.execPath, [entry, ...args], {env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
+  const child = spawn(node, [entry, ...args], {env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
   let stdout = ''
   let stderr = ''
   child.stdout.on('data', chunk => {
@@ -149,18 +156,20 @@ function formatMs(ms) {
   return `${Math.round(ms)} ms`
 }
 
-function report(options, results, hits, workersPerRun) {
+function report(options, {nodeVersion, output, results, sinkRequests, workersPerRun}) {
   const lines = [
     `### ${options.label}: \`${path.basename(options.entry)} ${options.args.join(' ')}\``,
     '',
-    `${process.platform}-${process.arch}, Node ${process.version}, ${options.runs} timed runs after 1 cold + ${options.warmup} warm-up per cell.`,
+    `${process.platform}-${process.arch}, Node ${nodeVersion} (\`${options.node}\`), ${options.runs} timed runs after 1 cold + ${options.warmup} warm-up per cell.`,
+    '',
+    `CLI output: \`${output}\``,
     '',
     '| Telemetry | Cold | Median | p90 | Max | Herokulytics sink requests |',
     '|---|---|---|---|---|---|',
   ]
   for (const cell of ['on', 'off']) {
     const {cold, timed} = results[cell]
-    lines.push(`| ${cell} | ${formatMs(cold)} | ${formatMs(median(timed))} | ${formatMs(percentile(timed, 90))} | ${formatMs(Math.max(...timed))} | ${hits[cell]} |`)
+    lines.push(`| ${cell} | ${formatMs(cold)} | ${formatMs(median(timed))} | ${formatMs(percentile(timed, 90))} | ${formatMs(Math.max(...timed))} | ${sinkRequests[cell]} |`)
   }
 
   const delta = median(results.on.timed) - median(results.off.timed)
@@ -173,7 +182,7 @@ function report(options, results, hits, workersPerRun) {
 async function verifyTelemetry(options, port) {
   let workersPerRun = 0
   for (const cell of ['on', 'off']) {
-    const {stderr} = await runOnce(options.entry, options.args, cellEnv(cell, port, {DEBUG: 'heroku:analytics'}))
+    const {stderr} = await runOnce(options, cellEnv(cell, port, {DEBUG: 'heroku:analytics'}))
     for (const pattern of VERIFY_PATTERNS[cell]) {
       if (!pattern.test(stderr)) {
         throw new Error(`Telemetry ${cell} cell: expected DEBUG output to match ${pattern}, got:\n${stderr}`)
@@ -194,15 +203,18 @@ async function main() {
   const {hits, port, server} = await startSink()
   try {
     const results = {off: {cold: 0, timed: []}, on: {cold: 0, timed: []}}
+    let output = ''
     const iterations = 1 + options.warmup + options.runs
     for (let i = 0; i < iterations; i++) {
       // Off first on the cold iteration, so the on cell's cold run shows only
       // the cost of the files telemetry adds; alternate after that.
       const order = i % 2 === 0 ? ['off', 'on'] : ['on', 'off']
       for (const cell of order) {
-        const {ms} = await runOnce(options.entry, options.args, cellEnv(cell, port))
-        if (i === 0) results[cell].cold = ms
-        else if (i > options.warmup) results[cell].timed.push(ms)
+        const {ms, stdout} = await runOnce(options, cellEnv(cell, port))
+        if (i === 0) {
+          results[cell].cold = ms
+          output ||= stdout.trim().split('\n')[0] ?? ''
+        } else if (i > options.warmup) results[cell].timed.push(ms)
         if (options.pauseMs > 0) await sleep(options.pauseMs)
       }
     }
@@ -214,7 +226,11 @@ async function main() {
     // After timing, so the extra runs don't warm the cold runs.
     const workersPerRun = options.verifyTelemetry ? await verifyTelemetry(options, port) : undefined
 
-    const markdown = report(options, results, sinkRequests, workersPerRun)
+    const nodeVersion = spawnSync(options.node, ['-p', 'process.version'], {encoding: 'utf8'}).stdout.trim()
+
+    const markdown = report(options, {
+      nodeVersion, output, results, sinkRequests, workersPerRun,
+    })
     console.log(markdown)
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`)
     if (options.json) {
@@ -223,7 +239,9 @@ async function main() {
         args: options.args,
         entry: options.entry,
         label: options.label,
-        node: process.version,
+        node: options.node,
+        nodeVersion,
+        output,
         platform: process.platform,
         results,
         sinkRequests,
