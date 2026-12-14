@@ -1,12 +1,15 @@
-name: Test telemetry overhead
+name: Test CLI performance
 
-# Times `version` with telemetry forced on and forced off, on Windows and
-# Linux, and reports how much telemetry adds (on − off).
+# Times `version` on Windows and Linux and reports two things:
+# - how much telemetry adds: telemetry forced on against forced off;
+# - how fast the CLI is: on a PR, this build against the PR's base, both with
+#   telemetry off, built and timed in the same job.
 #
 # - source times a source build of a commit: the PR's, or a ref given to
-#   workflow_dispatch.
+#   workflow_dispatch, against a base build (the PR's base, or the base
+#   input).
 # - published times the release tarball on a channel, on its bundled Node,
-#   which is what users run.
+#   which is what users run. It has no base build to compare against.
 #
 # Nothing reaches a live telemetry service. Herokulytics goes to the timing
 # script's local sink, and block-telemetry-hosts.sh points the OTel and
@@ -18,23 +21,23 @@ name: Test telemetry overhead
 #
 # What runs:
 # - a PR that changes this workflow or scripts/perf: both jobs;
-# - a PR that only changes the CLI's telemetry code (or bin/): source only;
+# - a PR that changes the CLI's code or dependencies: source only;
 # - workflow_dispatch: published, plus source unless turned off;
 # - workflow_call (from the release workflow): published only.
 #
 # Report only: a job fails only if a build, download, telemetry check or CLI
-# run fails. When telemetry adds more than the budget below to the median
-# run, the job posts a warning annotation instead. Numbers are in the step
-# summary and the JSON artifacts.
+# run fails. When a run goes over a budget below, the job posts a warning
+# annotation instead. Numbers are in the step summary and the JSON artifacts.
 
 on:
   pull_request:
     paths:
-      - .github/workflows/test-telemetry-overhead.yml
+      - .github/workflows/test-cli-performance.yml
       - scripts/perf/**
-      - src/lib/analytics-telemetry/**
-      - src/hooks/**
+      - src/**
       - bin/**
+      - package.json
+      - package-lock.json
   workflow_dispatch:
     inputs:
       source:
@@ -43,6 +46,10 @@ on:
         default: true
       ref:
         description: Branch, tag or SHA to build from source and time
+        type: string
+        default: main
+      base:
+        description: Branch, tag or SHA to compare the source build against (empty to skip)
         type: string
         default: main
       channel:
@@ -73,6 +80,11 @@ env:
   # warns.
   TELEMETRY_BUDGET_WINDOWS_MS: 300
   TELEMETRY_BUDGET_OTHER_MS: 100
+  # Most that the source build's median run may be slower than the base
+  # build's, with telemetry off, before a job warns. Two copies of the same
+  # build differ by about 5% locally; Windows runners are noisier.
+  SLOWER_BUDGET_WINDOWS_PCT: 15
+  SLOWER_BUDGET_OTHER_PCT: 10
 
 jobs:
   scope:
@@ -103,7 +115,7 @@ jobs:
             files=$(git diff --name-only HEAD^1 HEAD)
             echo "Changed files:"; echo "$files"
             source=true
-            if grep -qE '^(\.github/workflows/test-telemetry-overhead\.yml|scripts/perf/)' <<<"$files"; then
+            if grep -qE '^(\.github/workflows/test-cli-performance\.yml|scripts/perf/)' <<<"$files"; then
               published=true
             else
               published=false
@@ -125,6 +137,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
+    env:
+      # The PR's base commit, or the base input. Empty skips the comparison.
+      BASE_REF: ${{ github.event.pull_request.base.sha || inputs.base }}
+      BASE_NAME: ${{ github.base_ref || inputs.base }}
     steps:
       - name: Check out the timing scripts
         uses: actions/checkout@v7
@@ -168,8 +184,22 @@ jobs:
           npm ci
           npm run build
 
+      - name: Check out the base to compare against
+        if: env.BASE_REF != ''
+        uses: actions/checkout@v7
+        with:
+          path: base
+          ref: ${{ env.BASE_REF }}
+
+      - name: Build the base
+        if: env.BASE_REF != ''
+        working-directory: base
+        run: |
+          npm ci
+          npm run build
+
       # Inputs reach the shell only through env, never through ${{ }} in run.
-      - name: Time version with telemetry on and off
+      - name: Time version
         working-directory: cli
         shell: bash
         env:
@@ -177,13 +207,23 @@ jobs:
           REF: ${{ inputs.ref || github.sha }}
           RUNS: ${{ inputs.runs || '10' }}
           BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
+          SLOWER_PCT: ${{ runner.os == 'Windows' && env.SLOWER_BUDGET_WINDOWS_PCT || env.SLOWER_BUDGET_OTHER_PCT }}
         run: |
-          node ../harness/scripts/perf/time-telemetry-overhead.mjs \
+          base=()
+          if [ -n "$BASE_REF" ]; then
+            base=(
+              --base-entry ../base/bin/run.js
+              --base-label "$BASE_NAME @ $(git -C ../base rev-parse --short HEAD)"
+              --warn-slower-pct "$SLOWER_PCT"
+            )
+          fi
+          node ../harness/scripts/perf/time-cli-command.mjs \
             --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
             --runs "$RUNS" \
             --json "../timing-source-$OS.json" \
             --verify-telemetry \
             --warn-delta-ms "$BUDGET_MS" \
+            "${base[@]}" \
             -- version
 
       - name: Upload raw timings
@@ -257,7 +297,7 @@ jobs:
             echo "node=$node"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Time version with telemetry on and off
+      - name: Time version
         shell: bash
         env:
           OS: ${{ matrix.os }}
@@ -267,7 +307,7 @@ jobs:
           RUNS: ${{ inputs.runs || '10' }}
           BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
         run: |
-          node scripts/perf/time-telemetry-overhead.mjs \
+          node scripts/perf/time-cli-command.mjs \
             --label "published, $OS ($CHANNEL channel)" \
             --entry "$ENTRY" \
             --node "$NODE" \

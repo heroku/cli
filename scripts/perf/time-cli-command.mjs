@@ -1,14 +1,21 @@
 #!/usr/bin/env node
-// Times a CLI command with telemetry forced on and forced off, and reports the
-// difference. Run it from the root of a built CLI checkout:
+// Times a CLI command and reports two things:
+// - how much telemetry adds: the command with telemetry forced on (`on`)
+//   against forced off (`off`);
+// - with --base-entry, how fast the command is against another build of the
+//   CLI, such as the PR's base: `off` against that build, also with telemetry
+//   off (`base`).
 //
-//   npm run build && node scripts/perf/time-telemetry-overhead.mjs --runs 5 -- version
+// Run it from the root of a built CLI checkout:
+//
+//   npm run build && node scripts/perf/time-cli-command.mjs --runs 5 -- version
+//   node scripts/perf/time-cli-command.mjs --base-entry ../main/bin/run.js --base-label main -- version
 //
 // Each run is wall-clock from spawn until the CLI process exits, which is what
-// a user waits for. The two cells run interleaved (on/off, then off/on, ...) so
-// drift on a shared machine doesn't land on one cell. The first run of each
-// cell is reported on its own as the cold run, then warm-up runs are thrown
-// away, then the timed runs are summarized.
+// a user waits for. The cells run interleaved, in an order that rotates each
+// iteration, so drift on a shared machine doesn't land on one cell. The first
+// run of each cell is reported on its own as the cold run, then warm-up runs
+// are thrown away, then the timed runs are summarized.
 //
 // Telemetry is kept away from production: Herokulytics goes to a local sink
 // started by this script, and OTel goes to staging (IS_DEV_ENVIRONMENT=true).
@@ -27,7 +34,10 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {parseArgs} from 'node:util'
 
+// The environment each cell runs with. `base` is the other build, with
+// telemetry off.
 const CELLS = {
+  base: {DISABLE_TELEMETRY: 'true'},
   off: {DISABLE_TELEMETRY: 'true'},
   on: {ENABLE_WINDOWS_TELEMETRY: 'true'},
 }
@@ -57,6 +67,8 @@ function parseOptions(argv) {
     allowPositionals: true,
     args: argv,
     options: {
+      'base-entry': {type: 'string'},
+      'base-label': {type: 'string'},
       entry: {type: 'string'},
       json: {type: 'string'},
       label: {type: 'string'},
@@ -66,6 +78,7 @@ function parseOptions(argv) {
       'verify-telemetry': {default: false, type: 'boolean'},
       warmup: {default: '2', type: 'string'},
       'warn-delta-ms': {type: 'string'},
+      'warn-slower-pct': {type: 'string'},
     },
   })
 
@@ -78,9 +91,14 @@ function parseOptions(argv) {
   // bin/run.js on current main; bin/run (no extension) before #3610.
   const entry = values.entry ?? ['bin/run.js', 'bin/run'].find(candidate => existsSync(candidate))
   if (!entry || !existsSync(entry)) throw new Error('No CLI entry point found. Run from a CLI checkout or pass --entry.')
+  const baseEntry = values['base-entry']
+  if (baseEntry && !existsSync(baseEntry)) throw new Error(`--base-entry not found: ${baseEntry}`)
+  if (values['warn-slower-pct'] !== undefined && !baseEntry) throw new Error('--warn-slower-pct needs --base-entry')
 
   return {
     args: positionals.length > 0 ? positionals : ['version'],
+    baseEntry: baseEntry ? path.resolve(baseEntry) : undefined,
+    baseLabel: values['base-label'] ?? 'base',
     entry: path.resolve(entry),
     json: values.json,
     label: values.label ?? path.basename(process.cwd()),
@@ -92,11 +110,12 @@ function parseOptions(argv) {
     verifyTelemetry: values['verify-telemetry'],
     warmup: toCount('warmup', 0),
     warnDeltaMs: values['warn-delta-ms'] === undefined ? undefined : toCount('warn-delta-ms', 0),
+    warnSlowerPct: values['warn-slower-pct'] === undefined ? undefined : toCount('warn-slower-pct', 0),
   }
 }
 
 function startSink() {
-  const hits = {off: 0, on: 0}
+  const hits = {base: 0, off: 0, on: 0}
   const server = createServer((req, res) => {
     const cell = req.url.split(/[/?]/)[1]
     if (cell in hits) hits[cell]++
@@ -165,6 +184,17 @@ function onOffDelta(results) {
   return median(results.on.timed) - median(results.off.timed)
 }
 
+// How much slower this build is than the base build, with telemetry off.
+function baseDelta(results) {
+  const base = median(results.base.timed)
+  const ms = median(results.off.timed) - base
+  return {ms, pct: (ms / base) * 100}
+}
+
+function signed(text, n) {
+  return `${n >= 0 ? '+' : ''}${text}`
+}
+
 function report(options, {nodeVersion, output, results, sinkRequests, workersPerRun}) {
   const lines = [
     `### ${options.label}: \`${path.basename(options.entry)} ${options.args.join(' ')}\``,
@@ -173,23 +203,54 @@ function report(options, {nodeVersion, output, results, sinkRequests, workersPer
     '',
     `CLI output: \`${output}\``,
     '',
-    '| Telemetry | Cold | Median | p90 | Max | Herokulytics sink requests |',
-    '|---|---|---|---|---|---|',
+    '| Build | Telemetry | Cold | Median | p90 | Max | Herokulytics sink requests |',
+    '|---|---|---|---|---|---|---|',
   ]
-  for (const cell of ['on', 'off']) {
+  for (const cell of Object.keys(results)) {
     const {cold, timed} = results[cell]
-    lines.push(`| ${cell} | ${formatMs(cold)} | ${formatMs(median(timed))} | ${formatMs(percentile(timed, 90))} | ${formatMs(Math.max(...timed))} | ${sinkRequests[cell]} |`)
+    const build = cell === 'base' ? options.baseLabel : 'this build'
+    const telemetry = cell === 'on' ? 'on' : 'off'
+    lines.push(`| ${build} | ${telemetry} | ${formatMs(cold)} | ${formatMs(median(timed))} | ${formatMs(percentile(timed, 90))} | ${formatMs(Math.max(...timed))} | ${sinkRequests[cell]} |`)
   }
 
   const delta = onOffDelta(results)
-  lines.push('', `**on − off median: ${delta >= 0 ? '+' : ''}${formatMs(delta)}**`, '')
+  lines.push('', `**What telemetry adds (on − off median): ${signed(formatMs(delta), delta)}**`, '')
   if (options.warnDeltaMs !== undefined) {
     const over = delta > options.warnDeltaMs
     lines.push(`${over ? '⚠️ Over' : 'Within'} the ${formatMs(options.warnDeltaMs)} budget for what telemetry may add.`, '')
   }
 
+  if (results.base) {
+    const {ms, pct} = baseDelta(results)
+    lines.push(`**Against ${options.baseLabel}, telemetry off (off − base median): ${signed(formatMs(ms), ms)} (${signed(`${pct.toFixed(1)}%`, pct)})**`, '')
+    if (options.warnSlowerPct !== undefined) {
+      const over = pct > options.warnSlowerPct
+      lines.push(`${over ? '⚠️ Over' : 'Within'} the ${options.warnSlowerPct}% budget for how much slower than ${options.baseLabel} this build may be.`, '')
+    }
+  }
+
   if (workersPerRun !== undefined) lines.push(`Telemetry workers spawned per run with telemetry on (from DEBUG output): ${workersPerRun}`, '')
   return lines.join('\n')
+}
+
+// GitHub warning annotations for each budget the run went over.
+function budgetWarnings(options, results) {
+  const warnings = []
+  const delta = onOffDelta(results)
+  if (options.warnDeltaMs !== undefined && delta > options.warnDeltaMs) {
+    warnings.push(`::warning title=Telemetry cost over budget::${options.label}: telemetry adds ${formatMs(delta)} `
+      + `to the median run, over the ${formatMs(options.warnDeltaMs)} budget.`)
+  }
+
+  if (options.warnSlowerPct !== undefined) {
+    const {ms, pct} = baseDelta(results)
+    if (pct > options.warnSlowerPct) {
+      warnings.push(`::warning title=Slower than ${options.baseLabel}::${options.label}: the median run takes ${formatMs(ms)} `
+        + `(${pct.toFixed(1)}%) longer than ${options.baseLabel} with telemetry off, over the ${options.warnSlowerPct}% budget.`)
+    }
+  }
+
+  return warnings
 }
 
 // Returns how many telemetry workers one run spawns with telemetry on.
@@ -216,19 +277,21 @@ async function main() {
 
   const {hits, port, server} = await startSink()
   try {
-    const results = {off: {cold: 0, timed: []}, on: {cold: 0, timed: []}}
+    const cells = options.baseEntry ? ['base', 'off', 'on'] : ['off', 'on']
+    const results = Object.fromEntries(cells.map(cell => [cell, {cold: 0, timed: []}]))
     let output = ''
     const iterations = 1 + options.warmup + options.runs
     for (let i = 0; i < iterations; i++) {
-      // Off first on the cold iteration, so the on cell's cold run shows only
-      // the cost of the files telemetry adds; alternate after that.
-      const order = i % 2 === 0 ? ['off', 'on'] : ['on', 'off']
+      // The cold iteration runs in the order above, so the on cell's cold run
+      // comes after this build's off run and shows only the cost of the files
+      // telemetry adds. After that, rotate the order each iteration.
+      const order = cells.map((_, j) => cells[(i + j) % cells.length])
       for (const cell of order) {
-        const {ms, stdout} = await runOnce(options, cellEnv(cell, port))
-        if (i === 0) {
-          results[cell].cold = ms
-          output ||= stdout.trim().split('\n')[0] ?? ''
-        } else if (i > options.warmup) results[cell].timed.push(ms)
+        const entry = cell === 'base' ? options.baseEntry : options.entry
+        const {ms, stdout} = await runOnce({...options, entry}, cellEnv(cell, port))
+        if (i === 0) results[cell].cold = ms
+        else if (i > options.warmup) results[cell].timed.push(ms)
+        if (i === 0 && cell === 'off') output = stdout.trim().split('\n')[0] ?? ''
         if (options.pauseMs > 0) await sleep(options.pauseMs)
       }
     }
@@ -246,17 +309,16 @@ async function main() {
       nodeVersion, output, results, sinkRequests, workersPerRun,
     })
     console.log(markdown)
-    // Report only: a GitHub warning annotation, never a failure.
-    const delta = onOffDelta(results)
-    if (options.warnDeltaMs !== undefined && delta > options.warnDeltaMs) {
-      console.log(`::warning title=Telemetry cost over budget::${options.label}: telemetry adds ${formatMs(delta)} to the median run, over the ${formatMs(options.warnDeltaMs)} budget.`)
-    }
+    // Report only: GitHub warning annotations, never a failure.
+    for (const warning of budgetWarnings(options, results)) console.log(warning)
 
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`)
     if (options.json) {
       writeFileSync(options.json, `${JSON.stringify({
         arch: process.arch,
         args: options.args,
+        baseEntry: options.baseEntry,
+        baseLabel: options.baseEntry ? options.baseLabel : undefined,
         entry: options.entry,
         label: options.label,
         node: options.node,
