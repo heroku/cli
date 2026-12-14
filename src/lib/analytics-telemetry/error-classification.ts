@@ -1,7 +1,7 @@
 import {NONINTERACTIVE_LOGIN_ERROR_CODE} from '@heroku-cli/command'
 
 import {isUnsupportedNodeCrash, UNSUPPORTED_NODE_ERROR_CODE} from '../check-node-version.js'
-import {CLIError} from './telemetry-utils.js'
+import {CLIError} from './telemetry-config.js'
 
 // Actionable user-guidance messages the CI git helper rejects with
 // (src/lib/ci/git.ts) — detached HEAD / not in a git repository.

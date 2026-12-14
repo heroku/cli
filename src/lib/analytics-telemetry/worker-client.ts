@@ -1,9 +1,9 @@
 /* eslint-disable n/no-process-exit */
 
 import {awaitProcessShutdown, type ShutdownSignal} from '../process-shutdown.js'
-import {
-  CLIError, spawnTelemetryWorker, telemetryDebug, TelemetryGlobal,
-} from './telemetry-utils.js'
+import {CLIError, telemetryDebug, TelemetryGlobal} from './telemetry-config.js'
+import {describeError} from './telemetry-scrubbing.js'
+import {spawnTelemetryWorker} from './worker-launcher.js'
 
 // Extend global with telemetry property
 declare global {
@@ -53,13 +53,13 @@ export function setupTelemetryHandlers(options: SetupTelemetryOptions): void {
     // Snapshot the error before waiting so signal-time duration and context are preserved.
     const error: CLIError = Object.assign(new Error(`Received ${signal}`), {
       cliRunDuration: computeDuration(cliStartTime),
-      ...(signal === 'SIGINT' ? {context: {isTTY: process.stdin.isTTY}} : {}),
+      ...(signal === 'SIGINT' ? {context: {isTTY: process.stdin.isTTY === true}} : {}),
     })
 
     try {
       await awaitProcessShutdown(signal)
     } catch (shutdownError) {
-      telemetryDebug('Error waiting for process shutdown before sending signal telemetry: %s', shutdownError)
+      telemetryDebug('Error waiting for process shutdown before sending signal telemetry: %s', describeError(shutdownError))
     }
 
     spawnTelemetryWorker(error)
@@ -71,9 +71,9 @@ export function setupTelemetryHandlers(options: SetupTelemetryOptions): void {
   }
 
   process.on('SIGINT', () => {
-    handleSignal('SIGINT').catch(error => telemetryDebug('Error handling SIGINT shutdown: %s', error))
+    handleSignal('SIGINT').catch(error => telemetryDebug('Error handling SIGINT shutdown: %s', describeError(error)))
   })
   process.on('SIGTERM', () => {
-    handleSignal('SIGTERM').catch(error => telemetryDebug('Error handling SIGTERM shutdown: %s', error))
+    handleSignal('SIGTERM').catch(error => telemetryDebug('Error handling SIGTERM shutdown: %s', describeError(error)))
   })
 }

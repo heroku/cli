@@ -1,5 +1,4 @@
 import debug from 'debug'
-import {spawn} from 'node:child_process'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -20,6 +19,9 @@ let cachedToken: string | undefined
 
 export interface CLIError extends Error {
   _type?: 'error'
+  body?: {
+    id?: unknown
+  }
   cliRunDuration?: number | string
   code?: string
   context?: {
@@ -76,27 +78,6 @@ export interface TelemetryGlobal {
 
 // All data types that can be sent via worker
 export type WorkerData = HerokulyticsData | TelemetryData
-
-// Envelope written to the worker's stdin. The worker runs in a separate
-// Node process, so any module-level state in this file (e.g. the CLI
-// version cached via setVersion) does not carry across. Fields the worker
-// needs to re-hydrate before initializing clients belong here.
-export interface WorkerEnvelope {
-  cliVersion: string
-  payload: SerializedWorkerData
-}
-
-// Errors are serialized to plain objects with an `_type: 'error'` tag so
-// the worker can reconstruct an Error instance. Other payloads pass
-// through unchanged.
-export interface SerializedError {
-  [key: string]: unknown
-  _type: 'error'
-  message: string
-  name: string
-  stack?: string
-}
-export type SerializedWorkerData = HerokulyticsData | SerializedError | Telemetry
 
 /**
  * Compute duration from a start time to now
@@ -179,92 +160,8 @@ export function isTelemetryEnabled(): boolean {
 }
 
 /**
- * Serialize data for the telemetry worker.
- *
- * Every payload is wrapped in a WorkerEnvelope. The worker relies on this
- * shape unconditionally — see parseWorkerEnvelope.
- */
-export function serializeTelemetryData(data: WorkerData): string {
-  const envelope: WorkerEnvelope = {cliVersion: getVersion(), payload: toSerializedPayload(data)}
-  return JSON.stringify(envelope)
-}
-
-function toSerializedPayload(data: WorkerData): SerializedWorkerData {
-  if (data instanceof Error) {
-    const errorData = data as CLIError
-    return {
-      // Include any other enumerable properties first
-      ...data,
-      // Then override with important properties to ensure they're captured
-      _type: 'error',
-      cliRunDuration: errorData.cliRunDuration,
-      code: errorData.code,
-      http: errorData.http,
-      message: errorData.message,
-      name: errorData.name,
-      oclif: errorData.oclif,
-      stack: errorData.stack,
-      statusCode: errorData.statusCode,
-    }
-  }
-
-  // Discriminate the remaining, non-Error variants of WorkerData by _type
-  // so a new variant becomes a compile error here rather than silently
-  // falling through.
-  switch (data._type) {
-    case 'herokulytics':
-    case 'otel': {
-      return data
-    }
-
-    default: {
-      const _exhaustive: never = data
-      return _exhaustive
-    }
-  }
-}
-
-/**
- * Parse a worker envelope from stdin. Pure — no side effects.
- *
- * The caller is responsible for applying the envelope's cliVersion via
- * setVersion before any client (Sentry, OTEL) reads getVersion(). Keeping
- * the parse and the state hydration in the caller makes the ordering
- * visible at the call site.
- */
-export function parseWorkerEnvelope(input: string): WorkerEnvelope {
-  return JSON.parse(input) as WorkerEnvelope
-}
-
-/**
  * Set CLI version (called once during setup)
  */
 export function setVersion(v: string): void {
   version = v
-}
-
-/**
- * Spawn telemetry worker process in background
- * This avoids blocking the main CLI process with telemetry overhead
- */
-export function spawnTelemetryWorker(data: WorkerData): void {
-  try {
-    const workerPath = path.join(__dirname, '..', '..', '..', 'dist', 'lib', 'analytics-telemetry', 'telemetry-worker.js')
-    const child = spawn(process.execPath, [workerPath], {
-      detached: true,
-      // Only inherit stderr when debugging to avoid keeping parent process alive
-      stdio: ['pipe', 'ignore', process.env.DEBUG ? 'inherit' : 'ignore'],
-      // On Windows, prevent console window from appearing
-      windowsHide: true,
-    })
-
-    // Send data via stdin
-    child.stdin.write(serializeTelemetryData(data))
-    child.stdin.end()
-
-    // Detach from parent so it can exit immediately
-    child.unref()
-  } catch {
-    // Silently fail - don't let telemetry errors affect user experience
-  }
 }

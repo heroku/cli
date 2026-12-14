@@ -1,18 +1,21 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {expect} from 'chai'
-import {formatDistanceToNow} from 'date-fns'
 import nock from 'nock'
+import {useFakeTimers} from 'sinon'
 
 import AuthorizationsInfo from '../../../../src/commands/authorizations/info.js'
 
 describe('authorizations:info', function () {
   let api: nock.Scope
+  let clock: ReturnType<typeof useFakeTimers>
 
   beforeEach(function () {
     api = nock('https://api.heroku.com')
+    clock = useFakeTimers({now: new Date('2026-01-01T00:00:00Z'), toFake: ['Date']})
   })
 
   afterEach(function () {
+    clock.restore()
     api.done()
     nock.cleanAll()
   })
@@ -23,7 +26,7 @@ describe('authorizations:info', function () {
     description: 'desc',
     id: authorizationID,
     scope: ['global'],
-    updated_at: new Date(0),
+    updated_at: '2025-12-28T20:15:00Z',
   }
   const authorizationWithExpiration = {
     ...authorization,
@@ -42,7 +45,7 @@ describe('authorizations:info', function () {
       + 'Description: desc\n'
       + 'Scope:       global\n'
       + 'Token:       secrettoken\n'
-      + `Updated at:  ${new Date(0)} (${formatDistanceToNow(new Date(0))} ago)\n`)
+      + 'Updated at:  2025-12-28 20:15 UTC (3 days ago)\n')
   })
 
   it('shows expires in', async function () {
@@ -52,7 +55,7 @@ describe('authorizations:info', function () {
 
     const {stdout} = await runCommand(AuthorizationsInfo, [authorizationID])
 
-    expect(stdout).to.contain('(in 1 day)')
+    expect(stdout).to.contain('Expires at:  2026-01-02 03:46 UTC (in 1 day)\n')
   })
 
   describe('with json flag', function () {

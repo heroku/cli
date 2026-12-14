@@ -4,6 +4,7 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {ux} from '@oclif/core/ux'
 
 import {SDK_HEADER} from '../../lib/api.js'
+import {formatExpiry} from '../../lib/authorizations/authorizations.js'
 
 export default class AuthorizationsIndex extends Command {
   static description = 'list OAuth authorizations'
@@ -31,11 +32,15 @@ export default class AuthorizationsIndex extends Command {
     } else if (authorizations.length === 0) {
       ux.stdout('No OAuth authorizations.')
     } else {
+      /* eslint-disable perfectionist/sort-objects */
       hux.table(authorizations, {
         Description: {get: (v: any) => color.name(v.description)},
         ID: {get: (v: any) => v.id},
         Scope: {get: (v: any) => v.scope.join(',')},
+        // Blank when an authorization has no expiry.
+        Expires: {get: (v: Heroku.OAuthAuthorization) => formatExpiry(v.access_token?.expires_in) ?? ''},
       }, {sort: 'Description'})
+      /* eslint-enable perfectionist/sort-objects */
     }
   }
 }

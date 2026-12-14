@@ -4,10 +4,11 @@
  * This runs as a separate process to avoid blocking the main CLI
  */
 
-import {telemetryManager} from './telemetry-manager.js'
 import {
-  CLIError, parseWorkerEnvelope, setVersion, TelemetryData, telemetryDebug,
-} from './telemetry-utils.js'
+  CLIError, setVersion, TelemetryData, telemetryDebug,
+} from './telemetry-config.js'
+import {telemetryManager} from './telemetry-manager.js'
+import {parseWorkerEnvelope} from './worker-launcher.js'
 
 // Set maximum lifetime for worker process (10 seconds)
 // This ensures the worker never hangs indefinitely due to network issues or other failures

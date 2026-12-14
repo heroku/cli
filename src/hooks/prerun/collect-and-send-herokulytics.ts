@@ -1,7 +1,7 @@
 import {Hook} from '@oclif/core/hooks'
 
 const analytics: Hook<'prerun'> = async function (options) {
-  const {getTelemetryDisabledReason, isTelemetryEnabled, spawnTelemetryWorker, telemetryDebug} = await import('../../lib/analytics-telemetry/telemetry-utils.js')
+  const {getTelemetryDisabledReason, isTelemetryEnabled, telemetryDebug} = await import('../../lib/analytics-telemetry/telemetry-config.js')
 
   // Use the consolidated telemetry check
   if (!isTelemetryEnabled()) {
@@ -11,7 +11,10 @@ const analytics: Hook<'prerun'> = async function (options) {
   }
 
   telemetryDebug('Telemetry enabled: prerun hook spawning worker to send Herokulytics for command: %s', options.Command.id)
-  const {telemetryManager} = await import('../../lib/analytics-telemetry/telemetry-manager.js')
+  const [{telemetryManager}, {spawnTelemetryWorker}] = await Promise.all([
+    import('../../lib/analytics-telemetry/telemetry-manager.js'),
+    import('../../lib/analytics-telemetry/worker-launcher.js'),
+  ])
   const globalAny = globalThis as any
 
   // Only setup telemetry if not already initialized (avoid overwriting init hook data)

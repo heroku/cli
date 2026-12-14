@@ -5,6 +5,7 @@ import nock from 'nock'
 import * as sinon from 'sinon'
 
 import Run from '../../../../src/commands/run/index.js'
+import Dyno from '../../../../src/lib/run/dyno.js'
 
 describe('run', function () {
   const originalProcessArgv = [...process.argv]
@@ -76,32 +77,70 @@ describe('run', function () {
     expect(error).to.exist
   })
 
-  it('handles exit codes when --exit-code is specified', async function () {
-    nock('https://api.heroku.com')
-      .get('/account')
-      .reply(200, {email: 'test@example.com'})
-      .get('/apps/myapp')
-      .reply(200, {name: 'myapp', stack: {name: 'heroku-20'}})
-      .post('/apps/myapp/dynos')
-      .reply(201, {
-        attach_url: 'rendezvous://rendezvous.runtime.heroku.com:5000',
-        command: 'false; echo "\uFFFF heroku-command-exit-status: 1"',
-        created_at: '2020-01-01T00:00:00Z',
-        id: '12345678-1234-1234-1234-123456789012',
-        name: 'run.1234',
-        size: 'basic',
-        state: 'starting',
-        type: 'run',
-        updated_at: '2020-01-01T00:00:00Z',
-      })
+  describe('--exit-code', function () {
+    const sentinel = 'echo "\uFFFF heroku-command-exit-status: $?"'
+    const dynoReply = {
+      attach_url: 'rendezvous://rendezvous.runtime.heroku.com:5000',
+      created_at: '2020-01-01T00:00:00Z',
+      id: '12345678-1234-1234-1234-123456789012',
+      name: 'run.1234',
+      size: 'basic',
+      state: 'starting',
+      type: 'run',
+      updated_at: '2020-01-01T00:00:00Z',
+    }
 
-    const {error} = await runCommand(Run, [
-      '--app',
-      'myapp',
-      '--exit-code',
-      'false',
-    ])
-    expect(error).to.exist
+    beforeEach(function () {
+      sinon.stub(Dyno.prototype, 'attach').resolves()
+    })
+
+    it('sends the command unchanged with the exit-status echo on non-container apps', async function () {
+      const api = nock('https://api.heroku.com')
+        .get('/apps/myapp')
+        .reply(200, {name: 'myapp', stack: {name: 'heroku-24'}})
+        .get('/account')
+        .reply(200, {email: 'test@example.com'})
+        .post('/apps/myapp/dynos', body => body.command === `false ; ${sentinel}`)
+        .reply(201, dynoReply)
+
+      const {error} = await runWithCliArgv(['--app', 'myapp', '--exit-code', 'false'])
+
+      expect(error).to.be.undefined
+      expect(api.isDone()).to.equal(true)
+    })
+
+    it('runs the command under sh -c on container apps, looking the app up once', async function () {
+      const api = nock('https://api.heroku.com')
+        .get('/apps/myapp')
+        .reply(200, {name: 'myapp', stack: {name: 'container'}})
+        .get('/account')
+        .reply(200, {email: 'test@example.com'})
+        .get('/apps/myapp/formation')
+        .reply(200, [{type: 'web'}])
+        .post('/apps/myapp/dynos', body => body.command === `sh -c 'false ; ${sentinel}'`)
+        .reply(201, dynoReply)
+
+      const {error} = await runWithCliArgv(['--app', 'myapp', '--exit-code', 'false'])
+
+      expect(error).to.be.undefined
+      expect(api.isDone()).to.equal(true)
+    })
+
+    it('still runs the command when the app lookup fails', async function () {
+      const api = nock('https://api.heroku.com')
+        .get('/apps/myapp')
+        .times(2)
+        .reply(404, {id: 'not_found', message: 'Couldn\'t find that app.'})
+        .get('/account')
+        .reply(200, {email: 'test@example.com'})
+        .post('/apps/myapp/dynos', body => body.command === `false ; ${sentinel}`)
+        .reply(201, dynoReply)
+
+      const {error} = await runWithCliArgv(['--app', 'myapp', '--exit-code', '--no-launcher', 'false'])
+
+      expect(error).to.be.undefined
+      expect(api.isDone()).to.equal(true)
+    })
   })
 
   it('respects --no-launcher flag', async function () {

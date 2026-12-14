@@ -100,7 +100,9 @@ describe('telemetry worker client', function () {
     const unref = sandbox.stub()
     const fakeSpawn = (() => {
       order.push('spawn')
-      return {stdin: {end, write}, unref} as unknown as ReturnType<typeof childProcess.spawn>
+      return {
+        on: sandbox.stub(), stdin: {end, on: sandbox.stub(), write}, unref,
+      } as unknown as ReturnType<typeof childProcess.spawn>
     }) as typeof childProcess.spawn
     const spawn = sandbox.stub(childProcess, 'spawn').callsFake(fakeSpawn)
     syncBuiltinESMExports()
@@ -223,6 +225,29 @@ describe('telemetry worker client', function () {
 
     expect(worker.spawn.calledOnce).to.be.true
     expect(order).to.deep.equal(['spawn', 'replay:SIGHUP', 'exit'])
+  })
+
+  it('records a SIGINT from a non-interactive stdin as isTTY false', async function () {
+    const worker = stubWorkerSpawn()
+    const exited = deferred<void>()
+    sandbox.stub(process, 'exit').callsFake((() => {
+      exited.resolve()
+      return undefined as never
+    }) as typeof process.exit)
+    // Node leaves isTTY undefined, not false, when stdin is piped.
+    Object.defineProperty(process.stdin, 'isTTY', {configurable: true, value: undefined})
+
+    setupTelemetryHandlers({
+      cliStartTime: 0,
+      computeDuration: () => 5,
+      enableTelemetry: true,
+    })
+
+    process.emit('SIGINT')
+    await exited.promise
+
+    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    expect(envelope.payload.context).to.deep.equal({isTTY: false})
   })
 
   it('sends signal telemetry when no shutdown participant is registered', async function () {

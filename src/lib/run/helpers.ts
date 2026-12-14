@@ -188,16 +188,19 @@ export function revertSortedArgs(processArgs: Array<string>, argv: Array<string>
   return originalInputOrder
 }
 
-/**
- * Determines whether to prepend `launcher` to the command for a given app.
- * Behavior: Only prepend on CNB stack apps and when not explicitly disabled.
- */
-export async function shouldPrependLauncher(heroku: APIClient, appName: string, disableLauncher: boolean): Promise<boolean> {
-  if (disableLauncher) return false
-
+export async function fetchStackName(heroku: APIClient, appName: string): Promise<string | undefined> {
   const {body: app} = await heroku.get<App>(`/apps/${appName}`, {
     headers: {Accept: 'application/vnd.heroku+json; version=3.sdk'},
   })
+  return app.stack?.name
+}
 
-  return (app.stack && app.stack.name) === 'cnb'
+/**
+ * Determines whether to prepend `launcher` to the command for a given app.
+ * Behavior: Only prepend on CNB stack apps and when not explicitly disabled.
+ * Pass `stack` if it's already known, to skip the app lookup.
+ */
+export async function shouldPrependLauncher(heroku: APIClient, appName: string, disableLauncher: boolean, stack?: string): Promise<boolean> {
+  if (disableLauncher) return false
+  return (stack ?? await fetchStackName(heroku, appName)) === 'cnb'
 }
