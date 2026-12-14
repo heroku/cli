@@ -63,6 +63,7 @@ compaudit
 compdef
 COMPFUNC
 compinit
+contoso
 createdb
 credname
 creds
@@ -148,6 +149,7 @@ inreplace
 iotta
 ipages
 ituples
+janeepc
 jedec
 keyevent
 keyout
@@ -359,6 +361,7 @@ rootfulroot
 routable
 rowcount
 ruleset
+runneradmin
 runtest
 schemaname
 searchpath

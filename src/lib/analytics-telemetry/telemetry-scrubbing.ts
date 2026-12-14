@@ -1,7 +1,8 @@
-import {CREDENTIAL_PATTERNS, Scrubber} from '@heroku/js-blanket'
+import {CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber} from '@heroku/js-blanket'
 import os from 'node:os'
 
 let credentialScrubber: Scrubber | undefined
+let errorTextScrubber: Scrubber | undefined
 
 // A character of a name in a path: anything but a separator, whitespace, a
 // quote, a bracket or `:`.
@@ -10,16 +11,22 @@ const NAME = `${NAME_CHAR}{1,255}`
 // A Windows profile name may contain spaces (`C:\Users\jane doe`). A name
 // with spaces is only taken when a separator or closing quote follows, so a
 // bare `C:\Users\jane and more text` doesn't swallow the rest of the line.
+// A server or share name in a UNC path.
+const UNC_PART = String.raw`[^\\/\s"'<>|*:]{1,255}`
 const PROFILE_NAME = String.raw`(?:${NAME_CHAR}{1,64}(?: ${NAME_CHAR}{1,64}){1,4}(?=[\\/"'` + '`' + String.raw`])|${NAME})`
 
 // Paths that contain a user's name, with what each is replaced by.
 const LOCAL_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // WSL from Windows: \\wsl$\Ubuntu\home\jane or \\wsl.localhost\Ubuntu\home\jane.
   [new RegExp(String.raw`[\\/]{2}wsl(?:\$|\.localhost)[\\/][^\\/\s]{1,255}[\\/]home[\\/]${NAME}`, 'gi'), '~'],
-  // Other UNC paths, \\server\share\folder and \\?\UNC\server\share\folder:
-  // the server, the share and the folder under it (often a user's name). Only
-  // backslashes, so URLs (//host/path) are left alone. Not \\?\C:\ or \\.\pipe.
-  [new RegExp(String.raw`\\\\(?:\?\\UNC\\)?(?![?.]\\)[^\\/\s"'<>|*:]{1,255}\\[^\\/\s"'<>|*:]{1,255}(?:\\${NAME})?`, 'gi'), '<unc>'],
+  // Other UNC paths, \\server\share\... and \\?\UNC\server\share\...,
+  // whole: a user's name can sit at any depth (\\srv\c$\Users\jane,
+  // \\srv\dfs\home\jane). Not \\?\C:\ or \\.\pipe.
+  [new RegExp(String.raw`\\\\(?:\?\\UNC\\)?(?![?.]\\)${UNC_PART}\\${UNC_PART}(?:[\\/]${NAME})*`, 'gi'), '<unc>'],
+  // The same with forward slashes (//srv/share/..., file://srv/share/...).
+  // Not after another `:` or word character, so URLs (https://host/path) are
+  // left alone, and not `///`, the start of a local file URL.
+  [new RegExp(String.raw`(?:(?<=file:)|(?<![\w:/]))\/\/${UNC_PART}\/${UNC_PART}(?:[\\/]${NAME})*`, 'gi'), '<unc>'],
   // Windows profiles, with either slash (stack traces use file:///C:/Users/...),
   // including the legacy location and \\?\C:\Users. Before the POSIX pattern,
   // so `C:/Users/jane` is not matched as `/Users/jane`.
@@ -32,9 +39,12 @@ const LOCAL_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(String.raw`(?<![\w.-])\/(?:Users|home)\/${NAME}`, 'g'), '~'],
 ]
 
-// Machine and domain names too generic to identify anyone. Replacing them
-// would only garble messages.
-const GENERIC_NAMES = new Set(['localhost', 'workgroup'])
+// Machine, domain and user names too generic to identify anyone. Replacing
+// them would only garble messages: a user named `node` or `app` (common in
+// containers) would turn `/usr/local/bin/node` into `/usr/local/bin/<user>`.
+const GENERIC_NAMES = new Set([
+  'admin', 'administrator', 'app', 'localhost', 'node', 'root', 'runner', 'runneradmin', 'ubuntu', 'user', 'workgroup',
+])
 
 function escapeRegExp(text: string): string {
   return text.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`)
@@ -65,8 +75,10 @@ function safely<T>(read: () => T): T | undefined {
  * forward slashes (file URLs on Windows), URL-encoded (`jane%20doe`), and
  * with doubled backslashes (inspected objects).
  */
-function homeDirForms(home: string): string[] {
-  if (home.length <= 1) return []
+function homeDirForms(homedir: string): string[] {
+  const home = homedir.replace(/[\\/]+$/, '')
+  // Skip a root home (`/`, `C:\`), which would match every absolute path.
+  if (home.length <= 1 || /^[A-Za-z]:$/.test(home)) return []
   const forward = home.replaceAll('\\', '/')
   return unique([home, forward, encodeURI(forward), home.replaceAll('\\', '\\\\')], 2)
 }
@@ -82,22 +94,25 @@ function homeDirForms(home: string): string[] {
  *    Case-insensitive on Windows, where paths are.
  * 2. Paths under a standard home location become `~`, which covers other
  *    users' homes: macOS and Linux, Windows profiles (names may contain
- *    spaces), WSL, Git Bash and Cygwin. UNC paths lose their server, share
- *    and the folder under it, which become `<unc>`.
+ *    spaces), WSL, Git Bash and Cygwin. UNC paths become `<unc>`.
  * 3. This machine's hostname and `COMPUTERNAME` become `<host>` and
- *    `USERDOMAIN` becomes `<domain>`, as whole words; names under 3
- *    characters, `localhost` and `WORKGROUP` are left alone.
+ *    `USERDOMAIN` becomes `<domain>`, as whole words, except inside an email
+ *    address or after `.` (`api.heroku.com`); names under 3 characters
+ *    and generic names (`localhost`, `WORKGROUP`) are left alone.
  * 4. The username becomes `<user>` where it is a whole path segment (for
  *    example `D:\work\jane\repo`). Only in paths, because a username is often
- *    an ordinary word.
+ *    an ordinary word; names under 3 characters and generic account names
+ *    (`node`, `app`, `root`) are left alone.
  */
 export function redactLocalDetails(text: string): string {
   const {env} = process
   const flags = process.platform === 'win32' ? 'gi' : 'g'
   let result = text
 
-  for (const home of homeDirForms(os.homedir())) {
-    result = result.replaceAll(new RegExp(escapeRegExp(home), flags), '~')
+  // Only up to a separator or the end of the name, so a home of /home/jane
+  // doesn't turn /home/janet into ~t.
+  for (const home of homeDirForms(safely(() => os.homedir()) ?? '')) {
+    result = result.replaceAll(new RegExp(`${escapeRegExp(home)}(?!${NAME_CHAR})`, flags), '~')
   }
 
   for (const [pattern, replacement] of LOCAL_PATH_PATTERNS) {
@@ -111,11 +126,16 @@ export function redactLocalDetails(text: string): string {
   ]
   for (const [values, replacement] of words) {
     for (const value of values) {
-      result = result.replaceAll(new RegExp(String.raw`(?<![\w-])${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement)
+      // Not after `@`, so an email address stays whole for the PII scrubber
+      // (`jane@contoso.com`, not `jane@<domain>.com`). A single label is also
+      // not matched after `.`, so a domain of `heroku` leaves `api.heroku.com`
+      // alone; a dotted name still is (`<host>.corp.example`).
+      const before = value.includes('.') ? String.raw`(?<![\w@-])` : String.raw`(?<![\w@.-])`
+      result = result.replaceAll(new RegExp(String.raw`${before}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement)
     }
   }
 
-  for (const name of unique([safely(() => os.userInfo().username), env.USERNAME, env.USER], 2)) {
+  for (const name of unique([safely(() => os.userInfo().username), env.USERNAME, env.USER], 3)) {
     result = result.replaceAll(new RegExp(String.raw`(?<=[\\/])${escapeRegExp(name)}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>')
   }
 
@@ -127,9 +147,11 @@ export function redactLocalDetails(text: string): string {
 // longer text is cut. A credential that crosses the cut no longer matches its
 // pattern and would be sent partly in the clear, so the scrubbed window is
 // longer than what is kept by more than the longest credential the patterns
-// match (16 KB).
+// match (16 KB). Redaction can shorten the text a lot (every home path becomes
+// `~`), so when too little is left a window of MAX_SCRUB_WINDOW is scrubbed.
 const MAX_ERROR_TEXT_LENGTH = 64 * 1024
 const SCRUB_MARGIN = 16 * 1024
+const MAX_SCRUB_WINDOW = 2 * (MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN)
 
 /**
  * Replace credentials (tokens, Authorization headers, URL passwords, secret
@@ -143,22 +165,42 @@ export function scrubCredentials<T>(value: T): T {
   return credentialScrubber.scrub(value).data
 }
 
+// Credentials and personal data (email addresses, phone numbers), the same
+// patterns the Sentry scrubber applies, so Honeycomb gets them scrubbed too.
+function scrubSensitiveText(text: string): string {
+  errorTextScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS]})
+  return redactLocalDetails(errorTextScrubber.scrub(text).data)
+}
+
 /**
  * Scrub free text from an error before it leaves the process: credentials
- * first, then the user's home directory and name and the machine's name. Text longer than 64 KB is cut to its first
- * 64 KB.
+ * and personal data such as email addresses first, then the user's home
+ * directory and name and the machine's name. Text longer than 64 KB after
+ * scrubbing is cut to its first 64 KB.
  */
 export function scrubErrorText<T extends string | undefined>(text: T): T {
   if (typeof text !== 'string') return text
-  if (text.length <= MAX_ERROR_TEXT_LENGTH) return redactLocalDetails(scrubCredentials(text)) as T
+  if (text.length <= MAX_ERROR_TEXT_LENGTH) return scrubSensitiveText(text) as T
 
-  const window = text.slice(0, MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN)
-  const scrubbed = redactLocalDetails(scrubCredentials(window))
-  // Only a credential cut at the window's end can escape scrubbing. It starts
-  // at most SCRUB_MARGIN before that end, so at or after the 64 KB mark.
-  // Replacements earlier in the window can shorten the text and move it
-  // before the mark, so keep that much less.
-  const keep = Math.min(MAX_ERROR_TEXT_LENGTH, MAX_ERROR_TEXT_LENGTH + scrubbed.length - window.length)
+  let end = MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN
+  let scrubbed = scrubSensitiveText(text.slice(0, end))
+  // Redaction shortened the text so much that too little would be kept:
+  // scrub a longer window.
+  if (end < text.length && scrubbed.length - SCRUB_MARGIN < MAX_ERROR_TEXT_LENGTH) {
+    end = Math.min(text.length, MAX_SCRUB_WINDOW)
+    scrubbed = scrubSensitiveText(text.slice(0, end))
+  }
+
+  // All of the text was scrubbed, so any cut is safe.
+  if (end >= text.length) {
+    return (scrubbed.length <= MAX_ERROR_TEXT_LENGTH ? scrubbed : `${scrubbed.slice(0, MAX_ERROR_TEXT_LENGTH)} [truncated]`) as T
+  }
+
+  // Otherwise only a credential cut at the window's end can escape scrubbing.
+  // It starts at most SCRUB_MARGIN before that end, and nothing in it is
+  // redacted (tokens hold no paths or names), so it lies within the last
+  // SCRUB_MARGIN of the scrubbed text, which is dropped.
+  const keep = Math.max(0, Math.min(MAX_ERROR_TEXT_LENGTH, scrubbed.length - SCRUB_MARGIN))
   return `${scrubbed.slice(0, keep)} [truncated]` as T
 }
 
