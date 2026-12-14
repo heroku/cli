@@ -1,6 +1,7 @@
 name: Test CLI performance
 
-# Times `version` and `plugins` on Windows and Linux and reports two things:
+# Times `version` and `plugins`, each in its own job, on Windows and Linux,
+# and reports two things:
 # - how much telemetry adds: telemetry forced on against forced off;
 # - how fast the CLI is: on a PR, this build against the PR's base, both with
 #   telemetry off, built and timed in the same job.
@@ -29,6 +30,9 @@ name: Test CLI performance
 # - a PR that changes the CLI's code or dependencies: source only;
 # - workflow_dispatch: published, plus source unless turned off;
 # - workflow_call (from the release workflow): published only.
+#
+# A PR times 10 runs per cell after 2 warm-up runs, to finish sooner. Manual
+# and release runs time 15 (or the runs input) after 4.
 #
 # Report only: a job fails only if a build, download, telemetry check or CLI
 # run fails. When a run goes over a budget below, the job posts a warning
@@ -88,6 +92,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  TIMED_RUNS: ${{ inputs.runs || (github.event_name == 'pull_request' && '10' || '15') }}
+  WARMUP_RUNS: ${{ github.event_name == 'pull_request' && '2' || '4' }}
   # Most that telemetry may add to the median run (on − off) before a job
   # warns.
   TELEMETRY_BUDGET_WINDOWS_MS: 300
@@ -143,7 +149,7 @@ jobs:
           echo "Source build: $source. Published build: $published."
 
   source:
-    name: source / ${{ matrix.os }}
+    name: source / ${{ matrix.os }} / ${{ matrix.command }}
     needs: scope
     if: needs.scope.outputs.source == 'true'
     runs-on: ${{ matrix.os }}
@@ -152,6 +158,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
+        command: [version, plugins]
     env:
       # The PR's base commit, or the base input. Empty skips the comparison.
       BASE_REF: ${{ github.event.pull_request.base.sha || inputs.base }}
@@ -229,13 +236,13 @@ jobs:
         run: ./harness/scripts/perf/defender-status.ps1
 
       # Inputs reach the shell only through env, never through ${{ }} in run.
-      - name: Time version and plugins
+      - name: Time ${{ matrix.command }}
         working-directory: cli
         shell: bash
         env:
           OS: ${{ matrix.os }}
+          COMMAND: ${{ matrix.command }}
           REF: ${{ inputs.ref || github.sha }}
-          RUNS: ${{ inputs.runs || '15' }}
           BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
           SLOWER_PCT: ${{ runner.os == 'Windows' && env.SLOWER_BUDGET_WINDOWS_PCT || env.SLOWER_BUDGET_OTHER_PCT }}
         run: |
@@ -247,27 +254,26 @@ jobs:
               --warn-slower-pct "$SLOWER_PCT"
             )
           fi
-          for command in version plugins; do
-            node ../harness/scripts/perf/time-cli-command.mjs \
-              --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
-              --runs "$RUNS" \
-              --json "../timing-source-$OS-$command.json" \
-              --verify-telemetry \
-              --warn-delta-ms "$BUDGET_MS" \
-              "${base[@]}" \
-              -- "$command"
-          done
+          node ../harness/scripts/perf/time-cli-command.mjs \
+            --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
+            --runs "$TIMED_RUNS" \
+            --warmup "$WARMUP_RUNS" \
+            --json "../timing-source-$OS-$COMMAND.json" \
+            --verify-telemetry \
+            --warn-delta-ms "$BUDGET_MS" \
+            "${base[@]}" \
+            -- "$COMMAND"
 
       - name: Upload raw timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: timing-source-${{ matrix.os }}
-          path: timing-source-${{ matrix.os }}-*.json
+          name: timing-source-${{ matrix.os }}-${{ matrix.command }}
+          path: timing-source-${{ matrix.os }}-${{ matrix.command }}.json
           if-no-files-found: ignore
 
   published:
-    name: published / ${{ matrix.os }} / ${{ inputs.channel || 'stable' }}
+    name: published / ${{ matrix.os }} / ${{ matrix.command }} / ${{ inputs.channel || 'stable' }}
     needs: scope
     if: needs.scope.outputs.published == 'true'
     runs-on: ${{ matrix.os }}
@@ -275,6 +281,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [windows-latest, ubuntu-latest]
+        command: [version, plugins]
         include:
           - {os: windows-latest, target: win32-x64}
           - {os: ubuntu-latest, target: linux-x64}
@@ -331,32 +339,31 @@ jobs:
             echo "node=$node"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Time version and plugins
+      - name: Time ${{ matrix.command }}
         shell: bash
         env:
           OS: ${{ matrix.os }}
+          COMMAND: ${{ matrix.command }}
           CHANNEL: ${{ inputs.channel || 'stable' }}
           ENTRY: ${{ steps.tarball.outputs.entry }}
           NODE: ${{ steps.tarball.outputs.node }}
-          RUNS: ${{ inputs.runs || '15' }}
           BUDGET_MS: ${{ runner.os == 'Windows' && env.TELEMETRY_BUDGET_WINDOWS_MS || env.TELEMETRY_BUDGET_OTHER_MS }}
         run: |
-          for command in version plugins; do
-            node scripts/perf/time-cli-command.mjs \
-              --label "published, $OS ($CHANNEL channel)" \
-              --entry "$ENTRY" \
-              --node "$NODE" \
-              --runs "$RUNS" \
-              --json "timing-published-$OS-$command.json" \
-              --verify-telemetry \
-              --warn-delta-ms "$BUDGET_MS" \
-              -- "$command"
-          done
+          node scripts/perf/time-cli-command.mjs \
+            --label "published, $OS ($CHANNEL channel)" \
+            --entry "$ENTRY" \
+            --node "$NODE" \
+            --runs "$TIMED_RUNS" \
+            --warmup "$WARMUP_RUNS" \
+            --json "timing-published-$OS-$COMMAND.json" \
+            --verify-telemetry \
+            --warn-delta-ms "$BUDGET_MS" \
+            -- "$COMMAND"
 
       - name: Upload raw timings
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: timing-published-${{ matrix.os }}
-          path: timing-published-${{ matrix.os }}-*.json
+          name: timing-published-${{ matrix.os }}-${{ matrix.command }}
+          path: timing-published-${{ matrix.os }}-${{ matrix.command }}.json
           if-no-files-found: ignore

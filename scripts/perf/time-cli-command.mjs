@@ -92,7 +92,7 @@ function parseOptions(argv) {
       json: {type: 'string'},
       label: {type: 'string'},
       node: {type: 'string'},
-      'pause-ms': {default: '1000', type: 'string'},
+      'pause-ms': {default: '250', type: 'string'},
       runs: {default: '10', type: 'string'},
       'verify-telemetry': {default: false, type: 'boolean'},
       warmup: {default: '4', type: 'string'},
