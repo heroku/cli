@@ -66,8 +66,6 @@ on:
 
 permissions:
   contents: read
-  # To list a PR's changed files.
-  pull-requests: read
 
 env:
   DEFAULT_CONTROL_REF: 84eb64866d1204cb393bae80ae8b4c58eabcb1cc
@@ -85,17 +83,24 @@ jobs:
       full: ${{ steps.scope.outputs.full }}
       source_matrix: ${{ steps.scope.outputs.source_matrix }}
     steps:
+      # On a PR this is the merge commit, so its first parent is the base and
+      # the diff between them is the PR's change. (The heroku org's IP allow
+      # list blocks the REST API from hosted runners.)
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github
       - name: Pick the jobs to run
         id: scope
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           full=true
           if [ "$EVENT" = pull_request ]; then
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+            files=$(git diff --name-only HEAD^1 HEAD)
+            echo "Changed files:"; echo "$files"
             if ! grep -qE '^(\.github/workflows/windows-telemetry-repro\.yml|scripts/perf/)' <<<"$files"; then
               full=false
             fi
