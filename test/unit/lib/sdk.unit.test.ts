@@ -95,9 +95,9 @@ describe('lib/sdk', function () {
       getAuthEntry.onSecondCall().resolves({account: 'a', token: 'fresh'})
       const heroku = {getAuthEntry, login: stub().resolves()} as unknown as APIClient
 
-      const {clientOptions, clientOptionsByService} = sdkOptions(heroku)
+      const {clientOptions} = sdkOptions(heroku)
       expect(await (clientOptions!.token as () => Promise<string>)()).to.equal('stale')
-      await (clientOptionsByService!.platform!.reauthorize as () => Promise<void>)()
+      await (clientOptions!.reauthorize as () => Promise<void>)()
       expect((heroku.login as ReturnType<typeof stub>).calledOnce).to.equal(true)
       expect(await (clientOptions!.token as () => Promise<string>)()).to.equal('fresh')
     })
@@ -135,9 +135,10 @@ describe('lib/sdk', function () {
       expect(opts.clientOptions).to.not.have.property('baseUrl')
     })
 
-    it('does not apply the platform reauthorize default to repositoriesApi', function () {
+    it('inherits the common reauthorize default for a service', function () {
       const opts = sdkOptions(fakeHeroku('tok'))
       expect(opts.clientOptionsByService?.repositoriesApi).to.not.have.property('reauthorize')
+      expect(opts.clientOptions?.reauthorize).to.be.a('function')
     })
 
     it('lets a caller-supplied repositoriesApi override merge over baseUrl', function () {
@@ -199,23 +200,18 @@ describe('lib/sdk', function () {
       expect(clientOptions?.signal).to.equal(signal)
     })
 
-    it('defaults a reauthorize callback onto the platform service only, never on common clientOptions', function () {
-      // scoped to the platform service → only the platform front door recovers
-      // from an expired token by replaying the request. A blind replay after
-      // re-auth is unsafe on data-plane/proxied services (a 401 can land after a
-      // non-idempotent write), so they get no reauthorize.
+    it('defaults a reauthorize callback onto the common clientOptions, for every service', function () {
+      // on the common options → every service client (platform, data, metrics,
+      // notifications, ...) recovers from an expired token by replaying the
+      // request once, matching the legacy APIClient's host-unrestricted retry.
       const opts = sdkOptions(fakeHeroku('tok'))
-      expect(opts.clientOptionsByService?.platform?.reauthorize).to.be.a('function')
-      // forced off on the common options so it can't ride onto a non-platform client
-      expect(opts.clientOptions?.reauthorize).to.equal(undefined)
+      expect(opts.clientOptions?.reauthorize).to.be.a('function')
     })
 
-    it('lets a caller disable reauthorize via the common clientOptions (reauthorize: undefined)', function () {
-      // the opt-out seam stays on the *common* options even though the default is
-      // platform-scoped: completion and auth:whoami/auth:token disable it this way
+    it('lets a caller disable reauthorize everywhere via the common clientOptions (reauthorize: undefined)', function () {
+      // the whole-command opt-out: completion and auth:whoami/auth:token disable
+      // it this way so a TAB or a stale-token whoami never prompts for login
       const opts = sdkOptions(fakeHeroku('tok'), {clientOptions: {reauthorize: undefined}})
-      expect(opts.clientOptionsByService?.platform).to.have.property('reauthorize', undefined)
-      // and it stays off the common options too
       expect(opts.clientOptions?.reauthorize).to.equal(undefined)
     })
 
@@ -223,6 +219,13 @@ describe('lib/sdk', function () {
       const reauthorize = stub()
       const opts = sdkOptions(fakeHeroku('tok'), {clientOptionsByService: {data: {reauthorize}}})
       expect(opts.clientOptionsByService?.data?.reauthorize).to.equal(reauthorize)
+    })
+
+    it('lets a caller disable reauthorize for a single service while others keep the default', function () {
+      const opts = sdkOptions(fakeHeroku('tok'), {clientOptionsByService: {data: {reauthorize: undefined}}})
+      expect(opts.clientOptionsByService?.data).to.have.property('reauthorize', undefined)
+      // the common default is untouched, so every other service still gets it
+      expect(opts.clientOptions?.reauthorize).to.be.a('function')
     })
   })
 
@@ -461,6 +464,16 @@ describe('lib/sdk', function () {
       expect(dump).to.not.contain('stale')
       expect(dump).to.not.contain('fresh')
       expect(dump).to.not.contain('Bearer')
+    })
+
+    it('does not retry a single SDK call that opts out via withOptions({reauthorize: false})', async function () {
+      nock(vars.apiUrl).get('/account').reply(401, {id: 'unauthorized'})
+
+      const heroku = herokuThatRefreshesOnLogin()
+      const sdk = createSDK(heroku)
+
+      await expect(sdk.platform.withOptions({reauthorize: false}).account.info()).to.be.rejected
+      expect(heroku.login.called).to.equal(false)
     })
   })
 })
