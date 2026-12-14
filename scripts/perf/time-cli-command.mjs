@@ -62,8 +62,8 @@ const VERIFY_PATTERNS = {
 }
 
 // Lines a worker logs once it has read and parsed its input: the Herokulytics
-// worker (spawned by prerun) and the OTel worker (postrun or beforeExit). The
-// worker inherits the CLI's stderr under DEBUG, so they land in its output.
+// worker (spawned by prerun) and the OTel worker (postrun or beforeExit).
+// runWithDebug collects them with the CLI's own lines.
 const WORKER_READ_INPUT = /Initializing Herokulytics client|Sending telemetry for command/g
 const HEROKULYTICS_SPAWN = /prerun hook spawning worker/g
 
@@ -332,10 +332,14 @@ function budgetWarnings(options, results) {
 }
 
 // Runs the CLI once under DEBUG and returns everything it and its telemetry
-// workers wrote to stderr. Stderr is a file, not a pipe: on macOS and Linux a
-// pipe is a socket, and the first worker to exit ends it for every process
-// that shares it, so later workers' lines would be lost.
+// workers logged. Builds since the telemetry worker hand-off change log their
+// workers to telemetry-worker.log in the cache directory; older builds pass
+// their stderr on to the workers. Stderr is a file, not a pipe: on macOS and
+// Linux a pipe is a socket, and the first worker to exit ends it for every
+// process that shares it, so later workers' lines would be lost.
 async function runWithDebug({args, entry, node}, env, file) {
+  const workerLog = path.join(env.HEROKU_CACHE_DIR, 'telemetry-worker.log')
+  rmSync(workerLog, {force: true})
   const fd = openSync(file, 'w')
   try {
     const child = spawn(node, [entry, ...args], {env: {...env, DEBUG: 'heroku:analytics'}, stdio: ['ignore', 'ignore', fd], windowsHide: true})
@@ -344,7 +348,7 @@ async function runWithDebug({args, entry, node}, env, file) {
       child.once('exit', (exitCode, exitSignal) => resolve({code: exitCode, signal: exitSignal}))
     })
     await waitForWorkers()
-    const stderr = readFileSync(file, 'utf8')
+    const stderr = readFileSync(file, 'utf8') + (existsSync(workerLog) ? readFileSync(workerLog, 'utf8') : '')
     if (code !== 0) throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}\n${stderr}`)
     return stderr
   } finally {

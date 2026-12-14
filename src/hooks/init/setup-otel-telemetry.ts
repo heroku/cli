@@ -11,6 +11,12 @@ const performance_analytics: Hook<'init'> = async function (options) {
   }
 
   telemetryDebug('Telemetry enabled: init hook setting up telemetry object for command')
+  if (process.env.DEBUG) {
+    // Workers outlive the CLI, so under DEBUG they log to a file, not the terminal.
+    const {setWorkerLogDir} = await import('../../lib/analytics-telemetry/worker-launcher.js')
+    setWorkerLogDir(this.config.cacheDir)
+  }
+
   const {telemetryManager} = await import('../../lib/analytics-telemetry/telemetry-manager.js')
   const globalAny = globalThis as any
   globalAny.cliTelemetry = telemetryManager.setupTelemetry(this.config, options)

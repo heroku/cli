@@ -5,6 +5,7 @@ import {syncBuiltinESMExports} from 'node:module'
 import * as sinon from 'sinon'
 
 import {setupTelemetryHandlers} from '../../../src/lib/analytics-telemetry/worker-client.js'
+import {PAYLOAD_ENV} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
 import {registerShutdownParticipant, type ShutdownSignal} from '../../../src/lib/process-shutdown.js'
 
 const shutdownSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
@@ -95,24 +96,22 @@ describe('telemetry worker client', function () {
   }
 
   function stubWorkerSpawn(order: string[] = []) {
-    const write = sandbox.stub()
-    const end = sandbox.stub()
+    // The payloads handed to each worker in its environment.
+    const payloads: string[] = []
     const unref = sandbox.stub()
-    const fakeSpawn = (() => {
+    const fakeSpawn = ((_command: string, _args: string[], options: childProcess.SpawnOptions) => {
       order.push('spawn')
-      return {
-        on: sandbox.stub(), stdin: {end, on: sandbox.stub(), write}, unref,
-      } as unknown as ReturnType<typeof childProcess.spawn>
-    }) as typeof childProcess.spawn
+      payloads.push(options.env?.[PAYLOAD_ENV] ?? '')
+      return {on: sandbox.stub(), unref} as unknown as ReturnType<typeof childProcess.spawn>
+    }) as unknown as typeof childProcess.spawn
     const spawn = sandbox.stub(childProcess, 'spawn').callsFake(fakeSpawn)
     syncBuiltinESMExports()
 
     return {
-      end,
       order,
+      payloads,
       spawn,
       unref,
-      write,
     }
   }
 
@@ -147,8 +146,8 @@ describe('telemetry worker client', function () {
     await exited.promise
 
     expect(worker.spawn.calledOnce).to.be.true
-    expect(worker.write.calledOnce).to.be.true
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    expect(worker.payloads).to.have.length(1)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload).to.include({
       _type: 'error',
       cliRunDuration: 37,
@@ -189,10 +188,10 @@ describe('telemetry worker client', function () {
     await waitForImmediate()
 
     expect(worker.spawn.calledOnce).to.be.true
-    expect(worker.write.calledOnce).to.be.true
+    expect(worker.payloads).to.have.length(1)
     expect(exit.calledOnceWith(1)).to.be.true
     expect(order).to.deep.equal(['spawn', 'exit'])
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload.message).to.equal('Received SIGINT')
   })
 
@@ -246,7 +245,7 @@ describe('telemetry worker client', function () {
     process.emit('SIGINT')
     await exited.promise
 
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload.context).to.deep.equal({isTTY: false})
   })
 
@@ -268,9 +267,9 @@ describe('telemetry worker client', function () {
     await exited.promise
 
     expect(worker.spawn.calledOnce).to.be.true
-    expect(worker.write.calledOnce).to.be.true
+    expect(worker.payloads).to.have.length(1)
     expect(exit.calledOnceWith(1)).to.be.true
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload).to.include({
       _type: 'error',
       cliRunDuration: 24,

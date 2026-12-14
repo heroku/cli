@@ -2,105 +2,80 @@
 /**
  * Telemetry worker process - runs in background to send telemetry data
  * This runs as a separate process to avoid blocking the main CLI
+ *
+ * Only light modules are imported up front, so the worker reads its payload
+ * (and deletes a payload file) before it loads the telemetry clients.
  */
 
 import {
   CLIError, setVersion, TelemetryData, telemetryDebug,
 } from './telemetry-config.js'
-import {telemetryManager} from './telemetry-manager.js'
-import {parseWorkerEnvelope} from './worker-launcher.js'
+import {readWorkerInput, sweepStalePayloadFiles} from './worker-handoff.js'
 
-// Set maximum lifetime for worker process (10 seconds)
-// This ensures the worker never hangs indefinitely due to network issues or other failures
-const MAX_WORKER_LIFETIME_MS = 10_000
-
-/**
- * Close stderr before exiting to avoid keeping parent process alive
- * This is only necessary when stderr is inherited in DEBUG mode
- */
-function exitWorker(code: number): void {
-  // Close stderr if it was inherited (DEBUG mode)
-  if (process.env.DEBUG) {
-    try {
-      // End stderr gracefully, flushing all pending writes
-      // This properly releases the file descriptor reference to parent
-      process.stderr.end(() => {
-        process.exit(code)
-      })
-    } finally {
-      // Fallback: ensure we exit even if end() fails or callback never fires
-      // Use setImmediate to give the end() callback a chance to run first
-      setImmediate(() => {
-        process.exit(code)
-      })
-    }
-  } else {
-    process.exit(code)
-  }
-}
+// Maximum lifetime of the worker, so it never lingers on a slow network or
+// any other failure. Sends normally finish well within it.
+const MAX_WORKER_LIFETIME_MS = 5000
 
 setTimeout(() => {
   telemetryDebug('Worker timeout reached after %dms, force exiting', MAX_WORKER_LIFETIME_MS)
-  exitWorker(0)
+  process.exit(0)
 }, MAX_WORKER_LIFETIME_MS)
 
-// Read telemetry data from stdin
-let inputData = ''
+async function main(): Promise<void> {
+  const input = readWorkerInput()
+  // Payload files exist only for large payloads; clean up any a worker left.
+  if (process.argv[2]) sweepStalePayloadFiles()
+  if (input === undefined) throw new Error('No telemetry payload')
 
-process.stdin.setEncoding('utf8')
+  const {parseWorkerEnvelope} = await import('./worker-launcher.js')
+  const envelope = parseWorkerEnvelope(input)
+  // Restore the CLI version in this worker's module scope so any client
+  // that lazily reads getVersion() (Sentry.init, OTEL tracer) sees the
+  // real version instead of 'unknown'. Must happen before the first
+  // client import below.
+  setVersion(envelope.cliVersion)
+  const parsed = envelope.payload
 
-process.stdin.on('data', chunk => {
-  inputData += chunk
-})
+  // Check if this is Herokulytics data using explicit type discriminator
+  if (parsed._type === 'herokulytics') {
+    const [{default: BackboardHerokulyticsClient}, {Config}] = await Promise.all([
+      import('./backboard-herokulytics-client.js'),
+      import('@oclif/core/config'),
+    ])
 
-process.stdin.on('end', async () => {
-  try {
-    const envelope = parseWorkerEnvelope(inputData)
-    // Restore the CLI version in this worker's module scope so any client
-    // that lazily reads getVersion() (Sentry.init, OTEL tracer) sees the
-    // real version instead of 'unknown'. Must happen before the first
-    // client import below.
-    setVersion(envelope.cliVersion)
-    const parsed = envelope.payload
+    // Recreate Config from serialized data
+    const config = await Config.load()
+    const client = new BackboardHerokulyticsClient(config)
 
-    // Check if this is Herokulytics data using explicit type discriminator
-    if (parsed._type === 'herokulytics') {
-      // Handle Herokulytics data
-      const {default: BackboardHerokulyticsClient} = await import('./backboard-herokulytics-client.js')
-      const {Config} = await import('@oclif/core/config')
-
-      // Recreate Config from serialized data
-      const config = await Config.load()
-      const client = new BackboardHerokulyticsClient(config)
-
-      await client.send({argv: parsed.argv, Command: parsed.Command})
-
-      exitWorker(0)
-      return
-    }
-
-    // Otherwise, handle OTEL/Sentry telemetry data
-    // If the data is an error, reconstruct it as an Error instance
-    let telemetryData: TelemetryData = parsed
-    if (parsed._type === 'error') {
-      const error = new Error(parsed.message) as CLIError
-      error.name = parsed.name
-      error.stack = parsed.stack
-      // Copy over additional properties
-      Object.assign(error, parsed)
-      telemetryData = error
-    }
-
-    // Send telemetry (this will initialize OpenTelemetry and Sentry if needed)
-    await telemetryManager.sendTelemetry(telemetryData)
-
-    exitWorker(0)
-  } catch {
-    // Silently fail - don't let telemetry errors affect user experience
-    exitWorker(1)
+    await client.send({argv: parsed.argv, Command: parsed.Command})
+    return
   }
-})
 
-// Handle errors silently
-process.on('uncaughtException', () => exitWorker(1))
-process.on('unhandledRejection', () => exitWorker(1))
+  // Otherwise, handle OTEL/Sentry telemetry data
+  // If the data is an error, reconstruct it as an Error instance
+  let telemetryData: TelemetryData = parsed
+  if (parsed._type === 'error') {
+    const error = new Error(parsed.message) as CLIError
+    error.name = parsed.name
+    error.stack = parsed.stack
+    // Copy over additional properties
+    Object.assign(error, parsed)
+    telemetryData = error
+  }
+
+  // Send telemetry (this will initialize OpenTelemetry and Sentry if needed)
+  const {telemetryManager} = await import('./telemetry-manager.js')
+  await telemetryManager.sendTelemetry(telemetryData)
+}
+
+// Errors are silent: telemetry must not affect the user.
+process.on('uncaughtException', () => process.exit(1))
+process.on('unhandledRejection', () => process.exit(1))
+
+// Exit as soon as the send is done, rather than waiting on the timer.
+try {
+  await main()
+  process.exit(0)
+} catch {
+  process.exit(1)
+}
