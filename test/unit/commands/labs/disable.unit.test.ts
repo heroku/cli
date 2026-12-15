@@ -85,7 +85,7 @@ describe('labs:disable', function () {
 
     const {error, stderr, stdout} = await runCommand(LabsDisable, ['feature-a'])
 
-    // The 5A envelope {scope, feature: undefined} is proven in the SDK slice; this CLI test only proves no extra output.
+    // The SDK returns no feature body on success; the CLI prints only the spinner line.
     expect(error).to.be.undefined
     expect(stdout).to.be.empty
     expect(stderr).to.equal('Disabling feature-a for gandalf@heroku.com... done\n')
@@ -182,20 +182,19 @@ describe('labs:disable', function () {
 
   it('prevents the PATCH when preparation fails after the spinner starts', async function () {
     const failure = new Error('preparation failed')
-    // Label lookup succeeds, so the only failure is the preparation step the SDK itself reports.
-    fakePlatform.account.getWithDelinquency.resolves({account: {email: 'gandalf@heroku.com'}, delinquency: null})
+    // The SDK awaits beforeMutation before dispatching the PATCH, so a rejected preparation never sends it.
     fakePlatform.experimentalFeature.disable.callsFake(async (_f: string, options: {beforeMutation?: (r: {feature: unknown; scope: 'account' | 'app'}) => Promise<void>}) => {
       await options.beforeMutation?.({feature: {}, scope: 'account'})
-      throw failure
+      calls.push('patch')
+      return {feature: undefined, scope: 'account'}
     })
-    const startSpy = sinon.spy(ux.action, 'start')
+    // Make the spinner start fail: that is the preparation step, and it runs inside beforeMutation.
+    sinon.stub(ux.action, 'start').throws(failure)
 
     const {error, stderr} = await runCommand(LabsDisable, ['feature-a'])
 
     expect(error).to.equal(failure)
-    expect(calls).to.not.include('patch')
-    // Spinner-before-PATCH (4A): the callback has already started the spinner by the time the failure is raised.
-    expect(startSpy.calledOnce).to.equal(true)
+    expect(calls).to.deep.equal(['account'])
     expect(ux.action.running).to.equal(false)
     expect(stderr).to.not.contain('done')
   })
@@ -209,10 +208,10 @@ describe('labs:disable', function () {
     expect(error?.message).to.contain('Couldn\'t find that feature.')
     expect(stdout).to.equal('')
     expect(stderr).to.be.empty
-    expect(calls).to.not.include('patch')
+    expect(calls).to.deep.equal([])
   })
 
-  it('does not show a TLS or confirmation prompt on an account disable (approved 1A)', async function () {
+  it('does not show a TLS or confirmation prompt on an account disable', async function () {
     fakePlatform.experimentalFeature.disable.callsFake(sdkDisable('account', calls))
     const inquirerPrompt = sinon.stub(inquirer, 'prompt').rejects(new Error('inquirer prompt must not be called'))
     const confirmCommand = sinon.stub(hux, 'confirmCommand').rejects(new Error('confirmCommand must not be called'))

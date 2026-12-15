@@ -180,20 +180,19 @@ describe('labs:enable', function () {
 
   it('prevents the PATCH when preparation fails after the spinner starts', async function () {
     const failure = new Error('preparation failed')
-    // Label lookup succeeds, so the only failure is the preparation step the SDK itself reports.
-    fakePlatform.account.getWithDelinquency.resolves({account: {email: 'gandalf@heroku.com'}, delinquency: null})
+    // The SDK awaits beforeMutation before dispatching the PATCH, so a rejected preparation never sends it.
     fakePlatform.experimentalFeature.enable.callsFake(async (_f: string, options: {beforeMutation?: (r: {feature: unknown; scope: 'account' | 'app'}) => Promise<void>}) => {
       await options.beforeMutation?.({feature: {}, scope: 'account'})
-      throw failure
+      calls.push('patch')
+      return {feature: undefined, scope: 'account'}
     })
-    const startSpy = sinon.spy(ux.action, 'start')
+    // Make the spinner start fail: that is the preparation step, and it runs inside beforeMutation.
+    sinon.stub(ux.action, 'start').throws(failure)
 
     const {error, stderr} = await runCommand(LabsEnable, ['feature-a'])
 
     expect(error).to.equal(failure)
-    expect(calls).to.not.include('patch')
-    // Spinner-before-PATCH (4A): the callback has already started the spinner by the time the failure is raised.
-    expect(startSpy.calledOnce).to.equal(true)
+    expect(calls).to.deep.equal(['account'])
     expect(ux.action.running).to.equal(false)
     expect(stderr).to.not.contain('done')
   })
@@ -207,7 +206,7 @@ describe('labs:enable', function () {
     expect(error?.message).to.contain('Couldn\'t find that feature.')
     expect(stdout).to.equal('')
     expect(stderr).to.be.empty
-    expect(calls).to.not.include('patch')
+    expect(calls).to.deep.equal([])
   })
 
   it('treats an empty successful mutation as success with no extra output', async function () {

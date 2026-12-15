@@ -89,11 +89,10 @@ describe('labs:info', function () {
   })
 
   it('fails with the SDK not-found error when no account or app feature matches', async function () {
-    fakePlatform.experimentalFeature.info.rejects(new ExperimentalFeatureNotFoundError('feature-a', 'Feature not found', {cause: new Error('x')}))
+    fakePlatform.experimentalFeature.info.rejects(new ExperimentalFeatureNotFoundError('feature-a', 'Feature not found'))
 
     const {error, stderr, stdout} = await runCommand(LabsInfo, ['feature-a'])
 
-    // No server body on the cause, so the CLI passes the SDK error through unchanged.
     expect(error).to.be.instanceOf(ExperimentalFeatureNotFoundError)
     expect(error?.message).to.equal('Feature not found')
     expect(stdout).to.equal('')

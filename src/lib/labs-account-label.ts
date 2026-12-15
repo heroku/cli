@@ -11,7 +11,7 @@ type AccountLookup = {
  * Resolve the account label for a labs spinner without letting a cosmetic read block the change.
  *
  * The account read only labels the spinner; it does not affect what the PATCH does. A failed
- * lookup warns and returns `fallback`, so the change still runs (approved plan 4A amendment).
+ * lookup warns and returns `fallback`, so the change still runs.
  * Cancellation is not a lookup failure: it rethrows, so no warning is printed and the SDK never
  * dispatches the PATCH.
  */
