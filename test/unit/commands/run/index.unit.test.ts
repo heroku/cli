@@ -45,8 +45,6 @@ describe('run', function () {
 
   it('creates and attaches to a dyno', async function () {
     nock('https://api.heroku.com')
-      .get('/account')
-      .reply(200, {email: 'test@example.com'})
       .get('/apps/myapp')
       .reply(200, {name: 'myapp', stack: {name: 'heroku-20'}})
       .post('/apps/myapp/dynos', body => {
@@ -78,8 +76,6 @@ describe('run', function () {
 
   it('handles exit codes when --exit-code is specified', async function () {
     nock('https://api.heroku.com')
-      .get('/account')
-      .reply(200, {email: 'test@example.com'})
       .get('/apps/myapp')
       .reply(200, {name: 'myapp', stack: {name: 'heroku-20'}})
       .post('/apps/myapp/dynos')
@@ -106,8 +102,6 @@ describe('run', function () {
 
   it('respects --no-launcher flag', async function () {
     nock('https://api.heroku.com')
-      .get('/account')
-      .reply(200, {email: 'test@example.com'})
       .get('/apps/myapp')
       .reply(200, {name: 'myapp', stack: {name: 'cnb'}})
       .post('/apps/myapp/dynos')
@@ -141,11 +135,9 @@ describe('run', function () {
     const api = nock('https://api.heroku.com')
       .get('/apps/myapp')
       .reply(200, {name: 'myapp', stack: {name: 'heroku-20'}})
-      .get('/account')
-      .reply(403, {id: 'two_factor', message: 'Two-factor code required'})
-      .get('/account', undefined, {reqheaders: {'heroku-two-factor-code': '123456'}})
-      .reply(200, {email: 'test@example.com'})
       .post('/apps/myapp/dynos')
+      .reply(403, {id: 'two_factor', message: 'Two-factor code required'})
+      .post('/apps/myapp/dynos', undefined, {reqheaders: {'heroku-two-factor-code': '123456'}})
       .reply(201, {
         attach_url: 'rendezvous://rendezvous.runtime.heroku.com:5000',
         command: 'echo test',
@@ -174,7 +166,7 @@ describe('run', function () {
         name: 'factor',
         type: 'password',
       }])
-      expect(api.isDone(), 'all expected requests including the 2FA-retried /account should be made').to.be.true
+      expect(api.isDone(), 'all expected requests including the 2FA-retried dyno create should be made').to.be.true
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', {configurable: true, value: originalIsTTY})
     }

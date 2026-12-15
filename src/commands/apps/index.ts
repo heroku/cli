@@ -6,6 +6,7 @@ import {ux} from '@oclif/core/ux'
 
 import {lazyModuleLoader} from '../../lib/lazy-module-loader.js'
 import {App} from '../../lib/types/app.js'
+import {isInsufficientScope} from '../../lib/utils/insufficient-scope.js'
 
 export default class AppsIndex extends Command {
   static description = 'list your apps'
@@ -47,10 +48,14 @@ export default class AppsIndex extends Command {
     else if (all) path = '/apps'
     const [appsResponse, userResponse] = await Promise.all([
       this.heroku.get<Heroku.App>(path),
-      this.heroku.get<Heroku.Account>('/account'),
+      // A token without the identity scope can't read /account: list the apps without the owner split.
+      this.heroku.get<Heroku.Account>('/account').catch((error: unknown) => {
+        if (isInsufficientScope(error)) return null
+        throw error
+      }),
     ])
     let apps = appsResponse.body
-    const user = userResponse.body
+    const user = userResponse?.body
 
     apps = _.sortBy(apps, 'name')
     if (space) {
@@ -86,7 +91,7 @@ function listApps(apps: Heroku.App) {
   apps.forEach((app: App) => ux.stdout(regionizeAppName(app)))
 }
 
-function print(apps: Heroku.App, user: Heroku.Account, space: string | undefined, team: null | string | undefined, _: any) {
+function print(apps: Heroku.App, user: Heroku.Account | undefined, space: string | undefined, team: null | string | undefined, _: any) {
   if (apps.length === 0) {
     if (space) ux.stdout(`There are no apps in space ${color.space(space)}.`)
     else if (team) ux.stdout(`There are no apps in team ${color.team(team)}.`)
@@ -97,7 +102,7 @@ function print(apps: Heroku.App, user: Heroku.Account, space: string | undefined
   } else if (team) {
     hux.styledHeader(`Apps in team ${color.team(team)}`)
     listApps(apps)
-  } else {
+  } else if (user) {
     apps = _.partition(apps, (app: App) => app.owner.email === user.email)
     if (apps[0].length > 0) {
       hux.styledHeader(`${color.user(user.email!)} Apps`)
@@ -114,6 +119,10 @@ function print(apps: Heroku.App, user: Heroku.Account, space: string | undefined
       ux.stdout()
       hux.table(apps[1], columns, {title: 'Collaborated Apps\n', titleOptions: {bold: true}})
     }
+  } else {
+    // No identity scope: the owner can't be told apart, so one list.
+    hux.styledHeader('Apps')
+    listApps(apps)
   }
 }
 

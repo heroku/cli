@@ -331,4 +331,31 @@ describe('apps', function () {
       expect(stdout).to.equal('=== Apps in space ⬡ test-space\n\n⬢ space-internal-app [internal]\n')
     })
   })
+
+  describe('with a token that cannot read /account', function () {
+    it('lists the apps in one list, without the owner split', async function () {
+      api
+        .get('/account')
+        .reply(403, {id: 'insufficient_scope', message: "This token's scope doesn't allow this.", scope: 'identity'})
+        .get('/users/~/apps')
+        .reply(200, [example, collabApp])
+
+      const {error, stdout} = await runCommand(Apps, [])
+
+      expect(error).to.be.undefined
+      expect(removeAllWhitespace(stdout)).to.equal(removeAllWhitespace('=== Apps\n⬢ collab-app\n⬢ example\n'))
+    })
+
+    it('still fails on a 403 that is not insufficient_scope', async function () {
+      api
+        .get('/account')
+        .reply(403, {id: 'forbidden', message: 'Forbidden'})
+        .get('/users/~/apps')
+        .reply(200, [example])
+
+      const {error} = await runCommand(Apps, [])
+
+      expect(error?.message).to.include('Forbidden')
+    })
+  })
 })

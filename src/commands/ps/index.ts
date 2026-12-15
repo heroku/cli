@@ -8,6 +8,7 @@ import {AccountQuota} from '../../lib/types/account-quota.js'
 import {AppProcessTier} from '../../lib/types/app-process-tier.js'
 import {DynoExtended} from '../../lib/types/dyno-extended.js'
 import {Account} from '../../lib/types/fir.js'
+import {isInsufficientScope} from '../../lib/utils/insufficient-scope.js'
 
 const heredoc = tsheredoc
 
@@ -40,8 +41,12 @@ export default class Index extends Command {
     const types = restParse.argv as string[]
     const suffix = extended ? '?extended=true' : ''
     const promises = {
+      // Only for the Eco quota line: a token without the identity scope goes without it.
       accountInfo: this.heroku.request<Account>('/account', {
         headers: {Accept: 'application/vnd.heroku+json; version=3.sdk'},
+      }).catch((error: unknown) => {
+        if (isInsufficientScope(error)) return null
+        throw error
       }),
       appInfo: this.heroku.request<AppProcessTier>(`/apps/${app}`, {
         headers: {Accept: 'application/vnd.heroku+json; version=3.sdk'},
@@ -50,7 +55,8 @@ export default class Index extends Command {
         headers: {Accept: 'application/vnd.heroku+json; version=3.sdk'},
       }),
     }
-    const [{body: dynos}, {body: appInfo}, {body: accountInfo}] = await Promise.all([promises.dynos, promises.appInfo, promises.accountInfo])
+    const [{body: dynos}, {body: appInfo}, accountResponse] = await Promise.all([promises.dynos, promises.appInfo, promises.accountInfo])
+    const accountInfo = accountResponse?.body
     const shielded = appInfo.space && appInfo.space.shield
 
     if (shielded) {
@@ -139,7 +145,11 @@ function getProcessNumber(s: string) : number {
   return Number.parseInt(dynoNumber, 10)
 }
 
-async function printAccountQuota(heroku: APIClient, app: AppProcessTier, account: Account) {
+async function printAccountQuota(heroku: APIClient, app: AppProcessTier, account: Account | undefined) {
+  if (!account) {
+    return
+  }
+
   if (app.process_tier !== 'eco') {
     return
   }

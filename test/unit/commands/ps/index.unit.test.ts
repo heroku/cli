@@ -674,4 +674,22 @@ describe('ps', function () {
     expect(stdout).to.equal('No dynos on ⬢ myapp\n')
     expect(stderr).to.equal('')
   })
+
+  it('lists dynos without the quota when the token cannot read /account', async function () {
+    nock('https://api.heroku.com', {reqheaders: {accept: 'application/vnd.heroku+json; version=3.sdk'}})
+      .get('/apps/myapp')
+      .reply(200, {id: '6789', owner: {id: '1234'}, process_tier: 'eco'})
+      .get('/apps/myapp/dynos')
+      .reply(200, [{
+        command: 'bash', name: 'run.1', size: 'Eco', state: 'up', type: 'run', updated_at: hourAgo,
+      }])
+      .get('/account')
+      .reply(403, {id: 'insufficient_scope', message: "This token's scope doesn't allow this.", scope: 'identity'})
+
+    const {error, stdout} = await runCommand(Cmd, ['--app', 'myapp'])
+
+    expect(error).to.be.undefined
+    expect(stdout).to.contain('run.1')
+    expect(stdout).not.to.contain('Eco dyno hours')
+  })
 })
