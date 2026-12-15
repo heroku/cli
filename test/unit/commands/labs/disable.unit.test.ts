@@ -81,7 +81,11 @@ describe('labs:disable', function () {
 
     const {stderr} = await runCommand(LabsDisable, ['feature-a'])
 
-    expect(stderr).to.equal(` ›   Warning: This account is delinquent with payment and we'll suspend it on \n ›   ${scheduled.toUTCString()}.\nDisabling feature-a for gandalf@heroku.com... done\n`)
+    // oclif uses '»' on win32 and '›' elsewhere for the warning glyph.
+    const glyph = process.platform === 'win32' ? '»' : '›'
+    const warning = ` ${glyph}   Warning: This account is delinquent with payment and we'll suspend it on \n`
+    const date = ` ${glyph}   ${scheduled.toUTCString()}.\n`
+    expect(stderr).to.equal(`${warning}${date}Disabling feature-a for gandalf@heroku.com... done\n`)
   })
 
   it('uses "your account" when the account has no email', async function () {
