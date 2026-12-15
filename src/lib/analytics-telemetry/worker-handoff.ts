@@ -46,6 +46,8 @@ export const STALE_PAYLOAD_FILE_MS = 10 * 60 * 1000
 // before initializing clients belong here.
 export interface WorkerEnvelope {
   cliVersion: string
+  /** The CLI's data directory, where installed plugins are. */
+  dataDir?: string
   payload: SerializedWorkerData
 }
 

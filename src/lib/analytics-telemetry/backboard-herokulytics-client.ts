@@ -1,11 +1,12 @@
-import {APIClient} from '@heroku-cli/command'
+import type {APIClient} from '@heroku-cli/command'
+import type {Interfaces} from '@oclif/core'
+
 import {HTTP} from '@heroku/http-call'
-import {Interfaces} from '@oclif/core'
 import fs from 'fs-extra'
 import path from 'node:path'
 
 import HerokulyticsConfig from './herokulytics-config.js'
-import {HerokulyticsData, telemetryDebug} from './telemetry-config.js'
+import {HerokulyticsConfigFields, HerokulyticsData, telemetryDebug} from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
 
 export interface AnalyticsInterface {
@@ -34,14 +35,26 @@ export interface RecordOpts {
   Command: HerokulyticsData['Command'];
 }
 
+/**
+ * The config APIClient gets. It takes a whole oclif Config, but to read the
+ * stored login it uses only dataDir, and platform and version for its user
+ * agent. The worker has just these fields, not a loaded Config. A test checks
+ * that APIClient reads nothing else, so a @heroku-cli/command upgrade that
+ * reads more fails it.
+ */
+export function apiClientConfig({dataDir, platform, version}: HerokulyticsConfigFields): Interfaces.Config {
+  const fields = {dataDir, platform, version} satisfies Pick<Interfaces.Config, 'dataDir' | 'platform' | 'version'>
+  return fields as Interfaces.Config
+}
+
 export default class BackboardHerokulyticsClient {
-  config: Interfaces.Config
+  config: HerokulyticsConfigFields
   http: ReturnType<typeof HTTP.create>
   userConfig!: HerokulyticsConfig
-  private heroku!: APIClient
+  private heroku: APIClient | undefined
   private isInitialized = false
 
-  constructor(config: Interfaces.Config) {
+  constructor(config: HerokulyticsConfigFields) {
     this.config = config
     this.http = HTTP.create({
       headers: {'user-agent': config.userAgent},
@@ -49,7 +62,7 @@ export default class BackboardHerokulyticsClient {
   }
 
   get authorizationToken(): string | undefined {
-    return this.heroku.auth
+    return this.heroku?.auth
   }
 
   get url(): string {
@@ -73,7 +86,6 @@ export default class BackboardHerokulyticsClient {
   }
 
   async send(opts: RecordOpts) {
-    await this.ensureInitialized()
     const mcpMode = process.env.HEROKU_MCP_MODE === 'true'
     const mcpServerVersion = process.env.HEROKU_MCP_SERVER_VERSION || 'unknown'
     const {id, plugin} = opts.Command
@@ -82,10 +94,15 @@ export default class BackboardHerokulyticsClient {
       return
     }
 
+    // The opt-out is checked before the login is read, so a user who opted
+    // out doesn't pay for loading @heroku-cli/command.
+    await this.ensureInitialized()
     if (this.userConfig.skipAnalytics) {
       telemetryDebug('Analytics skipped (user config)')
       return
     }
+
+    await this.readLogin()
 
     const analyticsData: AnalyticsInterface = {
       event: id,
@@ -133,11 +150,15 @@ export default class BackboardHerokulyticsClient {
 
     telemetryDebug('Initializing Herokulytics client...')
     this.isInitialized = true
-
-    this.heroku = new APIClient(this.config)
-    await this.heroku.getAuth()
     this.userConfig = new HerokulyticsConfig(this.config)
     await this.userConfig.init()
     telemetryDebug('Herokulytics client initialized (install_id: %s)', this.userConfig.install)
+  }
+
+  private async readLogin(): Promise<void> {
+    if (this.heroku) return
+    const {APIClient} = await import('@heroku-cli/command')
+    this.heroku = new APIClient(apiClientConfig(this.config))
+    await this.heroku.getAuth()
   }
 }

@@ -1,3 +1,5 @@
+import type {Interfaces} from '@oclif/core'
+
 import debug from 'debug'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -19,6 +21,7 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 let version: string | undefined
 let cachedToken: string | undefined
 let cacheDir: string | undefined
+let dataDir: string | undefined
 
 /** Values that turn an opt-out variable on, compared case-insensitively. */
 const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
@@ -54,6 +57,25 @@ export interface CLIError extends Error {
   statusCode?: number
 }
 
+/**
+ * The parts of the CLI's oclif config that the Herokulytics client reads.
+ * The prerun hook copies them from its loaded config into the payload, so
+ * the worker doesn't run Config.load() again: that loads the CLI's core
+ * plugins and, on Windows, slowed the command it runs alongside.
+ */
+export interface HerokulyticsConfigFields {
+  cacheDir: string
+  configDir: string
+  dataDir: string
+  name: string
+  platform: Interfaces.Config['platform']
+  shell: string
+  /** The value of HEROKU_SKIP_ANALYTICS, read by oclif's scopedEnvVar. */
+  skipAnalyticsEnv?: string
+  userAgent: string
+  version: string
+}
+
 // Herokulytics data type
 export interface HerokulyticsData {
   _type: 'herokulytics'
@@ -64,6 +86,7 @@ export interface HerokulyticsData {
       version: string
     }
   }
+  config: HerokulyticsConfigFields
 }
 
 export interface Telemetry {
@@ -169,6 +192,33 @@ export function getCacheDir(): string | undefined {
 }
 
 /**
+ * The CLI's data directory, under which `plugins:install` puts plugins.
+ * Undefined until the init hook sets it, or, in a worker, until the worker
+ * reads it from its payload.
+ */
+export function getDataDir(): string | undefined {
+  return dataDir
+}
+
+/**
+ * Copy the config fields the Herokulytics client reads out of the CLI's
+ * loaded config.
+ */
+export function herokulyticsConfigFields(config: Interfaces.Config): HerokulyticsConfigFields {
+  return {
+    cacheDir: config.cacheDir,
+    configDir: config.configDir,
+    dataDir: config.dataDir,
+    name: config.name,
+    platform: config.platform,
+    shell: config.shell,
+    skipAnalyticsEnv: config.scopedEnvVar('SKIP_ANALYTICS'),
+    userAgent: config.userAgent,
+    version: config.version,
+  }
+}
+
+/**
  * Get CLI version
  */
 export function getVersion(): string {
@@ -187,6 +237,14 @@ export function isTelemetryEnabled(): boolean {
  */
 export function setCacheDir(dir: string | undefined): void {
   cacheDir = dir
+}
+
+/**
+ * Set the CLI's data directory (called once, by the init hook, or by a worker
+ * from its payload)
+ */
+export function setDataDir(dir: string | undefined): void {
+  dataDir = dir
 }
 
 /**

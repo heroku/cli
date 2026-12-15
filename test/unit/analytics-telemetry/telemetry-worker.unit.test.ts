@@ -1,3 +1,4 @@
+import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import {spawn} from 'node:child_process'
 import {
@@ -9,6 +10,9 @@ import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
+import {
+  herokulyticsConfigFields, type HerokulyticsConfigFields,
+} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {
   handOffPayload, MAX_ENV_PAYLOAD_LENGTH, payloadDir, STALE_PAYLOAD_FILE_MS, type WorkerEnvelope,
 } from '../../../src/lib/analytics-telemetry/worker-handoff.js'
@@ -57,10 +61,10 @@ function runWorker(args: string[], env: NodeJS.ProcessEnv): Promise<null | numbe
   })
 }
 
-function herokulyticsEnvelope(id: string): string {
+function herokulyticsEnvelope(id: string, config: HerokulyticsConfigFields): string {
   const envelope: WorkerEnvelope = {
     cliVersion: CLI_VERSION,
-    payload: {_type: 'herokulytics', Command: {id, plugin: {name: 'heroku', version: CLI_VERSION}}},
+    payload: {_type: 'herokulytics', Command: {id, plugin: {name: 'heroku', version: CLI_VERSION}}, config},
   }
   return JSON.stringify(envelope)
 }
@@ -71,9 +75,13 @@ describe('telemetry worker', function () {
   let tmpDir: string
   let dataDir: string
   let workerEnv: NodeJS.ProcessEnv
+  let cliFields: HerokulyticsConfigFields
+  let fields: HerokulyticsConfigFields
 
-  before(function () {
+  before(async function () {
     if (!existsSync(WORKER)) throw new Error(`${WORKER} is missing; run npm run build`)
+    // The fields the prerun hook copies from the CLI's loaded config.
+    cliFields = herokulyticsConfigFields(await Config.load(CLI_ROOT))
   })
 
   beforeEach(async function () {
@@ -101,6 +109,14 @@ describe('telemetry worker', function () {
       TMPDIR: tmpDir,
       USERPROFILE: home,
     })
+    // The worker gets its directories from the payload, not the environment.
+    fields = {
+      ...cliFields,
+      cacheDir: workerEnv.HEROKU_CACHE_DIR!,
+      configDir: workerEnv.HEROKU_CONFIG_DIR!,
+      dataDir,
+      skipAnalyticsEnv: undefined,
+    }
   })
 
   afterEach(async function () {
@@ -109,21 +125,34 @@ describe('telemetry worker', function () {
   })
 
   it('sends Herokulytics for the CLI, not for @oclif/core, from a payload in the environment', async function () {
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info', fields), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
     expect(await runWorker(args, env)).to.equal(0)
 
     expect(sink.events).to.have.length(1)
     expect(sink.events[0].event).to.equal('apps:info')
     expect(sink.events[0].properties).to.include({
-      cli: 'heroku', command: 'apps:info', install_id: INSTALL_ID, version: CLI_VERSION,
+      cli: 'heroku', command: 'apps:info', install_id: INSTALL_ID, os: cliFields.platform, shell: cliFields.shell, version: CLI_VERSION,
     })
     expect(sink.events[0].properties).to.not.have.property('argv')
   })
 
+  it('reads the user config from the data directory in the payload, not from the environment', async function () {
+    const otherDataDir = path.join(tmpDir, 'other-data')
+    mkdirSync(otherDataDir)
+    writeFileSync(path.join(otherDataDir, 'config.json'), JSON.stringify({install: 'payload-install', schema: 1, skipAnalytics: false}))
+    const envelope = herokulyticsEnvelope('apps:info', {...fields, dataDir: otherDataDir})
+    const {args, env} = handOffPayload(envelope, workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+
+    expect(await runWorker(args, env)).to.equal(0)
+
+    expect(sink.events).to.have.length(1)
+    expect(sink.events[0].properties).to.include({install_id: 'payload-install'})
+  })
+
   it('sends from a payload in a file in the cache directory and deletes the file', async function () {
     const id = 'x'.repeat(MAX_ENV_PAYLOAD_LENGTH)
-    const {args, env} = handOffPayload(herokulyticsEnvelope(id), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+    const {args, env} = handOffPayload(herokulyticsEnvelope(id, fields), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
     expect(args, 'payload handed over in a file').to.have.length(1)
 
     expect(await runWorker(args, env)).to.equal(0)
@@ -141,7 +170,7 @@ describe('telemetry worker', function () {
     for (const file of [stale, fresh]) writeFileSync(file, '{}')
     const old = new Date(Date.now() - STALE_PAYLOAD_FILE_MS - 60_000)
     utimesSync(stale, old, old)
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, dir)
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info', fields), workerEnv, dir)
     expect(args, 'payload handed over in the environment').to.deep.equal([])
 
     expect(await runWorker(args, env)).to.equal(0)
@@ -152,8 +181,9 @@ describe('telemetry worker', function () {
   })
 
   for (const value of ['1', 'true', 'YES']) {
-    it(`honors the HEROKU_SKIP_ANALYTICS=${value} opt-out`, async function () {
-      const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), {...workerEnv, HEROKU_SKIP_ANALYTICS: value}, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+    it(`honors the HEROKU_SKIP_ANALYTICS=${value} opt-out the prerun hook read`, async function () {
+      const envelope = herokulyticsEnvelope('apps:info', {...fields, skipAnalyticsEnv: value})
+      const {args, env} = handOffPayload(envelope, workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
       expect(await runWorker(args, env)).to.equal(0)
 
@@ -161,9 +191,19 @@ describe('telemetry worker', function () {
     })
   }
 
+  it('sends nothing for a payload from an older CLI, which has no config', async function () {
+    const envelope = JSON.parse(herokulyticsEnvelope('apps:info', fields)) as WorkerEnvelope
+    delete (envelope.payload as {config?: unknown}).config
+    const {args, env} = handOffPayload(JSON.stringify(envelope), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+
+    expect(await runWorker(args, env)).to.equal(0)
+
+    expect(sink.events).to.deep.equal([])
+  })
+
   it('honors the skipAnalytics setting in the CLI config', async function () {
     writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({install: INSTALL_ID, schema: 1, skipAnalytics: true}))
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info', fields), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
     expect(await runWorker(args, env)).to.equal(0)
 

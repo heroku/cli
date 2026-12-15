@@ -8,7 +8,7 @@
  */
 
 import {
-  CLI_ROOT, CLIError, setVersion, TelemetryData, telemetryDebug,
+  CLIError, setDataDir, setVersion, TelemetryData, telemetryDebug,
 } from './telemetry-config.js'
 import {
   parseWorkerEnvelope, PAYLOAD_DIR_ENV, readWorkerInput, sweepStalePayloadFiles,
@@ -37,20 +37,22 @@ async function main(): Promise<void> {
   // real version instead of 'unknown'. Must happen before the first
   // client import below.
   setVersion(envelope.cliVersion)
+  setDataDir(envelope.dataDir)
   const parsed = envelope.payload
 
   // Check if this is Herokulytics data using explicit type discriminator
   if (parsed._type === 'herokulytics') {
-    const [{default: BackboardHerokulyticsClient}, {Config}] = await Promise.all([
-      import('./backboard-herokulytics-client.js'),
-      import('@oclif/core/config'),
-    ])
+    // The prerun hook copied the config fields the client needs into the
+    // payload, so the CLI's config isn't loaded a second time here. A payload
+    // without them came from an older CLI's hook, in the moment an upgrade
+    // replaced the CLI's files.
+    if (!parsed.config) {
+      telemetryDebug('Herokulytics payload has no config: not sending')
+      return
+    }
 
-    // Load the CLI's own config. Without a root, Config.load() loads
-    // @oclif/core's own package instead: the wrong CLI name, version, user
-    // agent and install ID, and a user's skipAnalytics setting ignored.
-    const config = await Config.load(CLI_ROOT)
-    const client = new BackboardHerokulyticsClient(config)
+    const {default: BackboardHerokulyticsClient} = await import('./backboard-herokulytics-client.js')
+    const client = new BackboardHerokulyticsClient(parsed.config)
 
     await client.send({Command: parsed.Command})
     return

@@ -1,12 +1,11 @@
 /* eslint-disable  @typescript-eslint/no-unused-expressions */
-import {Interfaces} from '@oclif/core'
 import debug from 'debug'
 import fs from 'fs-extra'
 import {randomUUID} from 'node:crypto'
 import {stat} from 'node:fs/promises'
 import path from 'node:path'
 
-import {isOptOutValue} from './telemetry-config.js'
+import {HerokulyticsConfigFields, isOptOutValue} from './telemetry-config.js'
 
 const herokulyticsConfigDebug = debug('heroku:analytics:herokulytics-config')
 herokulyticsConfigDebug.color = '147'
@@ -24,7 +23,7 @@ export default class HerokulyticsConfig {
   private needsSave = false
   private saving?: Promise<void>
 
-  constructor(private readonly config: Interfaces.Config) {}
+  constructor(private readonly config: Pick<HerokulyticsConfigFields, 'configDir' | 'dataDir' | 'skipAnalyticsEnv'>) {}
 
   private get file() {
     return path.join(this.config.dataDir, 'config.json')
@@ -40,7 +39,7 @@ export default class HerokulyticsConfig {
   }
 
   public get skipAnalytics() {
-    if (isOptOutValue(this.config.scopedEnvVar('SKIP_ANALYTICS'))) return true
+    if (isOptOutValue(this.config.skipAnalyticsEnv)) return true
     if (typeof this.body.skipAnalytics !== 'boolean') {
       this.body.skipAnalytics = false
       this.needsSave = true

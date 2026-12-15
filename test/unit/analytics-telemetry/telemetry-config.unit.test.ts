@@ -1,3 +1,4 @@
+import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import debug from 'debug'
 import {format} from 'node:util'
@@ -161,6 +162,56 @@ describe('telemetry-config', function () {
     })
   })
 
+  describe('herokulyticsConfigFields', function () {
+    let config: Config
+    let savedSkip: string | undefined
+
+    before(async function () {
+      config = await Config.load(telemetryConfig.CLI_ROOT)
+    })
+
+    beforeEach(function () {
+      savedSkip = process.env.HEROKU_SKIP_ANALYTICS
+      delete process.env.HEROKU_SKIP_ANALYTICS
+    })
+
+    afterEach(function () {
+      if (savedSkip === undefined) delete process.env.HEROKU_SKIP_ANALYTICS
+      else process.env.HEROKU_SKIP_ANALYTICS = savedSkip
+    })
+
+    it("copies the CLI's own config fields, not @oclif/core's", function () {
+      const fields = telemetryConfig.herokulyticsConfigFields(config)
+
+      expect(fields).to.deep.equal({
+        cacheDir: config.cacheDir,
+        configDir: config.configDir,
+        dataDir: config.dataDir,
+        name: 'heroku',
+        platform: config.platform,
+        shell: config.shell,
+        skipAnalyticsEnv: undefined,
+        userAgent: config.userAgent,
+        version: config.version,
+      })
+      expect(fields.userAgent).to.match(/^heroku\//)
+    })
+
+    it('carries the HEROKU_SKIP_ANALYTICS value', function () {
+      process.env.HEROKU_SKIP_ANALYTICS = 'YES'
+
+      expect(telemetryConfig.herokulyticsConfigFields(config).skipAnalyticsEnv).to.equal('YES')
+    })
+
+    it('survives the trip to the worker', function () {
+      process.env.HEROKU_SKIP_ANALYTICS = '1'
+      const fields = telemetryConfig.herokulyticsConfigFields(config)
+      const wire = serializeTelemetryData({_type: 'herokulytics', Command: {id: 'apps:info'}, config: fields})
+
+      expect(parseWorkerEnvelope(wire).payload).to.deep.include({config: fields})
+    })
+  })
+
   describe('worker envelope round-trip', function () {
     it('carries the CLI version alongside an error payload', function () {
       telemetryConfig.setVersion('9.8.7')
@@ -172,6 +223,15 @@ describe('telemetry-config', function () {
       expect(envelope.cliVersion).to.equal('9.8.7')
       expect(envelope.payload._type).to.equal('error')
       expect((envelope.payload as {message: string}).message).to.equal('boom')
+    })
+
+    it('carries the data directory, where installed plugins are', function () {
+      telemetryConfig.setDataDir('/data/heroku')
+      try {
+        expect(parseWorkerEnvelope(serializeTelemetryData(new Error('boom'))).dataDir).to.equal('/data/heroku')
+      } finally {
+        telemetryConfig.setDataDir(undefined)
+      }
     })
 
     it('parseWorkerEnvelope does not mutate module state', function () {

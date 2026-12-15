@@ -250,3 +250,90 @@ export function describeError(error: unknown): string {
   const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
   return scrubErrorText(text)
 }
+
+/** Where a stack frame's file is, as {@link cliFramePath} classifies it. */
+export type FrameLocation
+  = | {kind: 'cli', path: string}
+  | {kind: 'external'}
+  | {kind: 'package', path: string}
+  | {kind: 'runtime'}
+
+// Backslashes become slashes, a file URL's scheme goes, and so does the slash
+// before a drive letter or `~` that a file URL leaves (`/C:/Users`, `/~/x`).
+function toFramePath(file: string): string {
+  return file.replaceAll('\\', '/').replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:\/|~\/)/i, '')
+}
+
+/** The directories {@link cliFramePath} matches a frame's path against. */
+export interface FrameRoots {
+  /** The CLI's install root. */
+  cli: string[]
+  /** `node_modules/` in the CLI's data directory, where `plugins:install` puts plugins. */
+  plugins: string[]
+}
+
+// A directory as a frame path starts with it, ending in a slash: as given,
+// and as the CLI scrubs it (`~/...`). The filesystem root and an empty path
+// match nothing.
+function rootPrefixes(root: string, subdirectory = ''): string[] {
+  const prefixes = new Set<string>()
+  for (const form of [root, redactLocalDetails(root)]) {
+    const base = toFramePath(form).replace(/\/+$/, '')
+    if (base) prefixes.add(`${base}${subdirectory}/`)
+  }
+
+  return [...prefixes]
+}
+
+/**
+ * The directories to match frames against, for {@link cliFramePath}. Build
+ * them once per event, not per frame: scrubbing a directory reads the
+ * machine's details. Without a data directory, no frame counts as an
+ * installed plugin.
+ */
+export function frameRoots(cliRoot: string, dataDir?: string): FrameRoots {
+  return {cli: rootPrefixes(cliRoot), plugins: dataDir ? rootPrefixes(dataDir, '/node_modules') : []}
+}
+
+// The rest of the path after the first prefix it starts with. Case is
+// ignored, as Windows does. The same stretch of both paths is compared, so a
+// character whose lower case has a different length can't shift where the
+// rest starts.
+function pathUnder(framePath: string, prefixes: string[]): string | undefined {
+  const prefix = prefixes.find(p => framePath.slice(0, p.length).toLowerCase() === p.toLowerCase())
+  return prefix === undefined ? undefined : framePath.slice(prefix.length)
+}
+
+/**
+ * Where a stack frame's file is:
+ * - `cli`: inside the CLI's install root, with its path relative to the root
+ *   (`dist/commands/apps/info.js`, `node_modules/@oclif/core/lib/main.js`).
+ * - `package`: in a plugin the user installed, under the data directory's
+ *   `node_modules/`, with its path from `node_modules/` on
+ *   (`node_modules/@heroku-cli/plugin-x/lib/x.js`). What follows
+ *   `node_modules/` is package names and their files.
+ * - `external`: anywhere else, such as a plugin the user linked from their
+ *   own code, or that plugin's dependencies. Its path can name the user or
+ *   their private packages.
+ * - `runtime`: Node itself (`node:internal/...`) or a name with no directory
+ *   (`<anonymous>`).
+ *
+ * The CLI's own errors had their stacks scrubbed before they reached the
+ * worker, so the directories are matched in their scrubbed form (`~/...`)
+ * too. A path with a `..` segment is external: it could climb out of the
+ * root or the package.
+ */
+export function cliFramePath(file: string, roots: FrameRoots): FrameLocation {
+  if (file.startsWith('node:') || !/[/\\]/.test(file)) return {kind: 'runtime'}
+
+  const framePath = toFramePath(file)
+  if (framePath.split('/').includes('..')) return {kind: 'external'}
+
+  const cliPath = pathUnder(framePath, roots.cli)
+  if (cliPath !== undefined) return {kind: 'cli', path: cliPath}
+
+  const pluginPath = pathUnder(framePath, roots.plugins)
+  if (pluginPath !== undefined) return {kind: 'package', path: `node_modules/${pluginPath}`}
+
+  return {kind: 'external'}
+}
