@@ -1,6 +1,7 @@
 import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import debug from 'debug'
+import path from 'node:path'
 import {format} from 'node:util'
 import * as sinon from 'sinon'
 
@@ -24,13 +25,10 @@ describe('telemetry-config', function () {
       'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'ENABLE_WINDOWS_TELEMETRY', 'HEROKU_SKIP_ANALYTICS', 'IS_HEROKU_TEST_ENV',
     ]
     let saved: Record<string, string | undefined>
-    let originalPlatform: string
 
     beforeEach(function () {
       saved = Object.fromEntries(VARS.map(name => [name, process.env[name]]))
       for (const name of VARS) delete process.env[name]
-      originalPlatform = process.platform
-      Object.defineProperty(process, 'platform', {value: 'darwin'})
     })
 
     afterEach(function () {
@@ -38,11 +36,9 @@ describe('telemetry-config', function () {
         if (saved[name] === undefined) delete process.env[name]
         else process.env[name] = saved[name]
       }
-
-      Object.defineProperty(process, 'platform', {value: originalPlatform})
     })
 
-    it('returns true on non-Windows platforms by default', function () {
+    it('returns true by default', function () {
       expect(telemetryConfig.isTelemetryEnabled()).to.be.true
       expect(telemetryConfig.getTelemetryDisabledReason()).to.be.null
     })
@@ -65,8 +61,15 @@ describe('telemetry-config', function () {
     }
 
     describe('on Windows', function () {
+      let originalPlatform: string
+
       beforeEach(function () {
+        originalPlatform = process.platform
         Object.defineProperty(process, 'platform', {value: 'win32'})
+      })
+
+      afterEach(function () {
+        Object.defineProperty(process, 'platform', {value: originalPlatform})
       })
 
       it('returns true by default', function () {
@@ -199,6 +202,18 @@ describe('telemetry-config', function () {
       expect(fields.userAgent).to.match(/^heroku\//)
     })
 
+    it('makes relative directories absolute, since the worker runs elsewhere', function () {
+      const relative = Object.assign(Object.create(config) as Config, {
+        cacheDir: 'rel/cache', configDir: 'rel/config', dataDir: 'rel/data',
+      })
+
+      expect(telemetryConfig.herokulyticsConfigFields(relative)).to.deep.include({
+        cacheDir: path.resolve('rel/cache'),
+        configDir: path.resolve('rel/config'),
+        dataDir: path.resolve('rel/data'),
+      })
+    })
+
     it('carries the HEROKU_SKIP_ANALYTICS value', function () {
       process.env.HEROKU_SKIP_ANALYTICS = 'YES'
 
@@ -211,6 +226,37 @@ describe('telemetry-config', function () {
       const wire = serializeTelemetryData({_type: 'herokulytics', Command: {id: 'apps:info'}, config: fields})
 
       expect(parseWorkerEnvelope(wire).payload).to.deep.include({config: fields})
+    })
+  })
+
+  describe('setCacheDir and setDataDir', function () {
+    let savedCacheDir: string | undefined
+    let savedDataDir: string | undefined
+
+    beforeEach(function () {
+      savedCacheDir = telemetryConfig.getCacheDir()
+      savedDataDir = telemetryConfig.getDataDir()
+    })
+
+    afterEach(function () {
+      telemetryConfig.setCacheDir(savedCacheDir)
+      telemetryConfig.setDataDir(savedDataDir)
+    })
+
+    it('keep relative directories absolute, since the worker runs elsewhere', function () {
+      telemetryConfig.setCacheDir('rel/cache')
+      telemetryConfig.setDataDir('rel/data')
+
+      expect(telemetryConfig.getCacheDir()).to.equal(path.resolve('rel/cache'))
+      expect(telemetryConfig.getDataDir()).to.equal(path.resolve('rel/data'))
+    })
+
+    it('leave an unset directory unset', function () {
+      telemetryConfig.setCacheDir(undefined)
+      telemetryConfig.setDataDir(undefined)
+
+      expect(telemetryConfig.getCacheDir()).to.be.undefined
+      expect(telemetryConfig.getDataDir()).to.be.undefined
     })
   })
 

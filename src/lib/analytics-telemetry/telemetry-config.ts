@@ -197,13 +197,14 @@ export function getDataDir(): string | undefined {
 
 /**
  * Copy the config fields the Herokulytics client reads out of the CLI's
- * loaded config.
+ * loaded config. The directories are made absolute, because the worker that
+ * reads them runs in a different directory from the CLI.
  */
 export function herokulyticsConfigFields(config: Interfaces.Config): HerokulyticsConfigFields {
   return {
-    cacheDir: config.cacheDir,
-    configDir: config.configDir,
-    dataDir: config.dataDir,
+    cacheDir: path.resolve(config.cacheDir),
+    configDir: path.resolve(config.configDir),
+    dataDir: path.resolve(config.dataDir),
     name: config.name,
     platform: config.platform,
     shell: config.shell,
@@ -228,18 +229,20 @@ export function isTelemetryEnabled(): boolean {
 }
 
 /**
- * Set the CLI's cache directory (called once, by the init hook)
+ * Set the CLI's cache directory (called once, by the init hook). Kept
+ * absolute, because workers run in a different directory from the CLI.
  */
 export function setCacheDir(dir: string | undefined): void {
-  cacheDir = dir
+  cacheDir = dir === undefined ? undefined : path.resolve(dir)
 }
 
 /**
  * Set the CLI's data directory (called once, by the init hook, or by a worker
- * from its payload)
+ * from its payload). Kept absolute, because workers run in a different
+ * directory from the CLI.
  */
 export function setDataDir(dir: string | undefined): void {
-  dataDir = dir
+  dataDir = dir === undefined ? undefined : path.resolve(dir)
 }
 
 /**
