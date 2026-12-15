@@ -166,7 +166,7 @@ function makeSandbox() {
 
 function cellEnv(cell, {port, sandbox}, extra = {}) {
   const env = {...process.env}
-  for (const name of ['DEBUG', 'DISABLE_TELEMETRY', 'ENABLE_WINDOWS_TELEMETRY', 'HEROKU_API_KEY', 'IS_HEROKU_TEST_ENV']) delete env[name]
+  for (const name of ['DEBUG', 'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'ENABLE_WINDOWS_TELEMETRY', 'HEROKU_API_KEY', 'HEROKU_SKIP_ANALYTICS', 'IS_HEROKU_TEST_ENV']) delete env[name]
   return {
     ...env,
     ...sandbox.env,

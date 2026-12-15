@@ -31,6 +31,10 @@ export function isOptOutValue(value: string | undefined): boolean {
   return value !== undefined && OPT_OUT_VALUES.has(value.trim().toLowerCase())
 }
 
+/** Values that clearly mean "don't opt out", so they aren't logged as unrecognized. */
+const OPT_IN_VALUES = new Set(['', '0', 'false', 'no'])
+const loggedIgnoredOptOuts = new Set<string>()
+
 export interface CLIError extends Error {
   _type?: 'error'
   body?: {
@@ -107,8 +111,15 @@ export function computeDuration(cmdStartTime: number): number {
  */
 export function getTelemetryDisabledReason(): null | string {
   for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
-    if (isOptOutValue(process.env[name])) {
-      return `${name}=${process.env[name]}`
+    const value = process.env[name]
+    if (isOptOutValue(value)) {
+      return `${name}=${value}`
+    }
+
+    // Say so when a value that looks like an opt-out isn't one, such as "on".
+    if (value !== undefined && !OPT_IN_VALUES.has(value.trim().toLowerCase()) && !loggedIgnoredOptOuts.has(`${name}=${value}`)) {
+      loggedIgnoredOptOuts.add(`${name}=${value}`)
+      telemetryDebug('Ignoring %s=%s: use 1, true or yes to turn telemetry off', name, value)
     }
   }
 

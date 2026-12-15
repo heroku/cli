@@ -40,7 +40,7 @@ For other issues, [submit a support ticket](https://help.heroku.com/).
 Telemetry
 =========
 
-The CLI sends usage and error data to Heroku to help us find bugs and improve the CLI. To turn it off, set `DISABLE_TELEMETRY=true` or `DO_NOT_TRACK=1`. See [CLI telemetry](docs/cli-telemetry.md) for what it sends, how to turn it off in each shell and in CI, and the hosts it uses.
+The CLI sends usage and error data to Heroku to help us find bugs and improve the CLI. To turn it off, set `DISABLE_TELEMETRY=true` or `DO_NOT_TRACK=1`. (`HEROKU_SKIP_ANALYTICS` and `skipAnalytics` turn off only usage analytics.) See [CLI telemetry](docs/cli-telemetry.md) for what it sends, how to turn it off in each shell and in CI, and the hosts it uses.
 
 [Contributors](https://github.com/heroku/cli/contributors)
 

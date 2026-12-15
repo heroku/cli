@@ -1,4 +1,6 @@
 import {expect} from 'chai'
+import debug from 'debug'
+import {format} from 'node:util'
 import * as sinon from 'sinon'
 
 import * as telemetryConfig from '../../../src/lib/analytics-telemetry/telemetry-config.js'
@@ -81,6 +83,26 @@ describe('telemetry-config', function () {
     it('returns false when IS_HEROKU_TEST_ENV is true', function () {
       process.env.IS_HEROKU_TEST_ENV = 'true'
       expect(telemetryConfig.isTelemetryEnabled()).to.be.false
+    })
+
+    it('logs an unrecognized value once instead of opting out', function () {
+      const {telemetryDebug} = telemetryConfig
+      const lines: string[] = []
+      const {log} = telemetryDebug
+      const originalNamespaces = debug.disable()
+      debug.enable('heroku:analytics')
+      telemetryDebug.log = (...args: unknown[]) => lines.push(format(...args))
+      try {
+        process.env.DO_NOT_TRACK = 'on'
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+      } finally {
+        telemetryDebug.log = log
+        debug.disable()
+        if (originalNamespaces) debug.enable(originalNamespaces)
+      }
+
+      expect(lines.filter(line => line.includes('Ignoring DO_NOT_TRACK=on'))).to.have.length(1)
     })
 
     it('leaves OpenTelemetry and Sentry on when only HEROKU_SKIP_ANALYTICS is set', function () {

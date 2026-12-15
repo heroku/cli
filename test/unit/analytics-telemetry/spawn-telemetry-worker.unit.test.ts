@@ -6,6 +6,7 @@ import {
 import {syncBuiltinESMExports} from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import {format} from 'node:util'
 import * as sinon from 'sinon'
 
 import {setCacheDir, Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
@@ -176,6 +177,21 @@ describe('spawnTelemetryWorker', function () {
       expect(existsSync(path.join(logDir, WORKER_LOG_FILE))).to.be.true
       // The CLI closes its copy once the worker has one.
       expect(() => fstatSync(stdout as number)).to.throw()
+    })
+
+    it("prints the log's path on the CLI's own debug output", function () {
+      stubSpawn()
+      setCacheDir(logDir)
+      const lines: string[] = []
+      const {log} = telemetryDebug
+      telemetryDebug.log = (...args: unknown[]) => lines.push(format(...args))
+      try {
+        spawnTelemetryWorker(telemetry)
+      } finally {
+        telemetryDebug.log = log
+      }
+
+      expect(lines.some(line => line.includes(path.join(logDir, WORKER_LOG_FILE)))).to.be.true
     })
 
     it('creates the log readable only by the current user', function () {

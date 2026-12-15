@@ -6,6 +6,8 @@ import {randomUUID} from 'node:crypto'
 import {stat} from 'node:fs/promises'
 import path from 'node:path'
 
+import {isOptOutValue} from './telemetry-config.js'
+
 const herokulyticsConfigDebug = debug('heroku:analytics:herokulytics-config')
 herokulyticsConfigDebug.color = '147'
 
@@ -38,7 +40,7 @@ export default class HerokulyticsConfig {
   }
 
   public get skipAnalytics() {
-    if (this.config.scopedEnvVar('SKIP_ANALYTICS') === '1') return true
+    if (isOptOutValue(this.config.scopedEnvVar('SKIP_ANALYTICS'))) return true
     if (typeof this.body.skipAnalytics !== 'boolean') {
       this.body.skipAnalytics = false
       this.needsSave = true

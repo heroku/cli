@@ -151,13 +151,15 @@ describe('telemetry worker', function () {
     expect(sink.events).to.have.length(1)
   })
 
-  it('honors the HEROKU_SKIP_ANALYTICS opt-out', async function () {
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), {...workerEnv, HEROKU_SKIP_ANALYTICS: '1'}, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+  for (const value of ['1', 'true', 'YES']) {
+    it(`honors the HEROKU_SKIP_ANALYTICS=${value} opt-out`, async function () {
+      const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), {...workerEnv, HEROKU_SKIP_ANALYTICS: value}, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
-    expect(await runWorker(args, env)).to.equal(0)
+      expect(await runWorker(args, env)).to.equal(0)
 
-    expect(sink.events).to.deep.equal([])
-  })
+      expect(sink.events).to.deep.equal([])
+    })
+  }
 
   it('honors the skipAnalytics setting in the CLI config', async function () {
     writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({install: INSTALL_ID, schema: 1, skipAnalytics: true}))
