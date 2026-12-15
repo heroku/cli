@@ -163,7 +163,6 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 
 - `labs:enable` and `labs:disable` now resolve the feature and then start the spinner before the change is sent. Previously the change was sent first and the account warning could appear after it. A failed account label lookup no longer stops the change: a warning is printed, the spinner uses the label `your account`, and the change is still applied. Previously that failure surfaced as an error after the change had already started. Successful output is unchanged apart from the `your account` label in that failure case.
 - `labs:enable` and `labs:disable` no longer send the change when the spinner preparation fails. A failure or Ctrl-C during that preparation now stops the command before the change is sent, where previously the change could still be applied.
-- `labs:disable` no longer asks for TLS confirmation, and it has no `--confirm` flag.
 - `labs`, `labs:info`, `labs:enable`, and `labs:disable` errors now use the SDK's error output, like other commands moved to `@heroku/sdk`. API errors no longer include the `Error ID:` or `See <url> for more information.` lines, and they exit with status 1 instead of 2. A missing feature shows the API's not-found message, prefixed with `ExperimentalFeatureNotFoundError:` and followed by a `Caused by:` line.
 
 ## Ps commands
