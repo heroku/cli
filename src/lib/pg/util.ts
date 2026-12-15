@@ -7,6 +7,7 @@ import {
   pg,
   utils,
 } from '@heroku/heroku-cli-util'
+import {ux} from '@oclif/core'
 
 import {renderAttachment} from '../../commands/addons/index.js'
 import {type CredentialInfo, isAdvancedCredentialInfo, type NonAdvancedCredentialInfo} from '../../lib/data/types.js'
@@ -144,6 +145,75 @@ async function allAdvancedDatabaseAttachments(heroku: APIClient, app: string) {
     },
   )
   return attachments.filter(a => utils.pg.isAdvancedDatabase(a.addon))
+}
+
+type Addon = pg.ExtendedAddon | pg.ExtendedAddonAttachment['addon']
+
+/**
+ * Whether the legacy pg:links commands support the add-on: a legacy Postgres database that
+ * isn't on the Essential or Shield tier.
+ */
+export function supportsLegacyLinks(addon: Addon): boolean {
+  return utils.pg.isLegacyDatabase(addon) && !essentialPlan(addon) && !utils.pg.isLegacyShieldDatabase(addon)
+}
+
+/**
+ * Resolve an Advanced-tier database attachment for a Data Links command.
+ *
+ * - If the database is unknown, the error lists only the Advanced-tier databases. The shared
+ *   DatabaseResolver lists every Postgres attachment on the app.
+ * - If the database isn't on the Advanced tier, stop with an error. `legacyCommand` returns the
+ *   equivalent legacy pg:links command for the resolved add-on. The hint is only shown if the
+ *   legacy commands support the database (see supportsLegacyLinks). Omit `legacyCommand`, or
+ *   return undefined, to never show the hint.
+ */
+export async function getAdvancedAttachment(
+  heroku: APIClient,
+  app: string,
+  database: string,
+  action: 'create' | 'destroy' | 'view',
+  legacyCommand?: (addon: Addon) => string | undefined,
+): Promise<pg.ExtendedAddonAttachment> {
+  const attachment = await resolveAdvancedAttachment(heroku, app, database)
+  const {addon} = attachment
+  if (utils.pg.isAdvancedDatabase(addon)) {
+    return attachment
+  }
+
+  let message = `You can only use this command to ${action} Data Links on Advanced-tier databases.`
+  const command = supportsLegacyLinks(addon) ? legacyCommand?.(addon) : undefined
+  if (command) {
+    message += `\nUse ${color.code(command)} instead.`
+  }
+
+  ux.error(message)
+}
+
+async function resolveAdvancedAttachment(heroku: APIClient, app: string, database: string): Promise<pg.ExtendedAddonAttachment> {
+  const dbResolver = new utils.pg.DatabaseResolver(heroku)
+  try {
+    return await dbResolver.getAttachment(app, database)
+  } catch (error) {
+    const message = (error as Error)?.message ?? ''
+    if (!message.startsWith('Unknown database:')) {
+      throw error
+    }
+
+    // Like the resolver, list the options from the app in an `APP_NAME::DATABASE` argument.
+    const appConfigMatch = /^(.+?)::(.+)/.exec(database)
+    const [optionsApp, databaseName] = appConfigMatch ? [appConfigMatch[1], appConfigMatch[2]] : [app, database]
+
+    const advancedDbs = await getAllAdvancedDatabases(heroku, optionsApp)
+    if (advancedDbs.length === 0) {
+      throw new Error('No Heroku Postgres Advanced-tier databases found on the app.')
+    }
+
+    const validOptions = advancedDbs
+      .flatMap(db => db.attachment_names ?? [db.name!])
+      .map(name => name.endsWith('_URL') ? name.slice(0, -4) : name)
+      .join(', ')
+    throw new Error(`Unknown Advanced-tier database: ${databaseName}. Valid options are: ${validOptions}`)
+  }
 }
 
 /**
