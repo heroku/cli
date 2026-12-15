@@ -4,13 +4,16 @@ import {
 import * as Sentry from '@sentry/node'
 
 import {
+  CLI_ROOT,
   CLIError,
   getVersion,
   isDev,
   isTelemetryEnabled,
   telemetryDebug,
 } from './telemetry-config.js'
-import {describeError, redactLocalDetails, scrubErrorText} from './telemetry-scrubbing.js'
+import {
+  cliFramePath, describeError, redactLocalDetails, scrubErrorText,
+} from './telemetry-scrubbing.js'
 import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
 const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.ingest.us.sentry.io/4508767754846208'
@@ -30,9 +33,10 @@ export function createSentryScrubber(): Scrubber {
 
 /**
  * Build the Sentry init options. Exported so the scrubbing behavior can be
- * tested without starting the SDK.
+ * tested without starting the SDK. `cliRoot` is the CLI's install root, whose
+ * frames are kept.
  */
-export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber()): Sentry.NodeOptions {
+export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber(), cliRoot: string = CLI_ROOT): Sentry.NodeOptions {
   return {
     beforeSend(event, hint) {
       // The SDK fills server_name with the machine's hostname, which often
@@ -40,6 +44,7 @@ export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber()):
       // includeServerName stops the SDK reading it; this is a second layer.
       delete event.server_name
       redactLocalDetailsInEvent(event)
+      keepOnlyCliFrames(event, cliRoot)
       addErrorTags(event, hint.originalException)
       return scrubber.scrub(event).data
     },
@@ -70,18 +75,45 @@ function addErrorTags(event: Sentry.ErrorEvent, originalException: unknown): voi
 
 /**
  * Replace the user's home directory and name, and the machine's name, in the
- * event's messages and stack frames. Errors from the CLI have them removed
- * before they reach the worker, but the SDK also captures the worker's own
- * uncaught errors, whose frames are absolute paths.
+ * event's messages. Errors from the CLI have them removed before they reach
+ * the worker, but the SDK also captures the worker's own uncaught errors.
  */
 function redactLocalDetailsInEvent(event: Sentry.ErrorEvent): void {
   if (event.message) event.message = redactLocalDetails(event.message)
   for (const exception of event.exception?.values ?? []) {
     if (exception.value) exception.value = redactLocalDetails(exception.value)
+  }
+}
+
+/**
+ * Keep only the CLI's own stack frames. A frame inside the CLI's install root
+ * gets its path relative to the root, so an issue groups the same way on
+ * every machine and install method. A frame anywhere else (a plugin the user
+ * installed or linked, a script that ran the CLI) becomes `<external>`, with
+ * its module name and source lines removed: its path can name the user, and
+ * no pattern has to recognize how. Node's own frames are left as they are.
+ */
+function keepOnlyCliFrames(event: Sentry.ErrorEvent, cliRoot: string): void {
+  for (const exception of event.exception?.values ?? []) {
     for (const frame of exception.stacktrace?.frames ?? []) {
-      if (frame.filename) frame.filename = redactLocalDetails(frame.filename)
-      if (frame.abs_path) frame.abs_path = redactLocalDetails(frame.abs_path)
-      if (frame.module) frame.module = redactLocalDetails(frame.module)
+      const file = frame.abs_path ?? frame.filename
+      if (!file) continue
+      const location = cliFramePath(file, cliRoot)
+      if (location.kind === 'runtime') continue
+
+      if (location.kind === 'cli') {
+        frame.filename = location.path
+        if (frame.abs_path) frame.abs_path = location.path
+        // The SDK derives the module from the absolute path, and for a
+        // Windows path the module is that whole path.
+        if (frame.module && /[/\\]/.test(frame.module)) delete frame.module
+        frame.in_app = !location.path.startsWith('node_modules/')
+        continue
+      }
+
+      frame.filename = '<external>'
+      frame.in_app = false
+      for (const key of ['abs_path', 'module', 'pre_context', 'context_line', 'post_context', 'vars'] as const) delete frame[key]
     }
   }
 }

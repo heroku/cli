@@ -1,9 +1,11 @@
-import type {ErrorEvent, EventHint} from '@sentry/node'
+import type {ErrorEvent, EventHint, StackFrame} from '@sentry/node'
 
+import {defaultStackParser} from '@sentry/node'
 import {expect} from 'chai'
 import sinon from 'sinon'
 
 import {buildSentryOptions} from '../../../src/lib/analytics-telemetry/sentry-client.js'
+import {CLI_ROOT} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
@@ -14,10 +16,15 @@ const FAKE_BEARER = ['abc123', 'def456', 'ghi789'].join('')
 const FAKE_PG_PASSWORD = ['hunter', '2', 'password'].join('')
 const FAKE_QUERY_TOKEN = ['query', 'secret', 'value'].join('')
 
-function scrub(event: Partial<ErrorEvent>, hint: EventHint = {}): ErrorEvent {
-  const {beforeSend} = buildSentryOptions()
+function scrub(event: Partial<ErrorEvent>, hint: EventHint = {}, cliRoot?: string): ErrorEvent {
+  const {beforeSend} = buildSentryOptions(undefined, cliRoot)
   const result = beforeSend!(event as ErrorEvent, hint) as ErrorEvent
   return result
+}
+
+/** Frames as the SDK's parser makes them from V8 stack lines (`at ...`). */
+function parsedFrames(...lines: string[]): StackFrame[] {
+  return defaultStackParser(['Error: boom', ...lines.map(line => `    at ${line}`)].join('\n'))
 }
 
 function errorEvent(message: string, extra: Partial<ErrorEvent> = {}): ErrorEvent {
@@ -109,43 +116,132 @@ describe('sentry options', function () {
       expect(JSON.stringify(event)).to.not.include('janes-laptop')
     })
 
-    it('replaces the home directory in stack frames and messages', function () {
-      const path = '/Users/jane/.local/share/heroku/client/lib/run.js'
+    it('makes the CLI\'s frames relative to its install root, and replaces the home directory in messages', function () {
       const event = scrub({
         exception: {
           values: [{
-            stacktrace: {frames: [{abs_path: path, filename: path, module: 'run'}]},
+            stacktrace: {frames: parsedFrames('run (file:///Users/jane/.local/share/heroku/client/lib/run.js:1:2)')},
             type: 'Error',
             value: 'EACCES: permission denied, open \'/home/jane/.netrc\'',
           }],
         },
         message: String.raw`open C:\Users\jane\_netrc failed`,
-      } as Partial<ErrorEvent>)
+      } as Partial<ErrorEvent>, {}, '/Users/jane/.local/share/heroku/client')
       const frame = event.exception!.values![0].stacktrace!.frames![0]
-      expect(frame.filename).to.equal('~/.local/share/heroku/client/lib/run.js')
-      expect(frame.abs_path).to.equal('~/.local/share/heroku/client/lib/run.js')
+      expect(frame).to.deep.include({filename: 'lib/run.js', in_app: true, module: 'run'})
       expect(event.exception!.values![0].value).to.equal('EACCES: permission denied, open \'~/.netrc\'')
       expect(event.message).to.equal(String.raw`open ~\_netrc failed`)
       expect(JSON.stringify(event)).to.not.include('jane')
     })
 
     it('replaces a Windows profile with a space in its name and other Windows paths', function () {
-      const path = String.raw`C:\Users\jane doe\AppData\Local\heroku\client\lib\run.js`
       const event = scrub({
         exception: {
           values: [{
-            stacktrace: {frames: [{abs_path: path, filename: path}]},
+            stacktrace: {frames: parsedFrames(String.raw`C:\Users\jane doe\AppData\Local\heroku\client\lib\run.js:1:2`)},
             type: 'Error',
             value: String.raw`ENOENT: no such file or directory, open '\\fileserver\home\jane\_netrc'`,
           }],
         },
         message: String.raw`open \\wsl$\Ubuntu\home\jane\.netrc failed`,
-      } as Partial<ErrorEvent>)
+      } as Partial<ErrorEvent>, {}, String.raw`C:\Users\jane doe\AppData\Local\heroku\client`)
       const frame = event.exception!.values![0].stacktrace!.frames![0]
-      expect(frame.abs_path).to.equal(String.raw`~\AppData\Local\heroku\client\lib\run.js`)
+      expect(frame.filename).to.equal('lib/run.js')
+      // The SDK derives the module of a path with backslashes from the whole path.
+      expect(frame).to.not.have.property('module')
       expect(event.exception!.values![0].value).to.equal(String.raw`ENOENT: no such file or directory, open '<unc>'`)
       expect(event.message).to.equal(String.raw`open ~\.netrc failed`)
       expect(JSON.stringify(event)).to.not.match(/jane|fileserver/)
+    })
+
+    // Every frame here comes from the SDK's own stack parser, so an SDK
+    // upgrade that changes how it writes frame paths fails these tests instead
+    // of quietly turning the CLI's frames into <external>.
+    describe('stack frames', function () {
+      const ROOT = '/Users/jane/.local/share/heroku/client/11.15.0'
+
+      function scrubFrames(frames: StackFrame[], cliRoot = ROOT): StackFrame[] {
+        const event = scrub({
+          exception: {values: [{stacktrace: {frames}, type: 'Error', value: 'boom'}]},
+        } as Partial<ErrorEvent>, {}, cliRoot)
+        return event.exception!.values![0].stacktrace!.frames!
+      }
+
+      it('keeps the CLI\'s frames from a real stack', function () {
+        const frames = scrubFrames(defaultStackParser(new Error('boom').stack!), CLI_ROOT)
+        const files = frames.map(frame => frame.filename)
+        expect(files).to.include('test/unit/analytics-telemetry/sentry-scrubbing.unit.test.ts')
+        expect(files.some(file => file?.startsWith('node_modules/mocha/')), 'mocha frames kept, relative').to.be.true
+        expect(JSON.stringify(frames)).to.not.include(CLI_ROOT.replaceAll('\\', '/'))
+      })
+
+      it('uses the CLI\'s real install root by default', function () {
+        const event = scrub({
+          exception: {values: [{stacktrace: {frames: defaultStackParser(new Error('boom').stack!)}, type: 'Error', value: 'boom'}]},
+        } as Partial<ErrorEvent>)
+        const files = event.exception!.values![0].stacktrace!.frames!.map(frame => frame.filename)
+        expect(files).to.include('test/unit/analytics-telemetry/sentry-scrubbing.unit.test.ts')
+      })
+
+      it('marks the CLI\'s own code as in-app and its dependencies as not', function () {
+        const [dependency, own] = scrubFrames(parsedFrames(
+          `Run.run (file://${ROOT}/dist/commands/apps/info.js:1:2)`,
+          `Config.runCommand (file://${ROOT}/node_modules/@oclif/core/lib/config/config.js:3:4)`,
+        ))
+        expect(own).to.deep.include({filename: 'dist/commands/apps/info.js', in_app: true})
+        expect(dependency).to.deep.include({
+          filename: 'node_modules/@oclif/core/lib/config/config.js', in_app: false, module: '@oclif.core.lib.config:config',
+        })
+      })
+
+      it('recognizes the CLI\'s frames in a stack the CLI already scrubbed', function () {
+        sinon.restore()
+        onMachine({homedir: '/Users/jane'})
+        const [frame] = scrubFrames(parsedFrames('x (file://~/.local/share/heroku/client/11.15.0/dist/x.js:1:2)'))
+        expect(frame).to.deep.include({filename: 'dist/x.js', in_app: true})
+      })
+
+      it('recognizes them on Windows: file URLs, backslashes, a scrubbed stack and any case', function () {
+        sinon.restore()
+        onMachine({homedir: String.raw`C:\Users\jane`, platform: 'win32'})
+        const frames = scrubFrames(parsedFrames(
+          'Run.run (file:///C:/Users/jane/AppData/Local/heroku/client/11.15.0/dist/a.js:1:2)',
+          String.raw`C:\Users\jane\AppData\Local\heroku\client\11.15.0\dist\b.js:3:4`,
+          // file:///C:/Users/jane/... as the CLI scrubbed it.
+          'file:///~/AppData/Local/heroku/client/11.15.0/dist/c.js:5:6',
+          'file:///c:/users/JANE/appdata/local/heroku/client/11.15.0/dist/d.js:7:8',
+          'file:///D:/work/jane-plugin/lib/e.js:9:10',
+        ), String.raw`C:\Users\jane\AppData\Local\heroku\client\11.15.0`)
+        // The SDK lists frames oldest first.
+        expect(frames.map(frame => frame.filename)).to.deep.equal(['<external>', 'dist/d.js', 'dist/c.js', 'dist/b.js', 'dist/a.js'])
+        expect(JSON.stringify(frames)).to.not.include('jane')
+      })
+
+      it('replaces a frame outside the CLI and drops its path, module and source lines', function () {
+        const [parsed] = parsedFrames('MyCommand.run (file:///Users/jane/code/my-plugin/lib/x.js:3:5)')
+        // Source lines are added after parsing, by the SDK's context lines
+        // integration, which reads the file. Its parser doesn't set abs_path.
+        const frame = {
+          ...parsed, abs_path: parsed.filename, context_line: 'const vault = "/Users/jane/vault"', post_context: ['b'], pre_context: ['a'],
+        }
+        expect(scrubFrames([frame])).to.deep.equal([{
+          colno: 5, filename: '<external>', function: 'MyCommand.run', in_app: false, lineno: 3,
+        }])
+      })
+
+      it('replaces a frame whose path only starts like the root', function () {
+        const [frame] = scrubFrames(parsedFrames(`x (file://${ROOT}-old/dist/x.js:1:2)`))
+        expect(frame.filename).to.equal('<external>')
+      })
+
+      it('leaves Node\'s own frames and frames with no path as they are', function () {
+        const lines = ['process.processTicksAndRejections (node:internal/process/task_queues:105:5)', 'new Promise (<anonymous>)']
+        // The SDK leaves lineno and colno as undefined keys on a frame with no position.
+        const fields = (frames: StackFrame[]) => frames.map(({filename, function: fn, in_app: inApp, module}) => ({
+          filename, fn, inApp, module,
+        }))
+        expect(fields(scrubFrames(parsedFrames(...lines)))).to.deep.equal(fields(parsedFrames(...lines)))
+      })
     })
 
     it('scrubs an email address in the domain the user belongs to', function () {

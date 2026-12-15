@@ -250,3 +250,37 @@ export function describeError(error: unknown): string {
   const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
   return scrubErrorText(text)
 }
+
+/** Where a stack frame's file is, as {@link cliFramePath} classifies it. */
+export type FrameLocation = {kind: 'cli', path: string} | {kind: 'external'} | {kind: 'runtime'}
+
+// Backslashes become slashes, a file URL's scheme goes, and so does the slash
+// before a drive letter or `~` that a file URL leaves (`/C:/Users`, `/~/x`).
+function toFramePath(file: string): string {
+  return file.replaceAll('\\', '/').replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:\/|~\/)/i, '')
+}
+
+/**
+ * Where a stack frame's file is: inside the CLI's install root, with its
+ * path relative to the root (`dist/commands/apps/info.js`,
+ * `node_modules/@oclif/core/lib/main.js`); somewhere else, such as a plugin
+ * the user installed or linked; or Node itself (`node:internal/...`) or a
+ * name with no directory (`<anonymous>`). A path outside the root can name
+ * the user, and a path inside it is the same on every machine.
+ *
+ * The CLI's own errors had their stacks scrubbed before they reached the
+ * worker, so the root is matched in its scrubbed form (`~/...`) too. Case is
+ * ignored, as Windows does.
+ */
+export function cliFramePath(file: string, cliRoot: string): FrameLocation {
+  if (file.startsWith('node:') || !/[/\\]/.test(file)) return {kind: 'runtime'}
+
+  const framePath = toFramePath(file)
+  const lower = framePath.toLowerCase()
+  for (const root of new Set([cliRoot, redactLocalDetails(cliRoot)])) {
+    const prefix = `${toFramePath(root).replace(/\/+$/, '')}/`.toLowerCase()
+    if (prefix.length > 1 && lower.startsWith(prefix)) return {kind: 'cli', path: framePath.slice(prefix.length)}
+  }
+
+  return {kind: 'external'}
+}
