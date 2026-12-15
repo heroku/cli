@@ -18,6 +18,10 @@
 // then the timed runs are summarized. The first run includes one-time costs,
 // such as Defender scanning files it hasn't seen, so compare medians.
 //
+// The on and off runs of an iteration form a pair, so what telemetry adds is
+// the median of the paired differences, with a 95% interval (see
+// timing-stats.mjs).
+//
 // After a run with telemetry on, the script waits for that run's telemetry
 // workers to exit before the next run, so a lingering worker doesn't slow
 // the next one. It reports how long the workers outlived the CLI.
@@ -45,6 +49,8 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {parseArgs, promisify} from 'node:util'
 
+import {median, pairedSummary, percentile} from './timing-stats.mjs'
+
 // The environment each cell runs with. `base` is the other build, with
 // telemetry off.
 const CELLS = {
@@ -62,24 +68,13 @@ const VERIFY_PATTERNS = {
 }
 
 // Lines a worker logs once it has read and parsed its input: the Herokulytics
-// worker (spawned by prerun) and the OTel worker (postrun or beforeExit).
+// worker (spawned by prerun), the OTel worker (postrun or beforeExit) and the
+// error worker (the finally hook, for a failed or unknown command).
 // runWithDebug collects them with the CLI's own lines.
-const WORKER_READ_INPUT = /Initializing Herokulytics client|Sending telemetry for command/g
+const WORKER_READ_INPUT = /Initializing Herokulytics client|Sending telemetry for command|Sending error to/g
 const HEROKULYTICS_SPAWN = /prerun hook spawning worker/g
 
 const execFileAsync = promisify(execFile)
-
-export function median(values) {
-  return percentile(values, 50)
-}
-
-// Nearest-rank percentile.
-export function percentile(values, p) {
-  if (values.length === 0) return Number.NaN
-  const sorted = [...values].sort((a, b) => a - b)
-  const rank = Math.max(1, Math.ceil((p / 100) * sorted.length))
-  return sorted[rank - 1]
-}
 
 function parseOptions(argv) {
   const {positionals, values} = parseArgs({
@@ -89,6 +84,7 @@ function parseOptions(argv) {
       'base-entry': {type: 'string'},
       'base-label': {type: 'string'},
       entry: {type: 'string'},
+      'expect-exit': {default: '0', type: 'string'},
       json: {type: 'string'},
       label: {type: 'string'},
       node: {type: 'string'},
@@ -119,6 +115,8 @@ function parseOptions(argv) {
     baseEntry: baseEntry ? path.resolve(baseEntry) : undefined,
     baseLabel: values['base-label'] ?? 'base',
     entry: path.resolve(entry),
+    // The exit code a run must end with: 127 for an unknown command.
+    expectExit: toCount('expect-exit', 0),
     json: values.json,
     label: values.label ?? path.basename(process.cwd()),
     // A packaged CLI runs on its bundled Node (bin/node or bin/node.exe), and
@@ -186,7 +184,7 @@ function cellEnv(cell, {port, sandbox}, extra = {}) {
 
 // Must stay async: a sync spawn would block this process's event loop, and
 // with it the sink, while the CLI waits on a telemetry send.
-async function runOnce({args, entry, node}, env) {
+async function runOnce({args, entry, expectExit, node}, env) {
   const start = process.hrtime.bigint()
   const child = spawn(node, [entry, ...args], {env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
   let stdout = ''
@@ -206,8 +204,8 @@ async function runOnce({args, entry, node}, env) {
   })
   const ms = Number(process.hrtime.bigint() - start) / 1e6
   await closed
-  if (code !== 0) {
-    throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}\n${stderr}`)
+  if (code !== expectExit) {
+    throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}, not ${expectExit}\n${stderr}`)
   }
 
   return {ms, stderr, stdout}
@@ -249,10 +247,6 @@ function formatMs(ms) {
   return `${Math.round(ms)} ms`
 }
 
-function onOffDelta(results) {
-  return median(results.on.timed) - median(results.off.timed)
-}
-
 // How much slower this build is than the base build, with telemetry off.
 function baseDelta(results) {
   const base = median(results.base.timed)
@@ -264,7 +258,7 @@ function signed(text, n) {
   return `${n >= 0 ? '+' : ''}${text}`
 }
 
-function report(options, {nodeVersion, output, results, sinkRequests, workersPerRun}) {
+function report(options, {cost, nodeVersion, output, results, sinkRequests, workersPerRun}) {
   const lines = [
     `### ${options.label}: \`${path.basename(options.entry)} ${options.args.join(' ')}\``,
     '',
@@ -284,8 +278,16 @@ function report(options, {nodeVersion, output, results, sinkRequests, workersPer
     lines.push(`| ${build} | ${telemetry} | ${formatMs(cold)} | ${formatMs(median(timed))} | ${formatMs(percentile(timed, 90))} | ${formatMs(Math.max(...timed))} | ${sinkRequests[cell]} |`)
   }
 
-  const delta = onOffDelta(results)
-  lines.push('', `**What telemetry adds (on − off median): ${signed(formatMs(delta), delta)}**`, '')
+  const {deltaSd, interval, medianDelta: delta} = cost
+  lines.push(
+    '',
+    `**What telemetry adds (median of the paired on − off differences): ${signed(formatMs(delta), delta)}**`,
+    '',
+    '| Median paired difference | 95% interval | SD of the differences |',
+    '|---|---|---|',
+    `| ${signed(formatMs(delta), delta)} | ${formatMs(interval.lower)} to ${formatMs(interval.upper)} | ${formatMs(deltaSd)} |`,
+    '',
+  )
   if (options.warnDeltaMs !== undefined) {
     const over = delta > options.warnDeltaMs
     lines.push(`${over ? '⚠️ Over' : 'Within'} the ${formatMs(options.warnDeltaMs)} budget for what telemetry may add.`, '')
@@ -312,12 +314,12 @@ function report(options, {nodeVersion, output, results, sinkRequests, workersPer
 }
 
 // GitHub warning annotations for each budget the run went over.
-function budgetWarnings(options, results) {
+function budgetWarnings(options, results, cost) {
   const warnings = []
-  const delta = onOffDelta(results)
+  const {interval, medianDelta: delta} = cost
   if (options.warnDeltaMs !== undefined && delta > options.warnDeltaMs) {
-    warnings.push(`::warning title=Telemetry cost over budget::${options.label}: telemetry adds ${formatMs(delta)} `
-      + `to the median run, over the ${formatMs(options.warnDeltaMs)} budget.`)
+    warnings.push(`::warning title=Telemetry cost over budget::${options.label}, ${options.args.join(' ')}: telemetry adds ${formatMs(delta)} `
+      + `to a run (95% interval ${formatMs(interval.lower)} to ${formatMs(interval.upper)}), over the ${formatMs(options.warnDeltaMs)} budget.`)
   }
 
   if (options.warnSlowerPct !== undefined) {
@@ -338,7 +340,7 @@ function budgetWarnings(options, results) {
 // file, not a pipe: on macOS and Linux a pipe is a socket, and the first
 // worker to exit ends it for every process that shares it, so later workers'
 // lines would be lost.
-async function runWithDebug({args, entry, node}, env, file) {
+async function runWithDebug({args, entry, expectExit, node}, env, file) {
   const workerLog = path.join(env.HEROKU_CACHE_DIR, 'telemetry-worker.log')
   rmSync(workerLog, {force: true})
   const fd = openSync(file, 'w')
@@ -353,7 +355,7 @@ async function runWithDebug({args, entry, node}, env, file) {
     const logged = [...cliStderr.matchAll(/Telemetry worker output goes to (.+?)\r?$/gm)].map(match => match[1])
     const workerLogs = [...new Set(logged.length > 0 ? logged : [workerLog])]
     const stderr = cliStderr + workerLogs.map(log => (existsSync(log) ? readFileSync(log, 'utf8') : '')).join('')
-    if (code !== 0) throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}\n${stderr}`)
+    if (code !== expectExit) throw new Error(`${path.basename(entry)} ${args.join(' ')} exited with ${code ?? signal}, not ${expectExit}\n${stderr}`)
     return stderr
   } finally {
     closeSync(fd)
@@ -431,12 +433,13 @@ async function main() {
 
     const nodeVersion = spawnSync(options.node, ['-p', 'process.version'], {encoding: 'utf8'}).stdout.trim()
 
+    const cost = pairedSummary(results.on.timed, results.off.timed)
     const markdown = report(options, {
-      nodeVersion, output, results, sinkRequests, workersPerRun,
+      cost, nodeVersion, output, results, sinkRequests, workersPerRun,
     })
     console.log(markdown)
     // Report only: GitHub warning annotations, never a failure.
-    for (const warning of budgetWarnings(options, results)) console.log(warning)
+    for (const warning of budgetWarnings(options, results, cost)) console.log(warning)
 
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`)
     if (options.json) {
@@ -446,6 +449,7 @@ async function main() {
         baseEntry: options.baseEntry,
         baseLabel: options.baseEntry ? options.baseLabel : undefined,
         entry: options.entry,
+        expectExit: options.expectExit,
         label: options.label,
         node: options.node,
         nodeVersion,
@@ -453,6 +457,7 @@ async function main() {
         platform: process.platform,
         results,
         sinkRequests,
+        telemetryCost: cost,
         workersPerRun,
       }, null, 2)}\n`)
     }
