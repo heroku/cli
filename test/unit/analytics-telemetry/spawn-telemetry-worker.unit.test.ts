@@ -8,11 +8,11 @@ import os from 'node:os'
 import path from 'node:path'
 import * as sinon from 'sinon'
 
-import {Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {MAX_ENV_PAYLOAD_LENGTH, parseWorkerEnvelope, PAYLOAD_ENV} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {setCacheDir, Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {
-  MAX_WORKER_LOG_BYTES, setWorkerLogDir, spawnTelemetryWorker, WORKER_LOG_FILE,
-} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
+  MAX_ENV_PAYLOAD_LENGTH, parseWorkerEnvelope, PAYLOAD_DIR_ENV, PAYLOAD_DIR_NAME, PAYLOAD_ENV,
+} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {MAX_WORKER_LOG_BYTES, spawnTelemetryWorker, WORKER_LOG_FILE} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 
 const telemetry: Telemetry = {
   _type: 'otel',
@@ -54,7 +54,7 @@ describe('spawnTelemetryWorker', function () {
   afterEach(function () {
     sandbox.restore()
     syncBuiltinESMExports()
-    setWorkerLogDir(undefined)
+    setCacheDir(undefined)
     setAnalyticsDebug(null)
   })
 
@@ -74,7 +74,28 @@ describe('spawnTelemetryWorker', function () {
     expect(child.unref.calledOnce).to.be.true
   })
 
-  it('hands a large envelope over in a temp file named in the arguments', function () {
+  it('hands a large envelope over in a file in the CLI cache directory, named in the arguments', function () {
+    const {spawn} = stubSpawn()
+    const cacheDir = mkdtempSync(path.join(os.tmpdir(), 'worker-cache-test-'))
+    const large = {...telemetry, command: 'x'.repeat(MAX_ENV_PAYLOAD_LENGTH)}
+    try {
+      setCacheDir(cacheDir)
+
+      spawnTelemetryWorker(large)
+
+      const [, args, options] = spawn.firstCall.args as unknown as [string, string[], childProcess.SpawnOptions]
+      const dir = path.join(cacheDir, PAYLOAD_DIR_NAME)
+      expect(args).to.have.length(2)
+      expect(path.dirname(args[1])).to.equal(dir)
+      expect(options.env).to.not.have.property(PAYLOAD_ENV)
+      expect(options.env).to.have.property(PAYLOAD_DIR_ENV, dir)
+      expect(parseWorkerEnvelope(readFileSync(args[1], 'utf8')).payload).to.deep.equal(large)
+    } finally {
+      rmSync(cacheDir, {force: true, recursive: true})
+    }
+  })
+
+  it('hands a large envelope over in the temp directory when the cache directory is not known', function () {
     const {spawn} = stubSpawn()
     const large = {...telemetry, command: 'x'.repeat(MAX_ENV_PAYLOAD_LENGTH)}
 
@@ -82,8 +103,9 @@ describe('spawnTelemetryWorker', function () {
 
     const [, args, options] = spawn.firstCall.args as unknown as [string, string[], childProcess.SpawnOptions]
     expect(args).to.have.length(2)
-    expect(options.env).to.not.have.property(PAYLOAD_ENV)
     try {
+      expect(path.dirname(args[1])).to.equal(os.tmpdir())
+      expect(options.env).to.have.property(PAYLOAD_DIR_ENV, os.tmpdir())
       expect(parseWorkerEnvelope(readFileSync(args[1], 'utf8')).payload).to.deep.equal(large)
     } finally {
       rmSync(args[1], {force: true})
@@ -140,9 +162,9 @@ describe('spawnTelemetryWorker', function () {
       rmSync(path.dirname(logDir), {force: true, recursive: true})
     })
 
-    it('sends worker output to a log file in the log directory, never the terminal', function () {
+    it('sends worker output to a log file in the cache directory, never the terminal', function () {
       const {spawn} = stubSpawn()
-      setWorkerLogDir(logDir)
+      setCacheDir(logDir)
 
       spawnTelemetryWorker(telemetry)
 
@@ -159,7 +181,7 @@ describe('spawnTelemetryWorker', function () {
     it('creates the log readable only by the current user', function () {
       if (process.platform === 'win32') this.skip()
       stubSpawn()
-      setWorkerLogDir(logDir)
+      setCacheDir(logDir)
 
       spawnTelemetryWorker(telemetry)
 
@@ -169,7 +191,7 @@ describe('spawnTelemetryWorker', function () {
     it('makes an existing log readable only by the current user', function () {
       if (process.platform === 'win32') this.skip()
       stubSpawn()
-      setWorkerLogDir(logDir)
+      setCacheDir(logDir)
       mkdirSync(logDir, {recursive: true})
       const file = path.join(logDir, WORKER_LOG_FILE)
       writeFileSync(file, 'old lines\n', {mode: 0o644})
@@ -182,7 +204,7 @@ describe('spawnTelemetryWorker', function () {
 
     it('starts the log over once it is larger than the limit', function () {
       stubSpawn()
-      setWorkerLogDir(logDir)
+      setCacheDir(logDir)
       mkdirSync(logDir, {recursive: true})
       const file = path.join(logDir, WORKER_LOG_FILE)
 
@@ -195,7 +217,7 @@ describe('spawnTelemetryWorker', function () {
       expect(statSync(file).size, 'large log emptied').to.equal(0)
     })
 
-    it('discards worker output when no log directory is set', function () {
+    it('discards worker output when the cache directory is not known', function () {
       const {spawn} = stubSpawn()
 
       spawnTelemetryWorker(telemetry)
@@ -204,11 +226,11 @@ describe('spawnTelemetryWorker', function () {
     })
   })
 
-  it('discards worker output when heroku:analytics debugging is off, even with a log directory', function () {
+  it('discards worker output when heroku:analytics debugging is off, even with a cache directory', function () {
     const {spawn} = stubSpawn()
     const logDir = mkdtempSync(path.join(os.tmpdir(), 'worker-log-test-'))
     try {
-      setWorkerLogDir(logDir)
+      setCacheDir(logDir)
 
       spawnTelemetryWorker(telemetry)
 

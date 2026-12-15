@@ -18,6 +18,7 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 // Cached values
 let version: string | undefined
 let cachedToken: string | undefined
+let cacheDir: string | undefined
 
 export interface CLIError extends Error {
   _type?: 'error'
@@ -134,6 +135,14 @@ export async function getToken(): Promise<string | undefined> {
 }
 
 /**
+ * The CLI's cache directory, where telemetry workers log and large payloads
+ * are handed over. Undefined until the init hook sets it.
+ */
+export function getCacheDir(): string | undefined {
+  return cacheDir
+}
+
+/**
  * Get CLI version
  */
 export function getVersion(): string {
@@ -158,6 +167,13 @@ export function isTelemetryEnabled(): boolean {
   }
 
   return true
+}
+
+/**
+ * Set the CLI's cache directory (called once, by the init hook)
+ */
+export function setCacheDir(dir: string | undefined): void {
+  cacheDir = dir
 }
 
 /**

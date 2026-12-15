@@ -5,9 +5,11 @@ import {
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
-import {getVersion, telemetryDebug, type WorkerData} from './telemetry-config.js'
+import {
+  getCacheDir, getVersion, telemetryDebug, type WorkerData,
+} from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
-import {handOffPayload, type WorkerEnvelope} from './worker-handoff.js'
+import {handOffPayload, payloadDir, type WorkerEnvelope} from './worker-handoff.js'
 import {toSerializedPayload} from './worker-payload.js'
 
 const __filename = fileURLToPath(import.meta.url)
@@ -20,8 +22,6 @@ export const WORKER_LOG_FILE = 'telemetry-worker.log'
 
 /** The worker log starts over once it is larger than this. */
 export const MAX_WORKER_LOG_BYTES = 1024 * 1024
-
-let workerLogDir: string | undefined
 
 export interface SpawnTelemetryWorkerOptions {
   /** Worker script to run. Tests point this at a stub. */
@@ -40,24 +40,18 @@ export function serializeTelemetryData(data: WorkerData): string {
 }
 
 /**
- * Set the directory workers log to when heroku:analytics debugging is on
- * (the CLI's cache directory). Without one, a worker's output is discarded.
- */
-export function setWorkerLogDir(dir: string | undefined): void {
-  workerLogDir = dir
-}
-
-/**
- * When heroku:analytics debugging is on, open the worker log for appending,
- * so workers' output survives the CLI exiting. Workers never write to the
+ * When heroku:analytics debugging is on, open the worker log in the CLI's
+ * cache directory for appending, so workers' output survives the CLI exiting.
+ * Without a cache directory, a worker's output is discarded. Workers never write to the
  * CLI's stderr: one that outlives the CLI would print over the user's prompt.
  * Only the current user can read the log; it starts over past 1 MB.
  */
 function openWorkerLog(): number | undefined {
-  if (!telemetryDebug.enabled || !workerLogDir) return undefined
+  const logDir = getCacheDir()
+  if (!telemetryDebug.enabled || !logDir) return undefined
   try {
-    mkdirSync(workerLogDir, {recursive: true})
-    const file = path.join(workerLogDir, WORKER_LOG_FILE)
+    mkdirSync(logDir, {recursive: true})
+    const file = path.join(logDir, WORKER_LOG_FILE)
     let flags = 'a'
     try {
       if (statSync(file).size > MAX_WORKER_LOG_BYTES) flags = 'w'
@@ -85,8 +79,8 @@ function openWorkerLog(): number | undefined {
 /**
  * Spawn the telemetry worker in the background.
  *
- * The payload is handed over in the worker's environment, or in a temp file
- * when it is large, so it is delivered when spawn() returns and the CLI never
+ * The payload is handed over in the worker's environment, or in a file in the
+ * CLI's cache directory when it is large, so it is delivered when spawn() returns and the CLI never
  * waits on the worker. (A stdin pipe made the CLI wait on Windows until the
  * worker had started and read it.)
  */
@@ -101,7 +95,7 @@ export function spawnTelemetryWorker(data: WorkerData, options: SpawnTelemetryWo
   try {
     // Serialize before spawning so a payload that cannot be serialized never
     // starts a worker.
-    const {args, env} = handOffPayload(serializeTelemetryData(data))
+    const {args, env} = handOffPayload(serializeTelemetryData(data), process.env, payloadDir(getCacheDir()))
     payloadFile = args[0]
     logFd = openWorkerLog()
     const stdio: StdioOptions = ['ignore', logFd ?? 'ignore', logFd ?? 'ignore']

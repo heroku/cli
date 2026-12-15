@@ -115,7 +115,7 @@ describe('telemetry worker hand-off', function () {
 
   const cases = [
     {data: telemetry, name: 'in the environment'},
-    {data: {...telemetry, command: 'x'.repeat(MAX_ENV_PAYLOAD_LENGTH)}, name: 'in a temp file'},
+    {data: {...telemetry, command: 'x'.repeat(MAX_ENV_PAYLOAD_LENGTH)}, name: 'in a file'},
   ]
   for (const {data, name} of cases) {
     it(`does not wait for a slow worker to read a payload handed over ${name}`, async function () {

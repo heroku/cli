@@ -10,7 +10,9 @@
 import {
   CLI_ROOT, CLIError, setVersion, TelemetryData, telemetryDebug,
 } from './telemetry-config.js'
-import {parseWorkerEnvelope, readWorkerInput, sweepStalePayloadFiles} from './worker-handoff.js'
+import {
+  parseWorkerEnvelope, PAYLOAD_DIR_ENV, readWorkerInput, sweepStalePayloadFiles,
+} from './worker-handoff.js'
 
 // Maximum lifetime of the worker, so it never lingers on a slow network or
 // any other failure. Sends normally finish well within it.
@@ -23,8 +25,10 @@ setTimeout(() => {
 
 async function main(): Promise<void> {
   const input = readWorkerInput()
-  // Payload files exist only for large payloads; clean up any a worker left.
-  if (process.argv[2]) sweepStalePayloadFiles()
+  // Delete payload files that workers which died before reading them left.
+  // Every worker sweeps, since the directory is the CLI's own and small.
+  const payloadDir = process.env[PAYLOAD_DIR_ENV]
+  if (payloadDir) sweepStalePayloadFiles(payloadDir)
   if (input === undefined) throw new Error('No telemetry payload')
 
   const envelope = parseWorkerEnvelope(input)

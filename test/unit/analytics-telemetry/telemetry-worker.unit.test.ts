@@ -1,7 +1,7 @@
 import {expect} from 'chai'
 import {spawn} from 'node:child_process'
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs'
 import http from 'node:http'
 import {type AddressInfo} from 'node:net'
@@ -10,7 +10,7 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 import {
-  handOffPayload, MAX_ENV_PAYLOAD_LENGTH, type WorkerEnvelope,
+  handOffPayload, MAX_ENV_PAYLOAD_LENGTH, payloadDir, STALE_PAYLOAD_FILE_MS, type WorkerEnvelope,
 } from '../../../src/lib/analytics-telemetry/worker-handoff.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -109,7 +109,7 @@ describe('telemetry worker', function () {
   })
 
   it('sends Herokulytics for the CLI, not for @oclif/core, from a payload in the environment', async function () {
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, tmpDir)
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
     expect(await runWorker(args, env)).to.equal(0)
 
@@ -121,9 +121,9 @@ describe('telemetry worker', function () {
     expect(sink.events[0].properties).to.not.have.property('argv')
   })
 
-  it('sends from a payload in a temp file and deletes the file', async function () {
+  it('sends from a payload in a file in the cache directory and deletes the file', async function () {
     const id = 'x'.repeat(MAX_ENV_PAYLOAD_LENGTH)
-    const {args, env} = handOffPayload(herokulyticsEnvelope(id), workerEnv, tmpDir)
+    const {args, env} = handOffPayload(herokulyticsEnvelope(id), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
     expect(args, 'payload handed over in a file').to.have.length(1)
 
     expect(await runWorker(args, env)).to.equal(0)
@@ -133,8 +133,26 @@ describe('telemetry worker', function () {
     expect(sink.events[0].event).to.equal(id)
   })
 
+  it('deletes payload files that dead workers left, even when its own payload came in the environment', async function () {
+    const dir = payloadDir(workerEnv.HEROKU_CACHE_DIR)
+    mkdirSync(dir, {recursive: true})
+    const stale = path.join(dir, 'heroku-telemetry-stale.json')
+    const fresh = path.join(dir, 'heroku-telemetry-fresh.json')
+    for (const file of [stale, fresh]) writeFileSync(file, '{}')
+    const old = new Date(Date.now() - STALE_PAYLOAD_FILE_MS - 60_000)
+    utimesSync(stale, old, old)
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, dir)
+    expect(args, 'payload handed over in the environment').to.deep.equal([])
+
+    expect(await runWorker(args, env)).to.equal(0)
+
+    expect(existsSync(stale), 'stale file deleted').to.be.false
+    expect(existsSync(fresh), 'fresh file kept').to.be.true
+    expect(sink.events).to.have.length(1)
+  })
+
   it('honors the HEROKU_SKIP_ANALYTICS opt-out', async function () {
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), {...workerEnv, HEROKU_SKIP_ANALYTICS: '1'}, tmpDir)
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), {...workerEnv, HEROKU_SKIP_ANALYTICS: '1'}, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
     expect(await runWorker(args, env)).to.equal(0)
 
@@ -143,7 +161,7 @@ describe('telemetry worker', function () {
 
   it('honors the skipAnalytics setting in the CLI config', async function () {
     writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({install: INSTALL_ID, schema: 1, skipAnalytics: true}))
-    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, tmpDir)
+    const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info'), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
 
     expect(await runWorker(args, env)).to.equal(0)
 

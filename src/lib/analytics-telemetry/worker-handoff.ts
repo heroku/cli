@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto'
 import {
-  readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,8 +10,10 @@ import type {SerializedWorkerData} from './worker-payload.js'
 /**
  * How the CLI hands a telemetry payload to its worker.
  *
- * The payload goes in an environment variable, or in a temp file when it is
- * too large for one. Either way it is handed over before spawn() returns, so
+ * The payload goes in an environment variable, or in a file when it is too
+ * large for one. The file goes in the CLI's cache directory, which only the
+ * user can read (the OS temp directory is shared by every user on Linux), or
+ * in the temp directory when the cache directory isn't known. Either way it is handed over before spawn() returns, so
  * the CLI never waits on the worker. (Writing it to the worker's stdin made
  * the CLI wait on Windows until the worker had read the pipe, which it only
  * did after starting Node and loading its imports.)
@@ -20,9 +22,15 @@ import type {SerializedWorkerData} from './worker-payload.js'
 /** Environment variable that carries the payload to the worker. */
 export const PAYLOAD_ENV = 'HEROKU_TELEMETRY_PAYLOAD'
 
+/** Environment variable that tells the worker which directory payload files are in. */
+export const PAYLOAD_DIR_ENV = 'HEROKU_TELEMETRY_PAYLOAD_DIR'
+
+/** Directory, in the CLI's cache directory, for payload files. */
+export const PAYLOAD_DIR_NAME = 'telemetry-payloads'
+
 /**
  * Largest payload sent in the environment, in characters. Windows limits one
- * variable to 32,767 characters; anything larger goes in a temp file.
+ * variable to 32,767 characters; anything larger goes in a file.
  */
 export const MAX_ENV_PAYLOAD_LENGTH = 24 * 1024
 
@@ -60,38 +68,48 @@ export interface WorkerHandoff {
   env: NodeJS.ProcessEnv
 }
 
-function isPayloadFile(file: string, tmpDir: string): boolean {
+function isPayloadFile(file: string, dir: string): boolean {
   const name = path.basename(file)
-  return path.resolve(path.dirname(file)) === path.resolve(tmpDir) && name.startsWith(PAYLOAD_FILE_PREFIX) && name.endsWith(PAYLOAD_FILE_SUFFIX)
+  return path.resolve(path.dirname(file)) === path.resolve(dir) && name.startsWith(PAYLOAD_FILE_PREFIX) && name.endsWith(PAYLOAD_FILE_SUFFIX)
+}
+
+/**
+ * The directory for payload files: one in the CLI's cache directory, or the
+ * OS temp directory when the cache directory isn't known.
+ */
+export function payloadDir(cacheDir: string | undefined): string {
+  return cacheDir ? path.join(cacheDir, PAYLOAD_DIR_NAME) : os.tmpdir()
 }
 
 /**
  * Prepare the worker's arguments and environment for a serialized payload.
- * A payload too large for the environment is written to a new temp file that
- * only the current user can read.
+ * A payload too large for the environment is written to a new file in dir
+ * that only the current user can read. The environment always names dir, so
+ * every worker can sweep it.
  */
-export function handOffPayload(serialized: string, env: NodeJS.ProcessEnv = process.env, tmpDir: string = os.tmpdir()): WorkerHandoff {
+export function handOffPayload(serialized: string, env: NodeJS.ProcessEnv, dir: string): WorkerHandoff {
   const workerEnv = {...env}
   delete workerEnv[PAYLOAD_ENV]
+  workerEnv[PAYLOAD_DIR_ENV] = dir
   if (serialized.length <= MAX_ENV_PAYLOAD_LENGTH) {
     return {args: [], env: {...workerEnv, [PAYLOAD_ENV]: serialized}}
   }
 
-  const file = path.join(tmpDir, `${PAYLOAD_FILE_PREFIX}${randomUUID()}${PAYLOAD_FILE_SUFFIX}`)
+  mkdirSync(dir, {mode: 0o700, recursive: true})
+  const file = path.join(dir, `${PAYLOAD_FILE_PREFIX}${randomUUID()}${PAYLOAD_FILE_SUFFIX}`)
   writeFileSync(file, serialized, {flag: 'wx', mode: 0o600})
   return {args: [file], env: workerEnv}
 }
 
 /**
- * Read the payload in the worker: from the environment, or from the temp file
- * named in its arguments, which it deletes. Ignores a file that isn't a
- * payload file in the temp directory, so it never reads or deletes anything
- * else. Returns undefined when there is no payload.
+ * Read the payload in the worker: from the environment, or from the payload
+ * file named in its arguments, which it deletes. Ignores a file that isn't a
+ * payload file in the directory named in PAYLOAD_DIR_ENV, so it never reads or
+ * deletes anything else. Returns undefined when there is no payload.
  */
 export function readWorkerInput(
   env: NodeJS.ProcessEnv = process.env,
   args: string[] = process.argv.slice(2),
-  tmpDir: string = os.tmpdir(),
 ): string | undefined {
   const fromEnv = env[PAYLOAD_ENV]
   if (fromEnv !== undefined) {
@@ -100,7 +118,8 @@ export function readWorkerInput(
   }
 
   const [file] = args
-  if (!file || !isPayloadFile(file, tmpDir)) return undefined
+  const dir = env[PAYLOAD_DIR_ENV]
+  if (!file || !dir || !isPayloadFile(file, dir)) return undefined
   const payload = readFileSync(file, 'utf8')
   try {
     rmSync(file, {force: true})
@@ -113,20 +132,21 @@ export function readWorkerInput(
 }
 
 /**
- * Delete payload files left by workers that died before reading them. Runs in
- * the worker, after it has read its own payload, so the CLI never pays for it.
+ * Delete payload files in dir left by workers that died before reading them.
+ * Runs in the worker, after it has read its own payload, so the CLI never
+ * pays for it.
  */
-export function sweepStalePayloadFiles(tmpDir: string = os.tmpdir(), now: number = Date.now()): void {
+export function sweepStalePayloadFiles(dir: string, now: number = Date.now()): void {
   let names: string[]
   try {
-    names = readdirSync(tmpDir)
+    names = readdirSync(dir)
   } catch {
     return
   }
 
   for (const name of names) {
-    const file = path.join(tmpDir, name)
-    if (!isPayloadFile(file, tmpDir)) continue
+    const file = path.join(dir, name)
+    if (!isPayloadFile(file, dir)) continue
     try {
       if (now - statSync(file).mtimeMs > STALE_PAYLOAD_FILE_MS) rmSync(file, {force: true})
     } catch {
