@@ -19,10 +19,15 @@ const intervalWidth = ({lower, upper}: {lower: number, upper: number}) => upper 
 
 describe('timing stats', function () {
   describe('percentile and median', function () {
-    it('uses the nearest rank', function () {
+    it('uses the nearest rank for percentiles', function () {
       expect(percentile([5, 1, 4, 2, 3], 50)).to.equal(3)
       expect(percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 90)).to.equal(9)
-      expect(median([4, 1, 3, 2])).to.equal(2)
+    })
+
+    it('averages the two middle values for an even count', function () {
+      expect(median([5, 1, 4, 2, 3])).to.equal(3)
+      expect(median([4, 1, 3, 2])).to.equal(2.5)
+      expect(median([80, 10, 40, 90, 20, 30, 70, 60, 100, 50])).to.equal(55)
       expect(median([])).to.be.NaN
     })
   })

@@ -13,8 +13,12 @@ export function percentile(values, p) {
   return sorted[rank - 1]
 }
 
+// With an even count, the mean of the two middle values.
 export function median(values) {
-  return percentile(values, 50)
+  if (values.length === 0) return Number.NaN
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
 export function standardDeviation(values) {
@@ -46,6 +50,11 @@ function binomialHalfCdf(n, k) {
 // probability 1/2). With 10 values it's the 2nd to 9th (97.9%); with 15, the
 // 4th to 12th (96.5%). With fewer than 6 values no k reaches 95%, so it's the
 // whole range and `confidence` says what that covers.
+//
+// The coverage assumes the values are independent. Timings in CI aren't
+// quite: a slow stretch on the runner, such as Defender scanning, can span
+// several iterations. Real coverage can then be lower, so the report calls
+// the figure nominal.
 export function medianInterval(values, {confidence = 0.95} = {}) {
   const n = values.length
   if (n === 0) return {confidence: Number.NaN, lower: Number.NaN, upper: Number.NaN}

@@ -288,7 +288,7 @@ function report(options, {cost, nodeVersion, output, results, sinkRequests, work
     '',
     `**What telemetry adds (median of the paired on − off differences): ${signed(formatMs(delta), delta)}**`,
     '',
-    `| Median paired difference | ${(interval.confidence * 100).toFixed(1)}% interval for it | SD of the differences |`,
+    `| Median paired difference | Nominal ${(interval.confidence * 100).toFixed(1)}% interval for it | SD of the differences |`,
     '|---|---|---|',
     `| ${signed(formatMs(delta), delta)} | ${formatMs(interval.lower)} to ${formatMs(interval.upper)} | ${formatMs(deltaSd)} |`,
     '',
@@ -324,7 +324,7 @@ function budgetWarnings(options, results, cost) {
   const {interval, medianDelta: delta} = cost
   if (options.warnDeltaMs !== undefined && delta > options.warnDeltaMs) {
     warnings.push(`::warning title=Telemetry cost over budget::${options.label}, ${options.args.join(' ')}: telemetry adds ${formatMs(delta)} `
-      + `to a run (${(interval.confidence * 100).toFixed(1)}% interval ${formatMs(interval.lower)} to ${formatMs(interval.upper)}), over the ${formatMs(options.warnDeltaMs)} budget.`)
+      + `to a run (nominal ${(interval.confidence * 100).toFixed(1)}% interval ${formatMs(interval.lower)} to ${formatMs(interval.upper)}), over the ${formatMs(options.warnDeltaMs)} budget.`)
   }
 
   if (options.warnSlowerPct !== undefined) {
