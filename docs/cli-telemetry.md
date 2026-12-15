@@ -23,11 +23,10 @@ The CLI doesn't send your command's arguments or flag values. An error message c
 
 ## Turning telemetry off
 
-Any of these turns off all three kinds of telemetry:
+Either of these turns off all three kinds of telemetry:
 
 - Set `DISABLE_TELEMETRY` to `1`, `true` or `yes` (any case).
 - Set `DO_NOT_TRACK` to `1`, `true` or `yes`, the [cross-tool convention](https://consoledonottrack.com/).
-- On Windows, `ENABLE_WINDOWS_TELEMETRY` set to `false`, `0` or `no` still turns it off. Earlier versions of the CLI didn't send telemetry on Windows unless this variable was `true`.
 
 | Shell | For this session | For good |
 | --- | --- | --- |

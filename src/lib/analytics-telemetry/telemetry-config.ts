@@ -146,9 +146,6 @@ export function getTelemetryDisabledReason(): null | string {
     }
   }
 
-  const windowsReason = windowsOptOutReason()
-  if (windowsReason) return windowsReason
-
   if (process.env.IS_HEROKU_TEST_ENV === 'true') {
     return 'IS_HEROKU_TEST_ENV=true'
   }
@@ -221,27 +218,6 @@ export function herokulyticsConfigFields(config: Interfaces.Config): Herokulytic
  */
 export function getVersion(): string {
   return version || 'unknown'
-}
-
-/** Values of ENABLE_WINDOWS_TELEMETRY that still turn telemetry off on Windows. */
-const WINDOWS_OPT_OUT_VALUES = new Set(['0', 'false', 'no'])
-
-/**
- * Telemetry used to be off on Windows unless ENABLE_WINDOWS_TELEMETRY was
- * `true`. It's on by default now, but a user who set the variable to `false`,
- * `0` or `no` asked for it off, so on Windows those values still turn it off.
- * Any other value is ignored.
- */
-function windowsOptOutReason(): string | undefined {
-  const value = process.env.ENABLE_WINDOWS_TELEMETRY
-  if (process.platform !== 'win32' || value === undefined) return
-
-  if (WINDOWS_OPT_OUT_VALUES.has(value.trim().toLowerCase())) return `ENABLE_WINDOWS_TELEMETRY=${value}`
-
-  if (!loggedIgnoredOptOuts.has(`ENABLE_WINDOWS_TELEMETRY=${value}`)) {
-    loggedIgnoredOptOuts.add(`ENABLE_WINDOWS_TELEMETRY=${value}`)
-    telemetryDebug('Ignoring ENABLE_WINDOWS_TELEMETRY=%s: telemetry is on by default on Windows; use DISABLE_TELEMETRY=1 to turn it off', value)
-  }
 }
 
 /**
