@@ -1,19 +1,13 @@
-import type {Account} from '@heroku/types/3.sdk'
+import type {AccountFeature, AppFeature} from '@heroku/types/3.sdk'
 
 import {Command, flags} from '@heroku-cli/command'
-import * as Heroku from '@heroku-cli/schema'
 import {color, hux} from '@heroku/heroku-cli-util'
-import {accountExtensions} from '@heroku/sdk/extensions/platform'
+import {experimentalFeatureExtensions} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
 
 import {warnDelinquency} from '../../lib/delinquency.js'
+import {toLegacyApiError} from '../../lib/labs-errors.js'
 import {createSDK} from '../../lib/sdk.js'
-
-interface Features {
-  app?: Heroku.AppFeature | null,
-  currentUser: Account,
-  user: Heroku.AccountFeature,
-}
 
 export default class LabsIndex extends Command {
   static description = 'list experimental features'
@@ -26,54 +20,41 @@ export default class LabsIndex extends Command {
 
   async run() {
     const {flags} = await this.parse(LabsIndex)
-    const {platform} = createSDK(this.heroku, {extensions: [accountExtensions]})
-    const [{account: currentUser, delinquency}, userResponse, appResponse] = await Promise.all([
-      platform.account.getWithDelinquency(),
-      this.heroku.get<Heroku.AccountFeature>('/account/features'),
-      (flags.app ? this.heroku.get<Heroku.AppFeature>(`/apps/${flags.app}/features`) : null),
-    ])
+    const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions]})
 
-    warnDelinquency(this, 'account', delinquency)
-
-    let app = null
-    const user = userResponse.body
-
-    const features: Features = {
-      currentUser,
-      user,
+    // JSON keeps the raw API arrays in API order; human output is filtered and sorted by the SDK.
+    let listing
+    try {
+      listing = await platform.experimentalFeature.list({
+        appIdentity: flags.app,
+        includeDelinquency: true,
+        raw: flags.json,
+      })
+    } catch (error) {
+      throw toLegacyApiError(error)
     }
 
-    // makes sure app isn't added to json object if null
-    // eslint-disable-next-line unicorn/no-negated-condition
-    if (appResponse !== null) {
-      app = appResponse?.body
-      features.app = app
-    } else {
-      features.app = app
-    }
+    const {appFeatures, currentUser, delinquency, userFeatures} = listing
+    warnDelinquency(this, 'account', delinquency ?? null)
 
-    // general features are managed via `features` not `labs`
-    features.user = features.user.filter((f: Record<string, string>) => f.state !== 'general')
-    if (features.app) features.app = features.app.filter((f: Record<string, string>) => f.state !== 'general')
     if (flags.json) {
-      printJSON({app, user})
+      // app is always present in the JSON object; null when no app was given.
+      printJSON({app: appFeatures ?? null, user: userFeatures})
     } else {
-      this.log(hux.styledHeader(`User Features ${color.user(features.currentUser.email!)}`))
-      printFeatures(features.user)
-      if (features.app) {
+      this.log(hux.styledHeader(`User Features ${color.user(currentUser.email!)}`))
+      printFeatures(userFeatures)
+      if (appFeatures) {
         ux.stdout()
         this.log(hux.styledHeader(`App Features ${color.app(flags.app!)}`))
-        printFeatures(features.app)
+        printFeatures(appFeatures)
       }
     }
   }
 }
 
-function printFeatures(features: Heroku.AccountFeature | Heroku.AppFeature) {
-  const groupedFeatures = features.sort((a: Heroku.AccountFeature | Heroku.AppFeature, b: Heroku.AccountFeature | Heroku.AppFeature) =>
-    (a.name || '').localeCompare(b.name || ''))
-  const longest = Math.max(...groupedFeatures.map((f: Heroku.AccountFeature | Heroku.AppFeature) => (f.name || '').length))
-  for (const f of groupedFeatures) {
+function printFeatures(features: AccountFeature[] | AppFeature[]) {
+  const longest = Math.max(...features.map((f: AccountFeature | AppFeature) => (f.name || '').length))
+  for (const f of features) {
     let line = `${f.enabled ? '[+]' : '[ ]'} ${f.name?.padEnd(longest) ?? ''}`
     if (f.enabled) line = color.success(line)
     line = `${line}  ${f.description}`
@@ -81,6 +62,6 @@ function printFeatures(features: Heroku.AccountFeature | Heroku.AppFeature) {
   }
 }
 
-function printJSON(features: Heroku.Account | Heroku.AccountFeature | Heroku.AppFeature) {
+function printJSON(features: {app: AppFeature[] | null, user: AccountFeature[]}) {
   ux.stdout(JSON.stringify(features, null, 2))
 }

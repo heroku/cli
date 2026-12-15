@@ -28,3 +28,4 @@ tpsRecordRelease_response.txt
 
 # CLAUDE
 .agents/artifacts
+.migration-validation

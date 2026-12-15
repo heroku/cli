@@ -151,6 +151,12 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 
 - `keys:remove`'s "key not found" error is now plain text. Previously the key argument and the list of existing keys' comments were colorized (`color.failure`, `color.info`); the SDK's `removeByComment` throws a plain, uncolored `Error` instead. The message wording itself (`SSH Key <key> not found.\nFound keys: <list>.`) and the "No SSH keys on account" error are unchanged.
 
+## Labs commands
+
+- `labs:enable` and `labs:disable` now resolve the feature and then start the spinner before the change is sent. Previously the change was sent first and the account warning could appear after it. A failed account label lookup no longer stops the change: a warning is printed, the spinner uses the label `your account`, and the change is still applied. Previously that failure surfaced as an error after the change had already started. Successful output is unchanged apart from the `your account` label in that failure case.
+- `labs:enable` and `labs:disable` no longer send the change when the spinner preparation fails. A failure or Ctrl-C during that preparation now stops the command before the change is sent, where previously the change could still be applied.
+- `labs:disable` has no TLS-confirmation prompt. This is an approved plan delta (choice 1A, `W-23388743-labs-sdk-migration-plan.md` G0-A) and does not match the literal ticket confirmation requirement. The unit test asserts that no `--confirm` flag is exposed.
+
 ## Ps commands
 
 - `ps:type` (aliases `ps:resize`, `dyno:resize`) now reads and resizes the dyno formation through `@heroku/sdk` (`platform.formation.list`, `platform.dyno.scale`) and detects shielded spaces via `platform.app.isShielded` instead of raw `this.heroku.*` calls. These requests previously sent no explicit `Accept` header (`application/vnd.heroku+json; version=3`) and now default to `application/vnd.heroku+json; version=3.sdk`; the schemas are byte-identical, so the rendered tables and the Eco cost message are unchanged.
