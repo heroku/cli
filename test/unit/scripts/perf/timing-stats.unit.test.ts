@@ -1,7 +1,7 @@
 import {expect} from 'chai'
 
 import {
-  bootstrapMedianInterval, median, pairedDeltas, pairedSummary, percentile, seededRandom,
+  median, medianInterval, pairedDeltas, pairedSummary, percentile,
 } from '../../../../scripts/perf/timing-stats.mjs'
 
 // 15 paired runs: off runs around offMs, on runs offMs + deltas[i].
@@ -27,17 +27,6 @@ describe('timing stats', function () {
     })
   })
 
-  describe('seededRandom', function () {
-    it('repeats for a seed and stays in [0, 1)', function () {
-      const a = seededRandom(42)
-      const b = seededRandom(42)
-      const values = Array.from({length: 1000}, () => a())
-      expect(values).to.deep.equal(Array.from({length: 1000}, () => b()))
-      expect(values.every(v => v >= 0 && v < 1)).to.equal(true)
-      expect(new Set(values).size).to.be.greaterThan(990)
-    })
-  })
-
   describe('pairedDeltas', function () {
     it('subtracts each off run from the on run of the same iteration', function () {
       expect(pairedDeltas([110, 250, 300], [100, 200, 280])).to.deep.equal([10, 50, 20])
@@ -48,24 +37,30 @@ describe('timing stats', function () {
     })
   })
 
-  describe('bootstrapMedianInterval', function () {
-    it('is a single point for identical values', function () {
-      expect(bootstrapMedianInterval([7, 7, 7, 7], {random: seededRandom(1)})).to.deep.equal({lower: 7, upper: 7})
+  describe('medianInterval', function () {
+    it('uses the order statistics that cover the median with at least 95%', function () {
+      const ten = medianInterval([10, 1, 9, 2, 8, 3, 7, 4, 6, 5])
+      expect(ten).to.include({lower: 2, upper: 9})
+      expect(ten.confidence).to.be.closeTo(0.979, 0.001)
+
+      const fifteen = medianInterval(spread(500, 70))
+      expect(fifteen).to.include({lower: 460, upper: 540})
+      expect(fifteen.confidence).to.be.closeTo(0.965, 0.001)
     })
 
-    it('contains the median and is the same for the same seed', function () {
-      const values = spread(500, 70)
-      const interval = bootstrapMedianInterval(values, {random: seededRandom(3)})
-      expect(interval.lower).to.be.at.most(median(values))
-      expect(interval.upper).to.be.at.least(median(values))
-      expect(interval.lower).to.be.lessThan(interval.upper)
-      expect(bootstrapMedianInterval(values, {random: seededRandom(3)})).to.deep.equal(interval)
+    it('says what the whole range covers when there are too few values for 95%', function () {
+      const five = medianInterval([3, 1, 2, 5, 4])
+      expect(five).to.include({lower: 1, upper: 5})
+      expect(five.confidence).to.be.closeTo(0.9375, 0.0001)
+    })
+
+    it('is a single point for identical values and empty for no values', function () {
+      expect(medianInterval([7, 7, 7, 7, 7, 7])).to.include({lower: 7, upper: 7})
+      expect(medianInterval([]).lower).to.be.NaN
     })
 
     it('is wider for noisier values', function () {
-      const quiet = bootstrapMedianInterval(spread(500, 10), {random: seededRandom(5)})
-      const noisy = bootstrapMedianInterval(spread(500, 200), {random: seededRandom(5)})
-      expect(intervalWidth(noisy)).to.be.greaterThan(intervalWidth(quiet))
+      expect(intervalWidth(medianInterval(spread(500, 200)))).to.be.greaterThan(intervalWidth(medianInterval(spread(500, 10))))
     })
   })
 
@@ -83,12 +78,9 @@ describe('timing stats', function () {
       // The off runs drift upward; the paired differences are all 100 ms.
       const off = [1000, 1200, 1400, 1600, 1800]
       const on = off.map(ms => ms + 100)
-      expect(pairedSummary(on, off)).to.deep.equal({deltaSd: 0, interval: {lower: 100, upper: 100}, medianDelta: 100})
-    })
-
-    it('gives the same interval for the same runs', function () {
-      const input = onOff(runs(1300, spread(250, 120)))
-      expect(pairedSummary(...input).interval).to.deep.equal(pairedSummary(...input).interval)
+      const summary = pairedSummary(on, off)
+      expect(summary).to.include({deltaSd: 0, medianDelta: 100})
+      expect(summary.interval).to.include({lower: 100, upper: 100})
     })
   })
 })

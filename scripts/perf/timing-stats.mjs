@@ -1,9 +1,9 @@
 // Statistics for time-cli-command.mjs's report.
 //
-// Each iteration times the command once with telemetry on and once with it
-// off, so the difference d_i = on_i − off_i of one iteration shares that
-// moment's machine load. What telemetry adds is median(d), reported with a
-// bootstrap 95% interval so a noisy job shows how much the number can move.
+// Each iteration runs every cell once, so the difference d_i = on_i − off_i
+// of one iteration shares that moment's machine load. What telemetry adds is
+// median(d), reported with an interval for that median so a noisy job shows
+// how much the number can move.
 
 // Nearest-rank percentile.
 export function percentile(values, p) {
@@ -23,47 +23,45 @@ export function standardDeviation(values) {
   return Math.sqrt(values.reduce((sum, v) => sum + ((v - mean) ** 2), 0) / (values.length - 1))
 }
 
-// A small seeded generator (Park-Miller), so a test, or a rerun from the
-// JSON output, gets the same interval. state * 48271 stays below 2^53, so the
-// arithmetic is exact.
-export function seededRandom(seed) {
-  const modulus = 2_147_483_647
-  let state = Math.abs(Math.trunc(seed)) % modulus || 1
-  return () => {
-    state = (state * 48_271) % modulus
-    return (state - 1) / (modulus - 1)
-  }
+export function pairedDeltas(a, b) {
+  if (a.length !== b.length) throw new Error(`Paired timings differ in length: ${a.length} and ${b.length}`)
+  return a.map((ms, i) => ms - b[i])
 }
 
-export function pairedDeltas(on, off) {
-  if (on.length !== off.length) throw new Error(`Paired timings differ in length: ${on.length} on, ${off.length} off`)
-  return on.map((ms, i) => ms - off[i])
-}
-
-// Percentile bootstrap interval of the median.
-export function bootstrapMedianInterval(values, {confidence = 0.95, random = Math.random, resamples = 5000} = {}) {
-  if (values.length === 0) return {lower: Number.NaN, upper: Number.NaN}
-  const medians = Array.from({length: resamples})
-  const sample = Array.from({length: values.length})
-  for (let r = 0; r < resamples; r++) {
-    for (let i = 0; i < values.length; i++) sample[i] = values[Math.floor(random() * values.length)]
-    medians[r] = median(sample)
+// P(X ≤ k) for X ~ Binomial(n, 1/2).
+function binomialHalfCdf(n, k) {
+  let term = 0.5 ** n
+  let sum = term
+  for (let i = 1; i <= k; i++) {
+    term = (term * (n - i + 1)) / i
+    sum += term
   }
 
-  medians.sort((a, b) => a - b)
-  const tail = (1 - confidence) / 2
-  const at = q => medians[Math.min(resamples - 1, Math.max(0, Math.floor(q * resamples)))]
-  return {lower: at(tail), upper: at(1 - tail)}
+  return sum
 }
 
-// What telemetry adds: the median of the paired differences, a 95% interval
-// for it, and the differences' standard deviation. The seed is fixed, so the
-// same timings always give the same interval.
-export function pairedSummary(on, off, {resamples = 5000, seed = 1} = {}) {
+// A distribution-free interval for the median: the k-th smallest and k-th
+// largest values, with the largest k that still covers the median with at
+// least `confidence` (each value is above or below the median with
+// probability 1/2). With 10 values it's the 2nd to 9th (97.9%); with 15, the
+// 4th to 12th (96.5%). With fewer than 6 values no k reaches 95%, so it's the
+// whole range and `confidence` says what that covers.
+export function medianInterval(values, {confidence = 0.95} = {}) {
+  const n = values.length
+  if (n === 0) return {confidence: Number.NaN, lower: Number.NaN, upper: Number.NaN}
+  const sorted = [...values].sort((a, b) => a - b)
+  let k = 1
+  while (k < n / 2 && 1 - (2 * binomialHalfCdf(n, k)) >= confidence) k++
+  return {confidence: 1 - (2 * binomialHalfCdf(n, k - 1)), lower: sorted[k - 1], upper: sorted[n - k]}
+}
+
+// What telemetry adds: the median of the paired differences, an interval for
+// it, and the differences' standard deviation.
+export function pairedSummary(on, off) {
   const deltas = pairedDeltas(on, off)
   return {
     deltaSd: standardDeviation(deltas),
-    interval: bootstrapMedianInterval(deltas, {random: seededRandom(seed), resamples}),
+    interval: medianInterval(deltas),
     medianDelta: median(deltas),
   }
 }

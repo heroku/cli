@@ -17,8 +17,9 @@ name: Test CLI performance
 # `version` runs only the init hooks and the beforeExit telemetry worker;
 # `plugins` runs the whole command lifecycle, so it spawns a Herokulytics
 # worker in prerun and an OTel worker in postrun. published also times an
-# unknown command, the error path: the command_not_found and finally hooks
-# and an error worker, which sends to Honeycomb only. None makes API calls.
+# unknown command, the error path: the CLI exits with 127 and the finally
+# hook spawns an error worker, which sends to Honeycomb only. None makes API
+# calls.
 #
 # Nothing reaches a live telemetry service. Herokulytics goes to the timing
 # script's local sink, and block-telemetry-hosts.sh points the OTel and
@@ -99,18 +100,17 @@ env:
   TIMED_RUNS: ${{ inputs.runs || (github.event_name == 'pull_request' && '10' || '15') }}
   WARMUP_RUNS: ${{ github.event_name == 'pull_request' && '2' || '4' }}
   # Most that telemetry may add to a run (the median of the paired on − off
-  # differences) before a job warns. Set from 2026-12 runs, about twice the
-  # most any job measured: Linux +8 to +26 ms, Windows `version` +9 to
-  # +36 ms. Windows `plugins` measured +116 to +354 ms, because its
-  # Herokulytics worker loads the CLI's config while the command runs; lower
-  # its budget once that worker is lighter.
+  # differences) before a job warns. Each is above the most any job measured
+  # when these were set, with room for noise; #4140 has the numbers. Windows
+  # `plugins` is higher because its Herokulytics worker loads the CLI's
+  # config while the command runs; lower it once that worker is lighter.
   TELEMETRY_BUDGET_WINDOWS_MS: 100
-  TELEMETRY_BUDGET_WINDOWS_PLUGINS_MS: 300
+  TELEMETRY_BUDGET_WINDOWS_PLUGINS_MS: 400
   TELEMETRY_BUDGET_OTHER_MS: 50
-  # Most that the source build's median run may be slower than the base
-  # build's, with telemetry off, before a job warns. In 2026-12 runs, builds
-  # with the same startup code differed by −3.1% to +2.2% on Linux and −3.8%
-  # to +4.5% on Windows.
+  # Most that the source build may be slower than the base build (the median
+  # of the paired off − base differences, as a share of the base's median),
+  # with telemetry off, before a job warns. Each is about twice the most that
+  # builds with the same startup code differed when these were set (#4140).
   SLOWER_BUDGET_WINDOWS_PCT: 10
   SLOWER_BUDGET_OTHER_PCT: 5
 
@@ -338,9 +338,24 @@ jobs:
           case "$CHANNEL" in stable|beta) ;; *) echo "::error::Unknown channel: $CHANNEL"; exit 1 ;; esac
           manifest_url="https://cli-assets.heroku.com/channels/$CHANNEL/heroku-$TARGET-buildmanifest"
           curl -fsSL --retry 3 -o manifest.json "$manifest_url"
-          version=$(node -p "require('./manifest.json').version")
-          url=$(node -p "require('./manifest.json').gz")
-          expected=$(node -p "require('./manifest.json').sha256gz")
+          field() { node -p "require('./manifest.json')['$1'] ?? ''"; }
+          version=$(field version)
+          url=$(field gz)
+          expected=$(field sha256gz)
+          # Checked before use: version goes into GITHUB_OUTPUT and url into
+          # curl.
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::$manifest_url has no valid version: '$version'"
+            exit 1
+          fi
+          if [[ $url != https://cli-assets.heroku.com/* ]]; then
+            echo "::error::$manifest_url points gz at '$url', not cli-assets.heroku.com"
+            exit 1
+          fi
+          if ! [[ $expected =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::$manifest_url has no valid sha256gz: '$expected'"
+            exit 1
+          fi
 
           echo "Downloading $url"
           curl -fsSL --retry 3 -o heroku.tar.gz "$url"

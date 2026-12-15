@@ -18,8 +18,9 @@
 // then the timed runs are summarized. The first run includes one-time costs,
 // such as Defender scanning files it hasn't seen, so compare medians.
 //
-// The on and off runs of an iteration form a pair, so what telemetry adds is
-// the median of the paired differences, with a 95% interval (see
+// The runs of an iteration form a pair, so what telemetry adds (on − off)
+// and how this build compares with the base (off − base) are medians of the
+// paired differences. What telemetry adds also gets an interval (see
 // timing-stats.mjs).
 //
 // After a run with telemetry on, the script waits for that run's telemetry
@@ -31,7 +32,8 @@
 //
 // Telemetry is kept away from production: Herokulytics goes to a local sink
 // started by this script, OTel goes to staging (IS_DEV_ENVIRONMENT=true)
-// without a token, and Sentry only sends errors, which fail the run. In CI,
+// without a token, and Sentry only gets unexpected errors. An unknown command
+// (exit 127) is an expected error, which goes to Honeycomb only. In CI,
 // block-telemetry-hosts.sh also points the OTel and Sentry hosts at
 // 127.0.0.1, so nothing reaches a live service.
 // The sink must be a listening server, not a closed port: on Windows a
@@ -49,7 +51,9 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 import {parseArgs, promisify} from 'node:util'
 
-import {median, pairedSummary, percentile} from './timing-stats.mjs'
+import {
+  median, pairedDeltas, pairedSummary, percentile,
+} from './timing-stats.mjs'
 
 // The environment each cell runs with. `base` is the other build, with
 // telemetry off.
@@ -60,7 +64,7 @@ const CELLS = {
 }
 
 // What the CLI must and must not log under DEBUG=heroku:analytics for each
-// cell. Every hook that spawns a telemetry worker (prerun, postrun,
+// cell. Every hook that spawns a telemetry worker (prerun, postrun, finally,
 // beforeExit) logs "spawning worker", so the on cell must spawn at least one.
 const VERIFY_PATTERNS = {
   off: {expect: [/Telemetry disabled/], reject: [/Telemetry enabled/, /spawning worker/]},
@@ -244,14 +248,15 @@ async function waitForWorkers(timeoutMs = 12_000) {
 }
 
 function formatMs(ms) {
-  return `${Math.round(ms)} ms`
+  return Number.isNaN(ms) ? 'n/a' : `${Math.round(ms)} ms`
 }
 
-// How much slower this build is than the base build, with telemetry off.
+// How much slower this build is than the base build, with telemetry off: the
+// median of the paired off − base differences, and that as a share of the
+// base build's median run.
 function baseDelta(results) {
-  const base = median(results.base.timed)
-  const ms = median(results.off.timed) - base
-  return {ms, pct: (ms / base) * 100}
+  const ms = median(pairedDeltas(results.off.timed, results.base.timed))
+  return {ms, pct: (ms / median(results.base.timed)) * 100}
 }
 
 function signed(text, n) {
@@ -283,7 +288,7 @@ function report(options, {cost, nodeVersion, output, results, sinkRequests, work
     '',
     `**What telemetry adds (median of the paired on − off differences): ${signed(formatMs(delta), delta)}**`,
     '',
-    '| Median paired difference | 95% interval | SD of the differences |',
+    `| Median paired difference | ${(interval.confidence * 100).toFixed(1)}% interval for it | SD of the differences |`,
     '|---|---|---|',
     `| ${signed(formatMs(delta), delta)} | ${formatMs(interval.lower)} to ${formatMs(interval.upper)} | ${formatMs(deltaSd)} |`,
     '',
@@ -295,7 +300,7 @@ function report(options, {cost, nodeVersion, output, results, sinkRequests, work
 
   if (results.base) {
     const {ms, pct} = baseDelta(results)
-    lines.push(`**Against ${options.baseLabel}, telemetry off (off − base median): ${signed(formatMs(ms), ms)} (${signed(`${pct.toFixed(1)}%`, pct)})**`, '')
+    lines.push(`**Against ${options.baseLabel}, telemetry off (median of the paired off − base differences): ${signed(formatMs(ms), ms)} (${signed(`${pct.toFixed(1)}%`, pct)})**`, '')
     if (options.warnSlowerPct !== undefined) {
       const over = pct > options.warnSlowerPct
       lines.push(`${over ? '⚠️ Over' : 'Within'} the ${options.warnSlowerPct}% budget for how much slower than ${options.baseLabel} this build may be.`, '')
@@ -319,14 +324,14 @@ function budgetWarnings(options, results, cost) {
   const {interval, medianDelta: delta} = cost
   if (options.warnDeltaMs !== undefined && delta > options.warnDeltaMs) {
     warnings.push(`::warning title=Telemetry cost over budget::${options.label}, ${options.args.join(' ')}: telemetry adds ${formatMs(delta)} `
-      + `to a run (95% interval ${formatMs(interval.lower)} to ${formatMs(interval.upper)}), over the ${formatMs(options.warnDeltaMs)} budget.`)
+      + `to a run (${(interval.confidence * 100).toFixed(1)}% interval ${formatMs(interval.lower)} to ${formatMs(interval.upper)}), over the ${formatMs(options.warnDeltaMs)} budget.`)
   }
 
   if (options.warnSlowerPct !== undefined) {
     const {ms, pct} = baseDelta(results)
     if (pct > options.warnSlowerPct) {
-      warnings.push(`::warning title=Slower than ${options.baseLabel}::${options.label}: the median run takes ${formatMs(ms)} `
-        + `(${pct.toFixed(1)}%) longer than ${options.baseLabel} with telemetry off, over the ${options.warnSlowerPct}% budget.`)
+      warnings.push(`::warning title=Slower than ${options.baseLabel}::${options.label}, ${options.args.join(' ')}: a run takes ${formatMs(ms)} `
+        + `(${pct.toFixed(1)}%) longer than on ${options.baseLabel} with telemetry off (median of the paired differences), over the ${options.warnSlowerPct}% budget.`)
     }
   }
 
