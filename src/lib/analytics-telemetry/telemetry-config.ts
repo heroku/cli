@@ -21,6 +21,7 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 let version: string | undefined
 let cachedToken: string | undefined
 let cacheDir: string | undefined
+let dataDir: string | undefined
 
 /** Values that turn an opt-out variable on, compared case-insensitively. */
 const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
@@ -191,6 +192,15 @@ export function getCacheDir(): string | undefined {
 }
 
 /**
+ * The CLI's data directory, under which `plugins:install` puts plugins.
+ * Undefined until the init hook sets it, or, in a worker, until the worker
+ * reads it from its payload.
+ */
+export function getDataDir(): string | undefined {
+  return dataDir
+}
+
+/**
  * Copy the config fields the Herokulytics client reads out of the CLI's
  * loaded config.
  */
@@ -227,6 +237,14 @@ export function isTelemetryEnabled(): boolean {
  */
 export function setCacheDir(dir: string | undefined): void {
   cacheDir = dir
+}
+
+/**
+ * Set the CLI's data directory (called once, by the init hook, or by a worker
+ * from its payload)
+ */
+export function setDataDir(dir: string | undefined): void {
+  dataDir = dir
 }
 
 /**

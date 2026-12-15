@@ -225,6 +225,15 @@ describe('telemetry-config', function () {
       expect((envelope.payload as {message: string}).message).to.equal('boom')
     })
 
+    it('carries the data directory, where installed plugins are', function () {
+      telemetryConfig.setDataDir('/data/heroku')
+      try {
+        expect(parseWorkerEnvelope(serializeTelemetryData(new Error('boom'))).dataDir).to.equal('/data/heroku')
+      } finally {
+        telemetryConfig.setDataDir(undefined)
+      }
+    })
+
     it('parseWorkerEnvelope does not mutate module state', function () {
       telemetryConfig.setVersion('parent-version')
       const wire = serializeTelemetryData(new Error('x'))

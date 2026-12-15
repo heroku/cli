@@ -6,7 +6,7 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 import {
-  getCacheDir, getVersion, telemetryDebug, type WorkerData,
+  getCacheDir, getDataDir, getVersion, telemetryDebug, type WorkerData,
 } from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
 import {handOffPayload, payloadDir, type WorkerEnvelope} from './worker-handoff.js'
@@ -35,7 +35,7 @@ export interface SpawnTelemetryWorkerOptions {
  * shape unconditionally — see parseWorkerEnvelope in worker-handoff.ts.
  */
 export function serializeTelemetryData(data: WorkerData): string {
-  const envelope: WorkerEnvelope = {cliVersion: getVersion(), payload: toSerializedPayload(data)}
+  const envelope: WorkerEnvelope = {cliVersion: getVersion(), dataDir: getDataDir(), payload: toSerializedPayload(data)}
   return JSON.stringify(envelope)
 }
 

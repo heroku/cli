@@ -6,13 +6,14 @@ import * as Sentry from '@sentry/node'
 import {
   CLI_ROOT,
   CLIError,
+  getDataDir,
   getVersion,
   isDev,
   isTelemetryEnabled,
   telemetryDebug,
 } from './telemetry-config.js'
 import {
-  cliFramePath, describeError, redactLocalDetails, scrubErrorText,
+  cliFramePath, describeError, type FrameRoots, frameRoots, redactLocalDetails, scrubErrorText,
 } from './telemetry-scrubbing.js'
 import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
@@ -31,12 +32,19 @@ export function createSentryScrubber(): Scrubber {
   })
 }
 
+/** Where the frames {@link keepOnlyCliFrames} keeps are. */
+export interface FrameDirectories {
+  /** The CLI's install root. Defaults to this CLI's. */
+  cliRoot?: string
+  /** The CLI's data directory, where installed plugins are. Defaults to the one the worker was given. */
+  dataDir?: string
+}
+
 /**
  * Build the Sentry init options. Exported so the scrubbing behavior can be
- * tested without starting the SDK. `cliRoot` is the CLI's install root, whose
- * frames are kept.
+ * tested without starting the SDK.
  */
-export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber(), cliRoot: string = CLI_ROOT): Sentry.NodeOptions {
+export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber(), directories: FrameDirectories = {}): Sentry.NodeOptions {
   return {
     beforeSend(event, hint) {
       // The SDK fills server_name with the machine's hostname, which often
@@ -44,7 +52,7 @@ export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber(), 
       // includeServerName stops the SDK reading it; this is a second layer.
       delete event.server_name
       redactLocalDetailsInEvent(event)
-      keepOnlyCliFrames(event, cliRoot)
+      keepOnlyCliFrames(event, frameRoots(directories.cliRoot ?? CLI_ROOT, directories.dataDir ?? getDataDir()))
       addErrorTags(event, hint.originalException)
       return scrubber.scrub(event).data
     },
@@ -85,22 +93,27 @@ function redactLocalDetailsInEvent(event: Sentry.ErrorEvent): void {
   }
 }
 
+// A frame's source lines and local variables, which the SDK adds by reading
+// the frame's file.
+const SOURCE_FIELDS = ['pre_context', 'context_line', 'post_context', 'vars'] as const
+
 /**
- * Keep only the paths of the CLI's own stack frames and of packages. A frame
- * inside the CLI's install root gets its path relative to the root, and a
- * frame in a package outside it (a plugin the user installed) its path from
- * `node_modules/` on, so a frame's path is the same on every machine and
- * install method. A frame anywhere else (a plugin the user linked, a script
- * that ran the CLI) becomes `<external>`, with its module name and source
- * lines removed: its path can name the user, and no pattern has to recognize
- * how. Node's own frames are left as they are.
+ * Keep only the paths of the CLI's own stack frames and of installed plugins.
+ * A frame inside the CLI's install root gets its path relative to the root,
+ * and a frame in a plugin the user installed its path from `node_modules/`
+ * on, so a frame's path is the same on every machine and install method. An
+ * installed plugin's source lines are removed: it can come from a private
+ * registry. A frame anywhere else (a plugin the user linked or its
+ * dependencies, a script that ran the CLI) becomes `<external>`, with its
+ * module name and source lines removed: its path can name the user, and no
+ * pattern has to recognize how. Node's own frames are left as they are.
  */
-function keepOnlyCliFrames(event: Sentry.ErrorEvent, cliRoot: string): void {
+function keepOnlyCliFrames(event: Sentry.ErrorEvent, roots: FrameRoots): void {
   for (const exception of event.exception?.values ?? []) {
     for (const frame of exception.stacktrace?.frames ?? []) {
       const file = frame.abs_path ?? frame.filename
       if (!file) continue
-      const location = cliFramePath(file, cliRoot)
+      const location = cliFramePath(file, roots)
       if (location.kind === 'runtime') continue
 
       if (location.kind !== 'external') {
@@ -110,12 +123,13 @@ function keepOnlyCliFrames(event: Sentry.ErrorEvent, cliRoot: string): void {
         // path read on another platform, the module is that whole path.
         if (frame.module && /[/\\]/.test(frame.module)) delete frame.module
         frame.in_app = location.kind === 'cli' && !location.path.startsWith('node_modules/')
+        if (location.kind === 'package') for (const key of SOURCE_FIELDS) delete frame[key]
         continue
       }
 
       frame.filename = '<external>'
       frame.in_app = false
-      for (const key of ['abs_path', 'module', 'pre_context', 'context_line', 'post_context', 'vars'] as const) delete frame[key]
+      for (const key of ['abs_path', 'module', ...SOURCE_FIELDS] as const) delete frame[key]
     }
   }
 }

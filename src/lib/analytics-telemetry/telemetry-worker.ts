@@ -8,7 +8,7 @@
  */
 
 import {
-  CLIError, setVersion, TelemetryData, telemetryDebug,
+  CLIError, setDataDir, setVersion, TelemetryData, telemetryDebug,
 } from './telemetry-config.js'
 import {
   parseWorkerEnvelope, PAYLOAD_DIR_ENV, readWorkerInput, sweepStalePayloadFiles,
@@ -37,6 +37,7 @@ async function main(): Promise<void> {
   // real version instead of 'unknown'. Must happen before the first
   // client import below.
   setVersion(envelope.cliVersion)
+  setDataDir(envelope.dataDir)
   const parsed = envelope.payload
 
   // Check if this is Herokulytics data using explicit type discriminator

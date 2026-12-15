@@ -4,9 +4,9 @@ import {defaultStackParser} from '@sentry/node'
 import {expect} from 'chai'
 import sinon from 'sinon'
 
-import {buildSentryOptions} from '../../../src/lib/analytics-telemetry/sentry-client.js'
-import {CLI_ROOT} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {cliFramePath} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {buildSentryOptions, type FrameDirectories} from '../../../src/lib/analytics-telemetry/sentry-client.js'
+import {CLI_ROOT, setDataDir} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {cliFramePath, frameRoots} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
@@ -17,8 +17,8 @@ const FAKE_BEARER = ['abc123', 'def456', 'ghi789'].join('')
 const FAKE_PG_PASSWORD = ['hunter', '2', 'password'].join('')
 const FAKE_QUERY_TOKEN = ['query', 'secret', 'value'].join('')
 
-function scrub(event: Partial<ErrorEvent>, hint: EventHint = {}, cliRoot?: string): ErrorEvent {
-  const {beforeSend} = buildSentryOptions(undefined, cliRoot)
+function scrub(event: Partial<ErrorEvent>, hint: EventHint = {}, directories?: FrameDirectories): ErrorEvent {
+  const {beforeSend} = buildSentryOptions(undefined, directories)
   const result = beforeSend!(event as ErrorEvent, hint) as ErrorEvent
   return result
 }
@@ -127,7 +127,7 @@ describe('sentry options', function () {
           }],
         },
         message: String.raw`open C:\Users\jane\_netrc failed`,
-      } as Partial<ErrorEvent>, {}, '/Users/jane/.local/share/heroku/client')
+      } as Partial<ErrorEvent>, {}, {cliRoot: '/Users/jane/.local/share/heroku/client'})
       const frame = event.exception!.values![0].stacktrace!.frames![0]
       expect(frame).to.deep.include({filename: 'lib/run.js', in_app: true, module: 'run'})
       expect(event.exception!.values![0].value).to.equal('EACCES: permission denied, open \'~/.netrc\'')
@@ -145,7 +145,7 @@ describe('sentry options', function () {
           }],
         },
         message: String.raw`open \\wsl$\Ubuntu\home\jane\.netrc failed`,
-      } as Partial<ErrorEvent>, {}, String.raw`C:\Users\jane doe\AppData\Local\heroku\client`)
+      } as Partial<ErrorEvent>, {}, {cliRoot: String.raw`C:\Users\jane doe\AppData\Local\heroku\client`})
       const frame = event.exception!.values![0].stacktrace!.frames![0]
       expect(frame.filename).to.equal('lib/run.js')
       // On Windows the SDK names the module `run`. Elsewhere it uses the
@@ -160,13 +160,27 @@ describe('sentry options', function () {
     // upgrade that changes how it writes frame paths fails these tests instead
     // of quietly turning the CLI's frames into <external>.
     describe('stack frames', function () {
-      const ROOT = '/Users/jane/.local/share/heroku/client/11.15.0'
+      const DATA = '/Users/jane/.local/share/heroku'
+      const ROOT = `${DATA}/client/11.15.0`
 
-      function scrubFrames(frames: StackFrame[], cliRoot = ROOT): StackFrame[] {
+      function scrubFrames(frames: StackFrame[], cliRoot = ROOT, dataDir: null | string = DATA): StackFrame[] {
         const event = scrub({
           exception: {values: [{stacktrace: {frames}, type: 'Error', value: 'boom'}]},
-        } as Partial<ErrorEvent>, {}, cliRoot)
+        } as Partial<ErrorEvent>, {}, {cliRoot, dataDir: dataDir ?? undefined})
         return event.exception!.values![0].stacktrace!.frames!
+      }
+
+      // Source lines are added after parsing, by the SDK's context lines
+      // integration, which reads the file. Its parser doesn't set abs_path.
+      function withSource(frame: StackFrame): StackFrame {
+        return {
+          ...frame,
+          abs_path: frame.filename,
+          context_line: 'const vault = "/Users/jane/vault"',
+          post_context: ['b'],
+          pre_context: ['a'],
+          vars: {vault: '/Users/jane/vault'},
+        }
       }
 
       it('keeps the CLI\'s frames from a real stack', function () {
@@ -221,17 +235,7 @@ describe('sentry options', function () {
 
       it('replaces a frame outside the CLI and drops its path, module and source lines', function () {
         const [parsed] = parsedFrames('MyCommand.run (file:///Users/jane/code/my-plugin/lib/x.js:3:5)')
-        // Source lines are added after parsing, by the SDK's context lines
-        // integration, which reads the file. Its parser doesn't set abs_path.
-        const frame = {
-          ...parsed,
-          abs_path: parsed.filename,
-          context_line: 'const vault = "/Users/jane/vault"',
-          post_context: ['b'],
-          pre_context: ['a'],
-          vars: {vault: '/Users/jane/vault'},
-        }
-        expect(scrubFrames([frame])).to.deep.equal([{
+        expect(scrubFrames([withSource(parsed)])).to.deep.equal([{
           colno: 5, filename: '<external>', function: 'MyCommand.run', in_app: false, lineno: 3,
         }])
       })
@@ -242,16 +246,67 @@ describe('sentry options', function () {
         expect(frame).to.deep.include({abs_path: 'dist/commands/apps/info.js', filename: 'dist/commands/apps/info.js'})
       })
 
-      it('keeps the package path of a plugin the user installed, outside the CLI\'s root', function () {
+      it('keeps the package path of a plugin the user installed and drops its source lines', function () {
         const [parsed] = parsedFrames('Run.run (file:///Users/jane/.local/share/heroku/node_modules/@heroku-cli/plugin-x/lib/run.js:1:2)')
-        const [frame] = scrubFrames([{...parsed, abs_path: parsed.filename}])
-        expect(frame).to.deep.include({
+        const [frame] = scrubFrames([withSource(parsed)])
+        expect(frame).to.deep.equal({
           abs_path: 'node_modules/@heroku-cli/plugin-x/lib/run.js',
+          colno: 2,
           filename: 'node_modules/@heroku-cli/plugin-x/lib/run.js',
+          function: 'Run.run',
           in_app: false,
+          lineno: 1,
           module: '@heroku-cli.plugin-x.lib:run',
         })
-        expect(JSON.stringify(frame)).to.not.include('jane')
+      })
+
+      it('keeps the source lines of the CLI\'s own frames', function () {
+        const [parsed] = parsedFrames(`Run.run (file://${ROOT}/dist/commands/apps/info.js:1:2)`)
+        const [frame] = scrubFrames([withSource(parsed)])
+        expect(frame).to.deep.include({context_line: 'const vault = "/Users/jane/vault"', post_context: ['b'], pre_context: ['a']})
+      })
+
+      it('keeps the dependencies of an installed plugin, and finds it in a stack the CLI already scrubbed', function () {
+        sinon.restore()
+        onMachine({homedir: '/Users/jane'})
+        const frames = scrubFrames(parsedFrames(
+          `x (file://${DATA}/node_modules/@heroku-cli/plugin-x/node_modules/dep/x.js:1:2)`,
+          'y (file://~/.local/share/heroku/node_modules/@heroku-cli/plugin-x/lib/y.js:3:4)',
+        ))
+        expect(frames.map(frame => frame.filename)).to.deep.equal([
+          'node_modules/@heroku-cli/plugin-x/lib/y.js', 'node_modules/@heroku-cli/plugin-x/node_modules/dep/x.js',
+        ])
+      })
+
+      it('replaces a frame in a linked plugin\'s dependencies and drops its package name and source lines', function () {
+        const frames = scrubFrames([
+          ...parsedFrames('x (file:///Users/jane/code/acme/node_modules/acme-internal-lib/lib/x.js:1:2)'),
+          ...parsedFrames('y (/Users/jane/code/acme/node_modules/a/node_modules/acme-b/y.js:3:4)'),
+        ].map(frame => withSource(frame)))
+        expect(frames.map(frame => frame.filename)).to.deep.equal(['<external>', '<external>'])
+        expect(JSON.stringify(frames)).to.not.match(/acme|vault|jane/)
+      })
+
+      it('replaces a frame in a directory that only starts like the data directory', function () {
+        const [frame] = scrubFrames(parsedFrames(`x (file://${DATA}-old/node_modules/plugin-x/x.js:1:2)`))
+        expect(frame.filename).to.equal('<external>')
+      })
+
+      it('treats an installed plugin\'s frame as external when the data directory is unknown', function () {
+        const [frame] = scrubFrames(parsedFrames(`x (file://${DATA}/node_modules/plugin-x/x.js:1:2)`), ROOT, null)
+        expect(frame.filename).to.equal('<external>')
+      })
+
+      it('uses the data directory the worker was given by default', function () {
+        setDataDir(DATA)
+        try {
+          const event = scrub({
+            exception: {values: [{stacktrace: {frames: parsedFrames(`x (file://${DATA}/node_modules/plugin-x/x.js:1:2)`)}, type: 'Error', value: 'boom'}]},
+          } as Partial<ErrorEvent>, {}, {cliRoot: ROOT})
+          expect(event.exception!.values![0].stacktrace!.frames![0].filename).to.equal('node_modules/plugin-x/x.js')
+        } finally {
+          setDataDir(undefined)
+        }
       })
 
       it('keeps the package path of an installed plugin on Windows', function () {
@@ -260,7 +315,7 @@ describe('sentry options', function () {
         const frames = scrubFrames(parsedFrames(
           String.raw`C:\Users\jane\AppData\Local\heroku\node_modules\@heroku-cli\plugin-x\lib\run.js:1:2`,
           'file:///C:/Users/jane/AppData/Local/heroku/node_modules/@heroku-cli/plugin-x/lib/x.js:3:4',
-        ), String.raw`C:\Users\jane\AppData\Local\heroku\client\11.15.0`)
+        ), String.raw`C:\Users\jane\AppData\Local\heroku\client\11.15.0`, String.raw`C:\Users\jane\AppData\Local\heroku`)
         expect(frames.map(frame => frame.filename)).to.deep.equal([
           'node_modules/@heroku-cli/plugin-x/lib/x.js', 'node_modules/@heroku-cli/plugin-x/lib/run.js',
         ])
@@ -288,8 +343,8 @@ describe('sentry options', function () {
       })
 
       it('takes file URLs given to it directly, not only parsed paths', function () {
-        expect(cliFramePath('file:///C:/h/dist/a.js', String.raw`C:\h`)).to.deep.equal({kind: 'cli', path: 'dist/a.js'})
-        expect(cliFramePath(`file://${ROOT}/dist/a.js`, ROOT)).to.deep.equal({kind: 'cli', path: 'dist/a.js'})
+        expect(cliFramePath('file:///C:/h/dist/a.js', frameRoots(String.raw`C:\h`))).to.deep.equal({kind: 'cli', path: 'dist/a.js'})
+        expect(cliFramePath(`file://${ROOT}/dist/a.js`, frameRoots(ROOT))).to.deep.equal({kind: 'cli', path: 'dist/a.js'})
       })
 
       it('replaces a frame whose path only starts like the root', function () {
