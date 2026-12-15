@@ -148,8 +148,9 @@ describe('sentry options', function () {
       } as Partial<ErrorEvent>, {}, String.raw`C:\Users\jane doe\AppData\Local\heroku\client`)
       const frame = event.exception!.values![0].stacktrace!.frames![0]
       expect(frame.filename).to.equal('lib/run.js')
-      // The SDK derives the module of a path with backslashes from the whole path.
-      expect(frame).to.not.have.property('module')
+      // On Windows the SDK names the module `run`. Elsewhere it uses the
+      // whole path, backslashes included, so the module is dropped.
+      expect(frame.module ?? '').to.not.match(/[/\\]/)
       expect(event.exception!.values![0].value).to.equal(String.raw`ENOENT: no such file or directory, open '<unc>'`)
       expect(event.message).to.equal(String.raw`open ~\.netrc failed`)
       expect(JSON.stringify(event)).to.not.match(/jane|fileserver/)

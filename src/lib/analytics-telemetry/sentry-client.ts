@@ -106,8 +106,8 @@ function keepOnlyCliFrames(event: Sentry.ErrorEvent, cliRoot: string): void {
       if (location.kind !== 'external') {
         frame.filename = location.path
         if (frame.abs_path) frame.abs_path = location.path
-        // The SDK derives the module from the absolute path, and for a
-        // Windows path the module is that whole path.
+        // The SDK derives the module from the absolute path. For a Windows
+        // path read on another platform, the module is that whole path.
         if (frame.module && /[/\\]/.test(frame.module)) delete frame.module
         frame.in_app = location.kind === 'cli' && !location.path.startsWith('node_modules/')
         continue
