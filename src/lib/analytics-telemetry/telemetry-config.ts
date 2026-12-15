@@ -20,6 +20,21 @@ let version: string | undefined
 let cachedToken: string | undefined
 let cacheDir: string | undefined
 
+/** Values that turn an opt-out variable on, compared case-insensitively. */
+const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
+
+/**
+ * Whether an opt-out environment variable is on: `1`, `true` or `yes`, in any
+ * case. Anything else, including unset, empty and `0`, leaves telemetry on.
+ */
+export function isOptOutValue(value: string | undefined): boolean {
+  return value !== undefined && OPT_OUT_VALUES.has(value.trim().toLowerCase())
+}
+
+/** Values that clearly mean "don't opt out", so they aren't logged as unrecognized. */
+const OPT_IN_VALUES = new Set(['', '0', 'false', 'no'])
+const loggedIgnoredOptOuts = new Set<string>()
+
 export interface CLIError extends Error {
   _type?: 'error'
   body?: {
@@ -91,13 +106,24 @@ export function computeDuration(cmdStartTime: number): number {
 }
 
 /**
- * Get the reason why telemetry is disabled (for logging purposes)
+ * Get the reason why telemetry is disabled (for logging purposes), or null
+ * when it's enabled. The user's own opt-outs come first.
  */
 export function getTelemetryDisabledReason(): null | string {
-  if (process.env.DISABLE_TELEMETRY === 'true') {
-    return 'DISABLE_TELEMETRY=true'
+  for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
+    const value = process.env[name]
+    if (isOptOutValue(value)) {
+      return `${name}=${value}`
+    }
+
+    // Say so when a value that looks like an opt-out isn't one, such as "on".
+    if (value !== undefined && !OPT_IN_VALUES.has(value.trim().toLowerCase()) && !loggedIgnoredOptOuts.has(`${name}=${value}`)) {
+      loggedIgnoredOptOuts.add(`${name}=${value}`)
+      telemetryDebug('Ignoring %s=%s: use 1, true or yes to turn telemetry off', name, value)
+    }
   }
 
+  // Temporary: Windows stays off until the Windows rollout removes this gate.
   if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
     return 'Windows platform requires ENABLE_WINDOWS_TELEMETRY=true'
   }
@@ -150,23 +176,10 @@ export function getVersion(): string {
 }
 
 /**
- * Check if telemetry is enabled based on environment variables
- * Returns both the enabled status and a reason string for logging
+ * Check if telemetry (Herokulytics, OpenTelemetry and Sentry) is enabled
  */
 export function isTelemetryEnabled(): boolean {
-  if (process.env.DISABLE_TELEMETRY === 'true') {
-    return false
-  }
-
-  if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
-    return false
-  }
-
-  if (process.env.IS_HEROKU_TEST_ENV === 'true') {
-    return false
-  }
-
-  return true
+  return getTelemetryDisabledReason() === null
 }
 
 /**

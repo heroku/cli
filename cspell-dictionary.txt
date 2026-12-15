@@ -363,6 +363,7 @@ searchpath
 secrettoken
 segv
 selfsigned
+setx
 sfdc
 shellescape
 showenvs

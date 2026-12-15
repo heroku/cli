@@ -1,4 +1,6 @@
 import {expect} from 'chai'
+import debug from 'debug'
+import {format} from 'node:util'
 import * as sinon from 'sinon'
 
 import * as telemetryConfig from '../../../src/lib/analytics-telemetry/telemetry-config.js'
@@ -17,56 +19,96 @@ describe('telemetry-config', function () {
   })
 
   describe('isTelemetryEnabled', function () {
-    let originalDisableTelemetry: string | undefined
-    let originalWindowsTelemetry: string | undefined
-    let originalTestEnv: string | undefined
+    const VARS = [
+      'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'ENABLE_WINDOWS_TELEMETRY', 'HEROKU_SKIP_ANALYTICS', 'IS_HEROKU_TEST_ENV',
+    ]
+    let saved: Record<string, string | undefined>
     let originalPlatform: string
 
     beforeEach(function () {
-      originalDisableTelemetry = process.env.DISABLE_TELEMETRY
-      originalWindowsTelemetry = process.env.ENABLE_WINDOWS_TELEMETRY
-      originalTestEnv = process.env.IS_HEROKU_TEST_ENV
+      saved = Object.fromEntries(VARS.map(name => [name, process.env[name]]))
+      for (const name of VARS) delete process.env[name]
       originalPlatform = process.platform
+      Object.defineProperty(process, 'platform', {value: 'darwin'})
     })
 
     afterEach(function () {
-      process.env.DISABLE_TELEMETRY = originalDisableTelemetry
-      process.env.ENABLE_WINDOWS_TELEMETRY = originalWindowsTelemetry
-      process.env.IS_HEROKU_TEST_ENV = originalTestEnv
+      for (const name of VARS) {
+        if (saved[name] === undefined) delete process.env[name]
+        else process.env[name] = saved[name]
+      }
+
       Object.defineProperty(process, 'platform', {value: originalPlatform})
     })
 
-    it('returns false when DISABLE_TELEMETRY is true', function () {
-      process.env.DISABLE_TELEMETRY = 'true'
-      expect(telemetryConfig.isTelemetryEnabled()).to.be.false
+    it('returns true on non-Windows platforms by default', function () {
+      expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+      expect(telemetryConfig.getTelemetryDisabledReason()).to.be.null
     })
 
+    for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
+      for (const value of ['1', 'true', 'TRUE', 'True', 'yes', 'YES', ' true ']) {
+        it(`returns false when ${name}=${JSON.stringify(value)}`, function () {
+          process.env[name] = value
+          expect(telemetryConfig.isTelemetryEnabled()).to.be.false
+          expect(telemetryConfig.getTelemetryDisabledReason()).to.equal(`${name}=${value}`)
+        })
+      }
+
+      for (const value of ['', '0', 'false', 'no', 'off', 'enabled']) {
+        it(`leaves telemetry on when ${name}=${JSON.stringify(value)}`, function () {
+          process.env[name] = value
+          expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        })
+      }
+    }
+
     it('returns false on Windows without ENABLE_WINDOWS_TELEMETRY', function () {
-      delete process.env.DISABLE_TELEMETRY
-      delete process.env.ENABLE_WINDOWS_TELEMETRY
       Object.defineProperty(process, 'platform', {value: 'win32'})
       expect(telemetryConfig.isTelemetryEnabled()).to.be.false
     })
 
     it('returns true on Windows with ENABLE_WINDOWS_TELEMETRY=true', function () {
-      delete process.env.DISABLE_TELEMETRY
-      delete process.env.IS_HEROKU_TEST_ENV
       process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
       Object.defineProperty(process, 'platform', {value: 'win32'})
       expect(telemetryConfig.isTelemetryEnabled()).to.be.true
     })
 
+    it('reports a user opt-out ahead of the Windows gate', function () {
+      process.env.DO_NOT_TRACK = '1'
+      Object.defineProperty(process, 'platform', {value: 'win32'})
+      expect(telemetryConfig.getTelemetryDisabledReason()).to.equal('DO_NOT_TRACK=1')
+    })
+
     it('returns false when IS_HEROKU_TEST_ENV is true', function () {
-      delete process.env.DISABLE_TELEMETRY
       process.env.IS_HEROKU_TEST_ENV = 'true'
-      Object.defineProperty(process, 'platform', {value: 'darwin'})
       expect(telemetryConfig.isTelemetryEnabled()).to.be.false
     })
 
-    it('returns true on non-Windows platforms by default', function () {
-      delete process.env.DISABLE_TELEMETRY
-      delete process.env.IS_HEROKU_TEST_ENV
-      Object.defineProperty(process, 'platform', {value: 'darwin'})
+    it('logs an unrecognized value once instead of opting out', function () {
+      const {telemetryDebug} = telemetryConfig
+      const lines: string[] = []
+      const {log} = telemetryDebug
+      const originalNamespaces = debug.disable()
+      debug.enable('heroku:analytics')
+      telemetryDebug.log = (...args: unknown[]) => lines.push(format(...args))
+      try {
+        process.env.DO_NOT_TRACK = 'on'
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+      } finally {
+        telemetryDebug.log = log
+        debug.disable()
+        if (originalNamespaces) debug.enable(originalNamespaces)
+      }
+
+      expect(lines.filter(line => line.includes('Ignoring DO_NOT_TRACK=on'))).to.have.length(1)
+    })
+
+    it('leaves OpenTelemetry and Sentry on when only HEROKU_SKIP_ANALYTICS is set', function () {
+      // HEROKU_SKIP_ANALYTICS (like skipAnalytics in config.json) turns off
+      // Herokulytics only; the Herokulytics client checks it on its own.
+      process.env.HEROKU_SKIP_ANALYTICS = '1'
       expect(telemetryConfig.isTelemetryEnabled()).to.be.true
     })
   })
