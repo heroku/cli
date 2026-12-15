@@ -255,15 +255,8 @@ describe('telemetry-manager', function () {
       })
     })
 
-    it('skips sending on Windows without ENABLE_WINDOWS_TELEMETRY', async function () {
-      const originalPlatform = process.platform
-      const originalWindowsTelemetry = process.env.ENABLE_WINDOWS_TELEMETRY
-
-      // Simulate Windows environment
-      Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'})
-      delete process.env.ENABLE_WINDOWS_TELEMETRY
-
-      const mockTelemetry = {
+    describe('on Windows', function () {
+      const telemetry = {
         _type: 'otel' as const,
         cliRunDuration: 100,
         command: 'test:command',
@@ -281,15 +274,31 @@ describe('telemetry-manager', function () {
         os: 'win32',
         version: '1.0.0',
       }
+      let originalPlatform: string
+      let otelSend: sinon.SinonStub
 
-      // Should not make any HTTP calls when on Windows without explicit opt-in
-      await telemetryManager.sendTelemetry(mockTelemetry)
+      beforeEach(function () {
+        originalPlatform = process.platform
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'})
+        otelSend = sinon.stub(BackboardOtelClient.prototype, 'send').resolves()
+      })
 
-      // Restore environment
-      Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform})
-      if (originalWindowsTelemetry !== undefined) {
-        process.env.ENABLE_WINDOWS_TELEMETRY = originalWindowsTelemetry
-      }
+      afterEach(function () {
+        Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform})
+        sinon.restore()
+      })
+
+      it('sends without ENABLE_WINDOWS_TELEMETRY', async function () {
+        delete process.env.ENABLE_WINDOWS_TELEMETRY
+        await telemetryManager.sendTelemetry(telemetry)
+        expect(otelSend.calledOnce, 'OpenTelemetry send').to.be.true
+      })
+
+      it('skips sending when ENABLE_WINDOWS_TELEMETRY=false', async function () {
+        process.env.ENABLE_WINDOWS_TELEMETRY = 'false'
+        await telemetryManager.sendTelemetry(telemetry)
+        expect(otelSend.called, 'OpenTelemetry send').to.be.false
+      })
     })
   })
 })

@@ -64,19 +64,40 @@ describe('telemetry-config', function () {
       }
     }
 
-    it('returns false on Windows without ENABLE_WINDOWS_TELEMETRY', function () {
-      Object.defineProperty(process, 'platform', {value: 'win32'})
-      expect(telemetryConfig.isTelemetryEnabled()).to.be.false
+    describe('on Windows', function () {
+      beforeEach(function () {
+        Object.defineProperty(process, 'platform', {value: 'win32'})
+      })
+
+      it('returns true by default', function () {
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        expect(telemetryConfig.getTelemetryDisabledReason()).to.be.null
+      })
+
+      for (const value of ['false', 'FALSE', '0', 'no', ' No ']) {
+        it(`returns false when ENABLE_WINDOWS_TELEMETRY=${JSON.stringify(value)}, which used to keep it off`, function () {
+          process.env.ENABLE_WINDOWS_TELEMETRY = value
+          expect(telemetryConfig.isTelemetryEnabled()).to.be.false
+          expect(telemetryConfig.getTelemetryDisabledReason()).to.equal(`ENABLE_WINDOWS_TELEMETRY=${value}`)
+        })
+      }
+
+      for (const value of ['true', '1', '', 'enabled']) {
+        it(`ignores ENABLE_WINDOWS_TELEMETRY=${JSON.stringify(value)}`, function () {
+          process.env.ENABLE_WINDOWS_TELEMETRY = value
+          expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        })
+      }
     })
 
-    it('returns true on Windows with ENABLE_WINDOWS_TELEMETRY=true', function () {
-      process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
-      Object.defineProperty(process, 'platform', {value: 'win32'})
+    it('ignores ENABLE_WINDOWS_TELEMETRY=false on other platforms, where it never did anything', function () {
+      process.env.ENABLE_WINDOWS_TELEMETRY = 'false'
       expect(telemetryConfig.isTelemetryEnabled()).to.be.true
     })
 
-    it('reports a user opt-out ahead of the Windows gate', function () {
+    it('reports a user opt-out ahead of ENABLE_WINDOWS_TELEMETRY', function () {
       process.env.DO_NOT_TRACK = '1'
+      process.env.ENABLE_WINDOWS_TELEMETRY = 'false'
       Object.defineProperty(process, 'platform', {value: 'win32'})
       expect(telemetryConfig.getTelemetryDisabledReason()).to.equal('DO_NOT_TRACK=1')
     })
@@ -104,6 +125,27 @@ describe('telemetry-config', function () {
       }
 
       expect(lines.filter(line => line.includes('Ignoring DO_NOT_TRACK=on'))).to.have.length(1)
+    })
+
+    it('logs once that ENABLE_WINDOWS_TELEMETRY=true is no longer needed', function () {
+      const {telemetryDebug} = telemetryConfig
+      const lines: string[] = []
+      const {log} = telemetryDebug
+      const originalNamespaces = debug.disable()
+      debug.enable('heroku:analytics')
+      telemetryDebug.log = (...args: unknown[]) => lines.push(format(...args))
+      try {
+        Object.defineProperty(process, 'platform', {value: 'win32'})
+        process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+      } finally {
+        telemetryDebug.log = log
+        debug.disable()
+        if (originalNamespaces) debug.enable(originalNamespaces)
+      }
+
+      expect(lines.filter(line => line.includes('Ignoring ENABLE_WINDOWS_TELEMETRY=true'))).to.have.length(1)
     })
 
     it('leaves OpenTelemetry and Sentry on when only HEROKU_SKIP_ANALYTICS is set', function () {
