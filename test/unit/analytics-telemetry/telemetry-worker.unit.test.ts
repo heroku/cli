@@ -191,6 +191,16 @@ describe('telemetry worker', function () {
     })
   }
 
+  it('sends nothing for a payload from an older CLI, which has no config', async function () {
+    const envelope = JSON.parse(herokulyticsEnvelope('apps:info', fields)) as WorkerEnvelope
+    delete (envelope.payload as {config?: unknown}).config
+    const {args, env} = handOffPayload(JSON.stringify(envelope), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))
+
+    expect(await runWorker(args, env)).to.equal(0)
+
+    expect(sink.events).to.deep.equal([])
+  })
+
   it('honors the skipAnalytics setting in the CLI config', async function () {
     writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({install: INSTALL_ID, schema: 1, skipAnalytics: true}))
     const {args, env} = handOffPayload(herokulyticsEnvelope('apps:info', fields), workerEnv, payloadDir(workerEnv.HEROKU_CACHE_DIR))

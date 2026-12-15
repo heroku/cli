@@ -67,7 +67,7 @@ export interface HerokulyticsConfigFields {
   configDir: string
   dataDir: string
   name: string
-  platform: string
+  platform: Interfaces.Config['platform']
   shell: string
   /** The value of HEROKU_SKIP_ANALYTICS, read by oclif's scopedEnvVar. */
   skipAnalyticsEnv?: string

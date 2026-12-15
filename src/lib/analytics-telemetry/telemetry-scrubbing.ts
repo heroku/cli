@@ -252,7 +252,11 @@ export function describeError(error: unknown): string {
 }
 
 /** Where a stack frame's file is, as {@link cliFramePath} classifies it. */
-export type FrameLocation = {kind: 'cli', path: string} | {kind: 'external'} | {kind: 'runtime'}
+export type FrameLocation
+  = | {kind: 'cli', path: string}
+  | {kind: 'external'}
+  | {kind: 'package', path: string}
+  | {kind: 'runtime'}
 
 // Backslashes become slashes, a file URL's scheme goes, and so does the slash
 // before a drive letter or `~` that a file URL leaves (`/C:/Users`, `/~/x`).
@@ -261,26 +265,40 @@ function toFramePath(file: string): string {
 }
 
 /**
- * Where a stack frame's file is: inside the CLI's install root, with its
- * path relative to the root (`dist/commands/apps/info.js`,
- * `node_modules/@oclif/core/lib/main.js`); somewhere else, such as a plugin
- * the user installed or linked; or Node itself (`node:internal/...`) or a
- * name with no directory (`<anonymous>`). A path outside the root can name
- * the user, and a path inside it is the same on every machine.
+ * Where a stack frame's file is:
+ * - `cli`: inside the CLI's install root, with its path relative to the root
+ *   (`dist/commands/apps/info.js`, `node_modules/@oclif/core/lib/main.js`).
+ * - `package`: in a package outside the root, such as a plugin the user
+ *   installed, with its path from the first `node_modules/` on
+ *   (`node_modules/@heroku-cli/plugin-x/lib/x.js`). What follows
+ *   `node_modules/` is package names and their files.
+ * - `external`: anywhere else, such as a plugin the user linked from their
+ *   own code. Its path can name the user.
+ * - `runtime`: Node itself (`node:internal/...`) or a name with no directory
+ *   (`<anonymous>`).
  *
  * The CLI's own errors had their stacks scrubbed before they reached the
  * worker, so the root is matched in its scrubbed form (`~/...`) too. Case is
- * ignored, as Windows does.
+ * ignored, as Windows does. A path with a `..` segment is external: it could
+ * climb out of the root or the package.
  */
 export function cliFramePath(file: string, cliRoot: string): FrameLocation {
   if (file.startsWith('node:') || !/[/\\]/.test(file)) return {kind: 'runtime'}
 
   const framePath = toFramePath(file)
-  const lower = framePath.toLowerCase()
+  if (framePath.split('/').includes('..')) return {kind: 'external'}
+
   for (const root of new Set([cliRoot, redactLocalDetails(cliRoot)])) {
-    const prefix = `${toFramePath(root).replace(/\/+$/, '')}/`.toLowerCase()
-    if (prefix.length > 1 && lower.startsWith(prefix)) return {kind: 'cli', path: framePath.slice(prefix.length)}
+    const prefix = `${toFramePath(root).replace(/\/+$/, '')}/`
+    // Compare the same stretch of both paths, so a character whose lower case
+    // has a different length can't shift where the relative path starts.
+    if (prefix.length > 1 && framePath.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase()) {
+      return {kind: 'cli', path: framePath.slice(prefix.length)}
+    }
   }
+
+  const packageStart = framePath.search(/\/node_modules\//i)
+  if (packageStart !== -1) return {kind: 'package', path: framePath.slice(packageStart + 1)}
 
   return {kind: 'external'}
 }

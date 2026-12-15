@@ -6,6 +6,7 @@ import sinon from 'sinon'
 
 import {buildSentryOptions} from '../../../src/lib/analytics-telemetry/sentry-client.js'
 import {CLI_ROOT} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {cliFramePath} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
@@ -222,11 +223,72 @@ describe('sentry options', function () {
         // Source lines are added after parsing, by the SDK's context lines
         // integration, which reads the file. Its parser doesn't set abs_path.
         const frame = {
-          ...parsed, abs_path: parsed.filename, context_line: 'const vault = "/Users/jane/vault"', post_context: ['b'], pre_context: ['a'],
+          ...parsed,
+          abs_path: parsed.filename,
+          context_line: 'const vault = "/Users/jane/vault"',
+          post_context: ['b'],
+          pre_context: ['a'],
+          vars: {vault: '/Users/jane/vault'},
         }
         expect(scrubFrames([frame])).to.deep.equal([{
           colno: 5, filename: '<external>', function: 'MyCommand.run', in_app: false, lineno: 3,
         }])
+      })
+
+      it('makes abs_path relative too, when the frame has one', function () {
+        const [parsed] = parsedFrames(`Run.run (file://${ROOT}/dist/commands/apps/info.js:1:2)`)
+        const [frame] = scrubFrames([{...parsed, abs_path: parsed.filename}])
+        expect(frame).to.deep.include({abs_path: 'dist/commands/apps/info.js', filename: 'dist/commands/apps/info.js'})
+      })
+
+      it('keeps the package path of a plugin the user installed, outside the CLI\'s root', function () {
+        const [parsed] = parsedFrames('Run.run (file:///Users/jane/.local/share/heroku/node_modules/@heroku-cli/plugin-x/lib/run.js:1:2)')
+        const [frame] = scrubFrames([{...parsed, abs_path: parsed.filename}])
+        expect(frame).to.deep.include({
+          abs_path: 'node_modules/@heroku-cli/plugin-x/lib/run.js',
+          filename: 'node_modules/@heroku-cli/plugin-x/lib/run.js',
+          in_app: false,
+          module: '@heroku-cli.plugin-x.lib:run',
+        })
+        expect(JSON.stringify(frame)).to.not.include('jane')
+      })
+
+      it('keeps the package path of an installed plugin on Windows', function () {
+        sinon.restore()
+        onMachine({homedir: String.raw`C:\Users\jane`, platform: 'win32'})
+        const frames = scrubFrames(parsedFrames(
+          String.raw`C:\Users\jane\AppData\Local\heroku\node_modules\@heroku-cli\plugin-x\lib\run.js:1:2`,
+          'file:///C:/Users/jane/AppData/Local/heroku/node_modules/@heroku-cli/plugin-x/lib/x.js:3:4',
+        ), String.raw`C:\Users\jane\AppData\Local\heroku\client\11.15.0`)
+        expect(frames.map(frame => frame.filename)).to.deep.equal([
+          'node_modules/@heroku-cli/plugin-x/lib/x.js', 'node_modules/@heroku-cli/plugin-x/lib/run.js',
+        ])
+        expect(JSON.stringify(frames)).to.not.include('jane')
+      })
+
+      it('replaces a frame whose path climbs out of the root or a package', function () {
+        const frames = scrubFrames(parsedFrames(
+          `x (file://${ROOT}/../../../jane-secret/x.js:1:2)`,
+          'y (file:///Users/jane/node_modules/../secret/y.js:3:4)',
+        ))
+        expect(frames.map(frame => frame.filename)).to.deep.equal(['<external>', '<external>'])
+      })
+
+      it('matches a root given with a trailing slash', function () {
+        const [frame] = scrubFrames(parsedFrames(`x (file://${ROOT}/dist/x.js:1:2)`), `${ROOT}/`)
+        expect(frame.filename).to.equal('dist/x.js')
+      })
+
+      it('matches no frame when the root is empty or the filesystem root', function () {
+        for (const root of ['', '/']) {
+          const [frame] = scrubFrames(parsedFrames('x (file:///Users/jane/x.js:1:2)'), root)
+          expect(frame.filename, `root ${JSON.stringify(root)}`).to.equal('<external>')
+        }
+      })
+
+      it('takes file URLs given to it directly, not only parsed paths', function () {
+        expect(cliFramePath('file:///C:/h/dist/a.js', String.raw`C:\h`)).to.deep.equal({kind: 'cli', path: 'dist/a.js'})
+        expect(cliFramePath(`file://${ROOT}/dist/a.js`, ROOT)).to.deep.equal({kind: 'cli', path: 'dist/a.js'})
       })
 
       it('replaces a frame whose path only starts like the root', function () {

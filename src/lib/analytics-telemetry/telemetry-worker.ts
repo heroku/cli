@@ -42,7 +42,14 @@ async function main(): Promise<void> {
   // Check if this is Herokulytics data using explicit type discriminator
   if (parsed._type === 'herokulytics') {
     // The prerun hook copied the config fields the client needs into the
-    // payload, so the CLI's config isn't loaded a second time here.
+    // payload, so the CLI's config isn't loaded a second time here. A payload
+    // without them came from an older CLI's hook, in the moment an upgrade
+    // replaced the CLI's files.
+    if (!parsed.config) {
+      telemetryDebug('Herokulytics payload has no config: not sending')
+      return
+    }
+
     const {default: BackboardHerokulyticsClient} = await import('./backboard-herokulytics-client.js')
     const client = new BackboardHerokulyticsClient(parsed.config)
 

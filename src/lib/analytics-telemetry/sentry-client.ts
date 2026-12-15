@@ -86,12 +86,14 @@ function redactLocalDetailsInEvent(event: Sentry.ErrorEvent): void {
 }
 
 /**
- * Keep only the CLI's own stack frames. A frame inside the CLI's install root
- * gets its path relative to the root, so an issue groups the same way on
- * every machine and install method. A frame anywhere else (a plugin the user
- * installed or linked, a script that ran the CLI) becomes `<external>`, with
- * its module name and source lines removed: its path can name the user, and
- * no pattern has to recognize how. Node's own frames are left as they are.
+ * Keep only the paths of the CLI's own stack frames and of packages. A frame
+ * inside the CLI's install root gets its path relative to the root, and a
+ * frame in a package outside it (a plugin the user installed) its path from
+ * `node_modules/` on, so a frame's path is the same on every machine and
+ * install method. A frame anywhere else (a plugin the user linked, a script
+ * that ran the CLI) becomes `<external>`, with its module name and source
+ * lines removed: its path can name the user, and no pattern has to recognize
+ * how. Node's own frames are left as they are.
  */
 function keepOnlyCliFrames(event: Sentry.ErrorEvent, cliRoot: string): void {
   for (const exception of event.exception?.values ?? []) {
@@ -101,13 +103,13 @@ function keepOnlyCliFrames(event: Sentry.ErrorEvent, cliRoot: string): void {
       const location = cliFramePath(file, cliRoot)
       if (location.kind === 'runtime') continue
 
-      if (location.kind === 'cli') {
+      if (location.kind !== 'external') {
         frame.filename = location.path
         if (frame.abs_path) frame.abs_path = location.path
         // The SDK derives the module from the absolute path, and for a
         // Windows path the module is that whole path.
         if (frame.module && /[/\\]/.test(frame.module)) delete frame.module
-        frame.in_app = !location.path.startsWith('node_modules/')
+        frame.in_app = location.kind === 'cli' && !location.path.startsWith('node_modules/')
         continue
       }
 
