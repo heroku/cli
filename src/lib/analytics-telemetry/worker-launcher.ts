@@ -6,7 +6,7 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 import {
-  getCacheDir, getUserOptOutReason, getVersion, telemetryDebug, type WorkerData,
+  getCacheDir, getVersion, telemetryDebug, type WorkerData,
 } from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
 import {handOffPayload, payloadDir, type WorkerEnvelope} from './worker-handoff.js'
@@ -85,15 +85,6 @@ function openWorkerLog(): number | undefined {
  * worker had started and read it.)
  */
 export function spawnTelemetryWorker(data: WorkerData, options: SpawnTelemetryWorkerOptions = {}): void {
-  // The signal handlers in bin/run.js are set up before the init hook reads
-  // config.json, so check the user's opt-outs again here, where every send
-  // starts.
-  const optOut = getUserOptOutReason()
-  if (optOut) {
-    telemetryDebug('Telemetry disabled (%s): not starting a worker', optOut)
-    return
-  }
-
   let logFd: number | undefined
   let payloadFile: string | undefined
   // A worker that never started leaves its payload file behind.

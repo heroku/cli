@@ -1,16 +1,9 @@
 import {expect} from 'chai'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import * as sinon from 'sinon'
 
 import * as telemetryConfig from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
 import {serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
-
-function writeConfig(dir: string, body: string) {
-  fs.writeFileSync(path.join(dir, 'config.json'), body)
-}
 
 describe('telemetry-config', function () {
   let sandbox: sinon.SinonSandbox
@@ -29,16 +22,12 @@ describe('telemetry-config', function () {
     ]
     let saved: Record<string, string | undefined>
     let originalPlatform: string
-    let dataDir: string
-    let configDir: string
 
     beforeEach(function () {
       saved = Object.fromEntries(VARS.map(name => [name, process.env[name]]))
       for (const name of VARS) delete process.env[name]
       originalPlatform = process.platform
       Object.defineProperty(process, 'platform', {value: 'darwin'})
-      dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-data-'))
-      configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'telemetry-config-'))
     })
 
     afterEach(function () {
@@ -48,11 +37,6 @@ describe('telemetry-config', function () {
       }
 
       Object.defineProperty(process, 'platform', {value: originalPlatform})
-      fs.rmSync(dataDir, {force: true, recursive: true})
-      fs.rmSync(configDir, {force: true, recursive: true})
-      // With the files gone, this clears the config-file opt-out so it can't
-      // leak into other tests.
-      telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
     })
 
     it('returns true on non-Windows platforms by default', function () {
@@ -60,7 +44,7 @@ describe('telemetry-config', function () {
       expect(telemetryConfig.getTelemetryDisabledReason()).to.be.null
     })
 
-    for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'HEROKU_SKIP_ANALYTICS']) {
+    for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
       for (const value of ['1', 'true', 'TRUE', 'True', 'yes', 'YES', ' true ']) {
         it(`returns false when ${name}=${JSON.stringify(value)}`, function () {
           process.env[name] = value
@@ -99,63 +83,11 @@ describe('telemetry-config', function () {
       expect(telemetryConfig.isTelemetryEnabled()).to.be.false
     })
 
-    describe('skipAnalytics in config.json', function () {
-      it('turns telemetry off when the data dir config sets it', function () {
-        writeConfig(dataDir, JSON.stringify({install: 'x', schema: 1, skipAnalytics: true}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.false
-        expect(telemetryConfig.getTelemetryDisabledReason()).to.equal('skipAnalytics is true in config.json')
-      })
-
-      it('leaves telemetry on when skipAnalytics is false or missing', function () {
-        writeConfig(dataDir, JSON.stringify({schema: 1, skipAnalytics: false}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-
-        writeConfig(dataDir, JSON.stringify({schema: 1}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-      })
-
-      it('only accepts the boolean true', function () {
-        writeConfig(dataDir, JSON.stringify({schema: 1, skipAnalytics: 'true'}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-      })
-
-      it('falls back to the config dir, where older CLIs kept the file', function () {
-        writeConfig(configDir, JSON.stringify({schema: 1, skipAnalytics: true}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.false
-      })
-
-      it('prefers the data dir file over the config dir file', function () {
-        writeConfig(dataDir, JSON.stringify({schema: 1, skipAnalytics: false}))
-        writeConfig(configDir, JSON.stringify({schema: 1, skipAnalytics: true}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-      })
-
-      it('leaves telemetry on when the file is missing or not JSON', function () {
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-
-        writeConfig(dataDir, '{not json')
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-
-        writeConfig(dataDir, 'null')
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-      })
-
-      it('clears an earlier opt-out when loaded again', function () {
-        writeConfig(dataDir, JSON.stringify({schema: 1, skipAnalytics: true}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        writeConfig(dataDir, JSON.stringify({schema: 1, skipAnalytics: false}))
-        telemetryConfig.loadConfigFileOptOut(dataDir, configDir)
-        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-      })
+    it('leaves OpenTelemetry and Sentry on when only HEROKU_SKIP_ANALYTICS is set', function () {
+      // HEROKU_SKIP_ANALYTICS (like skipAnalytics in config.json) turns off
+      // Herokulytics only; the Herokulytics client checks it on its own.
+      process.env.HEROKU_SKIP_ANALYTICS = '1'
+      expect(telemetryConfig.isTelemetryEnabled()).to.be.true
     })
   })
 

@@ -180,7 +180,8 @@ describe('telemetry-manager', function () {
       // Should not make any HTTP calls when telemetry is disabled
       await telemetryManager.sendTelemetry(mockTelemetry)
 
-      process.env.DISABLE_TELEMETRY = originalDisableTelemetry
+      if (originalDisableTelemetry === undefined) delete process.env.DISABLE_TELEMETRY
+      else process.env.DISABLE_TELEMETRY = originalDisableTelemetry
     })
 
     describe('error routing (Honeycomb vs Sentry)', function () {

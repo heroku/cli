@@ -1,5 +1,4 @@
 import debug from 'debug'
-import {readFileSync} from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -20,7 +19,6 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 let version: string | undefined
 let cachedToken: string | undefined
 let cacheDir: string | undefined
-let configFileOptOut = false
 
 /** Values that turn an opt-out variable on, compared case-insensitively. */
 const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
@@ -108,11 +106,13 @@ export function computeDuration(cmdStartTime: number): number {
  * when it's enabled. The user's own opt-outs come first.
  */
 export function getTelemetryDisabledReason(): null | string {
-  const userOptOut = getUserOptOutReason()
-  if (userOptOut) {
-    return userOptOut
+  for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
+    if (isOptOutValue(process.env[name])) {
+      return `${name}=${process.env[name]}`
+    }
   }
 
+  // Temporary: Windows stays off until the Windows rollout removes this gate.
   if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
     return 'Windows platform requires ENABLE_WINDOWS_TELEMETRY=true'
   }
@@ -165,55 +165,10 @@ export function getVersion(): string {
 }
 
 /**
- * Get which of the user's own opt-outs is on, or null. Unlike
- * getTelemetryDisabledReason, this leaves out the Windows and test-environment
- * gates, so it's the check to repeat right before anything is sent.
- */
-export function getUserOptOutReason(): null | string {
-  for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'HEROKU_SKIP_ANALYTICS']) {
-    if (isOptOutValue(process.env[name])) {
-      return `${name}=${process.env[name]}`
-    }
-  }
-
-  if (configFileOptOut) {
-    return 'skipAnalytics is true in config.json'
-  }
-
-  return null
-}
-
-/**
  * Check if telemetry (Herokulytics, OpenTelemetry and Sentry) is enabled
  */
 export function isTelemetryEnabled(): boolean {
   return getTelemetryDisabledReason() === null
-}
-
-/**
- * Read the `skipAnalytics` setting from the CLI's `config.json` (in the data
- * dir, or the config dir where older CLIs kept it), so the setting turns off
- * all telemetry, not just Herokulytics. Called once, by the init hook. A
- * missing or unreadable file leaves telemetry on.
- */
-export function loadConfigFileOptOut(dataDir: string, configDir: string): void {
-  configFileOptOut = false
-  for (const dir of [dataDir, configDir]) {
-    let text: string
-    try {
-      text = readFileSync(path.join(dir, 'config.json'), 'utf8')
-    } catch {
-      continue
-    }
-
-    try {
-      configFileOptOut = JSON.parse(text)?.skipAnalytics === true
-    } catch {
-      telemetryDebug('Could not parse config.json, ignoring its skipAnalytics setting')
-    }
-
-    return
-  }
 }
 
 /**
