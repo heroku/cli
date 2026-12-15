@@ -7,7 +7,8 @@ import os from 'node:os'
 import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
 import {CLIError} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {redactHomeDir, scrubCredentials} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
-import {parseWorkerEnvelope, serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
+import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 import {SerializedError} from '../../../src/lib/analytics-telemetry/worker-payload.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not

@@ -31,7 +31,6 @@ const analytics: Hook<'prerun'> = async function (options) {
   // Serialize only the needed parts of Command (id and plugin info)
   const herokulyticsData = {
     _type: 'herokulytics' as const,
-    argv: options.argv,
     Command: {
       id: options.Command.id,
       plugin: options.Command.plugin

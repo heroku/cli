@@ -4,7 +4,9 @@ import {fileURLToPath} from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
-const root = path.resolve(__dirname, '../../../package.json')
+/** The CLI's root directory, the one with its package.json. */
+export const CLI_ROOT = path.resolve(__dirname, '../../..')
+const root = path.join(CLI_ROOT, 'package.json')
 
 // Debug instance for telemetry operations
 export const telemetryDebug = debug('heroku:analytics')
@@ -16,6 +18,7 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 // Cached values
 let version: string | undefined
 let cachedToken: string | undefined
+let cacheDir: string | undefined
 
 export interface CLIError extends Error {
   _type?: 'error'
@@ -39,7 +42,6 @@ export interface CLIError extends Error {
 // Herokulytics data type
 export interface HerokulyticsData {
   _type: 'herokulytics'
-  argv: string[]
   Command: {
     id: string
     plugin?: {
@@ -133,6 +135,14 @@ export async function getToken(): Promise<string | undefined> {
 }
 
 /**
+ * The CLI's cache directory, where telemetry workers log and large payloads
+ * are handed over. Undefined until the init hook sets it.
+ */
+export function getCacheDir(): string | undefined {
+  return cacheDir
+}
+
+/**
  * Get CLI version
  */
 export function getVersion(): string {
@@ -157,6 +167,13 @@ export function isTelemetryEnabled(): boolean {
   }
 
   return true
+}
+
+/**
+ * Set the CLI's cache directory (called once, by the init hook)
+ */
+export function setCacheDir(dir: string | undefined): void {
+  cacheDir = dir
 }
 
 /**
