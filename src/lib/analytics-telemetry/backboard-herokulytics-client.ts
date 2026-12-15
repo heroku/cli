@@ -5,7 +5,7 @@ import fs from 'fs-extra'
 import path from 'node:path'
 
 import HerokulyticsConfig from './herokulytics-config.js'
-import {HerokulyticsData, telemetryDebug} from './telemetry-config.js'
+import {HerokulyticsConfigFields, HerokulyticsData, telemetryDebug} from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
 
 export interface AnalyticsInterface {
@@ -35,13 +35,13 @@ export interface RecordOpts {
 }
 
 export default class BackboardHerokulyticsClient {
-  config: Interfaces.Config
+  config: HerokulyticsConfigFields
   http: ReturnType<typeof HTTP.create>
   userConfig!: HerokulyticsConfig
   private heroku!: APIClient
   private isInitialized = false
 
-  constructor(config: Interfaces.Config) {
+  constructor(config: HerokulyticsConfigFields) {
     this.config = config
     this.http = HTTP.create({
       headers: {'user-agent': config.userAgent},
@@ -134,7 +134,12 @@ export default class BackboardHerokulyticsClient {
     telemetryDebug('Initializing Herokulytics client...')
     this.isInitialized = true
 
-    this.heroku = new APIClient(this.config)
+    // APIClient takes a whole oclif Config, but to read the stored login it
+    // uses only dataDir, and platform and version for its user agent
+    // (@heroku-cli/command 13.x). The worker has just these fields, not a
+    // loaded Config.
+    const {dataDir, platform, version} = this.config
+    this.heroku = new APIClient({dataDir, platform, version} as Interfaces.Config)
     await this.heroku.getAuth()
     this.userConfig = new HerokulyticsConfig(this.config)
     await this.userConfig.init()

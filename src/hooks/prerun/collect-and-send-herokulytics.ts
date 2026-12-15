@@ -1,7 +1,9 @@
 import {Hook} from '@oclif/core/hooks'
 
 const analytics: Hook<'prerun'> = async function (options) {
-  const {getTelemetryDisabledReason, isTelemetryEnabled, telemetryDebug} = await import('../../lib/analytics-telemetry/telemetry-config.js')
+  const {
+    getTelemetryDisabledReason, herokulyticsConfigFields, isTelemetryEnabled, telemetryDebug,
+  } = await import('../../lib/analytics-telemetry/telemetry-config.js')
 
   // Use the consolidated telemetry check
   if (!isTelemetryEnabled()) {
@@ -27,8 +29,9 @@ const analytics: Hook<'prerun'> = async function (options) {
     globalAny.cliTelemetry = telemetryManager.setupTelemetry(this.config, options)
   }
 
-  // Spawn background process to send herokulytics without blocking
-  // Serialize only the needed parts of Command (id and plugin info)
+  // Spawn background process to send herokulytics without blocking.
+  // Serialize only the needed parts of Command (id and plugin info) and of
+  // the config, so the worker doesn't have to load the config again.
   const herokulyticsData = {
     _type: 'herokulytics' as const,
     Command: {
@@ -40,6 +43,7 @@ const analytics: Hook<'prerun'> = async function (options) {
         }
         : undefined,
     },
+    config: herokulyticsConfigFields(this.config),
   }
 
   spawnTelemetryWorker(herokulyticsData)
