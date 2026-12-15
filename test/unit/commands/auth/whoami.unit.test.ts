@@ -56,7 +56,8 @@ describe('auth:whoami', function () {
   })
 
   describe('with a scoped token', function () {
-    const inOneHour = new Date(Date.now() + (118 * 60_000) + 30_000).toISOString()
+    // Computed per call, not when mocha loads the file: the full suite reaches these tests minutes later.
+    const inAboutTwoHours = () => new Date(Date.now() + (118 * 60_000) + 30_000).toISOString()
     const grant = (label: string, extra: object) => ({
       access: 'write', dangerous: false, group: 'x', label, scope: 'x', ...extra,
     })
@@ -64,7 +65,7 @@ describe('auth:whoami', function () {
     const current = (scope: string[]) => ({
       apps: myApp,
       description: 'agent: deploy my-app',
-      expires_at: inOneHour,
+      expires_at: inAboutTwoHours(),
       grants: [
         grant('Code and releases: write', {apps: myApp}),
         grant('Dynos: write', {apps: myApp}),
