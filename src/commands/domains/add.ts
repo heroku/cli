@@ -6,6 +6,7 @@ import {Args, ux} from '@oclif/core'
 import {quote} from '../../lib/config/quote.js'
 import waitForDomain from '../../lib/domains/wait-for-domain.js'
 import {lazyModuleLoader} from '../../lib/lazy-module-loader.js'
+import {isInsufficientScope} from '../../lib/utils/insufficient-scope.js'
 
 interface DomainCreatePayload {
   hostname: string;
@@ -97,9 +98,15 @@ export default class DomainsAdd extends Command {
       const {body: app} = await this.heroku.get<Heroku.App>(`/apps/${flags.app}`)
 
       if (!app.acm) {
-        const {body} = await this.heroku.get<Array<Heroku.SniEndpoint>>(`/apps/${flags.app}/sni-endpoints`)
+        // The certs only feed the picker when there are several. A token without domains access
+        // skips it, so the POST below names the scope it needs.
+        try {
+          const {body} = await this.heroku.get<Array<Heroku.SniEndpoint>>(`/apps/${flags.app}/sni-endpoints`)
 
-        certs = [...body]
+          certs = [...body]
+        } catch (error) {
+          if (!isInsufficientScope(error)) throw error
+        }
       }
     }
 

@@ -122,4 +122,38 @@ describe('domains:add', function () {
       }
     })
   })
+
+  describe('adding a domain with a token that cannot list certs', function () {
+    it('skips the cert list and goes on to the POST', async function () {
+      const promptForCertStub = stub(DomainsAdd.prototype, 'promptForCert')
+
+      nock('https://api.heroku.com')
+        .get('/apps/myapp')
+        .reply(200, {acm: false})
+        .get('/apps/myapp/sni-endpoints')
+        .reply(403, {id: 'insufficient_scope', message: "This token's scope doesn't allow this.", scope: 'app:x.code.read'})
+        .post('/apps/myapp/domains', {hostname: 'example.com', sni_endpoint: null})
+        .reply(200, domainsResponse)
+
+      try {
+        const {error, stderr} = await runCommand(DomainsAdd, ['example.com', '--app', 'myapp'])
+        expect(error).to.be.undefined
+        expect(stderr).to.contain('Adding example.com to ⬢ myapp... done')
+        expect(promptForCertStub.called).to.equal(false)
+      } finally {
+        promptForCertStub.restore()
+      }
+    })
+
+    it('does not swallow a plain 403 from the cert list', async function () {
+      nock('https://api.heroku.com')
+        .get('/apps/myapp')
+        .reply(200, {acm: false})
+        .get('/apps/myapp/sni-endpoints')
+        .reply(403, {id: 'forbidden', message: 'Forbidden'})
+
+      const {error} = await runCommand(DomainsAdd, ['example.com', '--app', 'myapp'])
+      expect(error?.message).to.include('Forbidden')
+    })
+  })
 })
