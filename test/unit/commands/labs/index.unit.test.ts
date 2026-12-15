@@ -37,9 +37,10 @@ describe('labs', function () {
       ],
     })
 
-    const {stderr, stdout} = await runCommand(LabsIndex, [])
+    const {error, stderr, stdout} = await runCommand(LabsIndex, [])
 
-    expect(stdout).to.contain('=== User Features gandalf@heroku.com\n\n[+] lab feature a  a user lab feature\n[ ] lab feature b  a user lab feature\n')
+    expect(error).to.be.undefined
+    expect(stdout).to.equal('=== User Features gandalf@heroku.com\n\n[+] lab feature a  a user lab feature\n[ ] lab feature b  a user lab feature\n')
     expect(stderr).to.be.empty
     expect(fakePlatform.experimentalFeature.list.calledOnceWithExactly({appIdentity: undefined, includeDelinquency: true, raw: undefined})).to.equal(true)
   })
@@ -205,25 +206,6 @@ describe('labs', function () {
     expect(stdout).to.contain('=== User Features gandalf@heroku.com')
     expect(stderr).to.contain('This account is delinquent with payment and we\'ll suspend it on')
     expect(stderr).to.contain(suspensionTime.toUTCString())
-  })
-
-  it('renders exact output for one feature with no delinquency and no error', async function () {
-    // Delinquency is null (no warning). The SDK's soft-fail itself is covered by SDK tests, not here.
-    fakePlatform.experimentalFeature.list.resolves({
-      currentUser: {email: 'gandalf@heroku.com'},
-      delinquency: null,
-      userFeatures: [
-        {
-          description: 'a user lab feature', enabled: true, name: 'lab feature a', state: 'beta',
-        },
-      ],
-    })
-
-    const {error, stderr, stdout} = await runCommand(LabsIndex, [])
-
-    expect(error).to.be.undefined
-    expect(stdout).to.equal('=== User Features gandalf@heroku.com\n\n[+] lab feature a  a user lab feature\n')
-    expect(stderr).to.be.empty
   })
 
   it('prints the app header with no rows when the app has no features', async function () {
