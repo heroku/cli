@@ -4,6 +4,8 @@ import * as color from '@heroku/heroku-cli-util/color'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
+import {isInsufficientScope} from '../../lib/utils/insufficient-scope.js'
+
 const heredoc = tsheredoc
 
 export class ConfigUnset extends Command {
@@ -26,12 +28,18 @@ Unsetting RAILS_ENV, RACK_ENV and restarting example... done, v10`)]
     const parsed = await this.parse(ConfigUnset)
     const {flags} = parsed
     const argv = parsed.argv as string[]
+    // Display only: a token without code.read can't list releases, and the change has landed by then.
     const lastRelease = async () => {
-      const {body: releases} = await this.heroku.get<Heroku.Release[]>(`/apps/${flags.app}/releases`, {
-        headers: {Range: 'version ..; order=desc,max=1'},
-        partial: true,
-      })
-      return releases[0]
+      try {
+        const {body: releases} = await this.heroku.get<Heroku.Release[]>(`/apps/${flags.app}/releases`, {
+          headers: {Range: 'version ..; order=desc,max=1'},
+          partial: true,
+        })
+        return releases[0]
+      } catch (error) {
+        if (isInsufficientScope(error)) return undefined
+        throw error
+      }
     }
 
     if (argv.length === 0) {
@@ -47,7 +55,7 @@ Unsetting RAILS_ENV, RACK_ENV and restarting example... done, v10`)]
         body: Object.fromEntries(argv.map(v => [v, null])),
       })
       const release = await lastRelease()
-      ux.action.stop('done, ' + color.name(`v${release.version}`))
+      ux.action.stop(release ? 'done, ' + color.name(`v${release.version}`) : 'done')
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error

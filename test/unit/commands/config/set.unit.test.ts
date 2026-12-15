@@ -203,4 +203,31 @@ describe('config:set', function () {
     expect(ansis.strip(error?.message || '')).to.equal('WRONG is invalid. Must be in the format FOO=bar.')
     expect(error?.oclif?.exit).to.equal(1)
   })
+
+  it('finishes without a release version when the token cannot list releases', async function () {
+    api
+      .patch('/apps/myapp/config-vars', {RACK_ENV: 'production'})
+      .reply(200, {RACK_ENV: 'production'})
+      .get('/apps/myapp/releases')
+      .reply(403, {id: 'insufficient_scope', message: "This token's scope doesn't allow this.", scope: 'app:x.code.read'})
+
+    const {error, stderr, stdout} = await runCommand(ConfigSet, ['RACK_ENV=production', '--app', 'myapp'])
+
+    expect(error).to.be.undefined
+    expect(stderr).to.include('done')
+    expect(stderr).not.to.include('done, v')
+    expect(stdout).to.include('RACK_ENV: production')
+  })
+
+  it('still fails on a 403 that is not insufficient_scope', async function () {
+    api
+      .patch('/apps/myapp/config-vars', {RACK_ENV: 'production'})
+      .reply(200, {RACK_ENV: 'production'})
+      .get('/apps/myapp/releases')
+      .reply(403, {id: 'forbidden', message: 'Forbidden'})
+
+    const {error} = await runCommand(ConfigSet, ['RACK_ENV=production', '--app', 'myapp'])
+
+    expect(error?.message).to.include('Forbidden')
+  })
 })

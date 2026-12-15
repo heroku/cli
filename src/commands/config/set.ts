@@ -4,15 +4,24 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {ux} from '@oclif/core/ux'
 import tsheredoc from 'tsheredoc'
 
+import {isInsufficientScope} from '../../lib/utils/insufficient-scope.js'
+
 const heredoc = tsheredoc
 
+// The release version is only for display. A token without code.read can't list releases,
+// and the change has already landed by then, so leave the version out.
 const lastRelease = async (client: APIClient, app: string) => {
-  const {body: releases} = await client.get<Heroku.Release[]>(`/apps/${app}/releases`, {
-    headers: {Range: 'version ..; order=desc,max=1'},
-    method: 'GET',
-    partial: true,
-  })
-  return releases[0]
+  try {
+    const {body: releases} = await client.get<Heroku.Release[]>(`/apps/${app}/releases`, {
+      headers: {Range: 'version ..; order=desc,max=1'},
+      method: 'GET',
+      partial: true,
+    })
+    return releases[0]
+  } catch (error) {
+    if (isInsufficientScope(error)) return undefined
+    throw error
+  }
 }
 
 export default class Set extends Command {
@@ -59,7 +68,7 @@ RACK_ENV:  staging`)]
         body: vars,
       }))
       const release = await lastRelease(this.heroku, flags.app)
-      ux.action.stop(`done, ${color.name('v' + release.version)}`)
+      ux.action.stop(release ? `done, ${color.name('v' + release.version)}` : 'done')
     } catch (error) {
       ux.action.stop(color.red('!'))
       throw error

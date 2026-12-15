@@ -56,4 +56,18 @@ describe('config', function () {
     expect(stderr).to.include('!')
     expect(stderr).not.to.include('done')
   })
+
+  it('finishes without a release version when the token cannot list releases', async function () {
+    api
+      .patch('/apps/myapp/config-vars', {FOO: null})
+      .reply(200, {})
+      .get('/apps/myapp/releases')
+      .reply(403, {id: 'insufficient_scope', message: "This token's scope doesn't allow this.", scope: 'app:x.code.read'})
+
+    const {error, stderr} = await runCommand(ConfigUnset, ['-amyapp', 'FOO'])
+
+    expect(error).to.be.undefined
+    expect(stderr).to.include('done')
+    expect(stderr).not.to.include('done, v')
+  })
 })
