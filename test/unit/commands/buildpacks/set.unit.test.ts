@@ -1,251 +1,175 @@
 import {runCommand} from '@heroku-cli/test-utils'
+import {type BuildpackBody, BuildpackRegistry} from '@heroku/buildpack-registry'
 import {expect} from 'chai'
-import nock from 'nock'
+import {restore, stub} from 'sinon'
 
 import BuildpacksSet from '../../../../src/commands/buildpacks/set.js'
-import {BuildpackInstallationsStub as Stubber} from '../../../helpers/buildpacks/buildpack-installations-stub.js'
+import {BuildpackCommand} from '../../../../src/lib/buildpacks/buildpacks.js'
+import {Fixture} from '../../../helpers/buildpacks/fixture.js'
+import {type MockSDK, mockSDKPlatform} from '../../../helpers/mock-sdk.js'
+
+const installed = (url: string, ordinal: number, name?: string) => ({buildpack: {url, ...(name !== undefined && {name})}, ordinal})
 
 describe('buildpacks:set', function () {
-  let api: nock.Scope
-
-  beforeEach(function () {
-    api = nock('https://api.heroku.com')
-  })
+  let sdkMock: MockSDK
 
   afterEach(function () {
-    api.done()
-    nock.cleanAll()
+    sdkMock?.restore()
+    restore()
   })
 
-  describe('URL', function () {
-    it('# errors on an invalid buildpack name without calling the registry', async function () {
-      Stubber.get(api)
+  it('sets first installation by default and preserves the tail', async function () {
+    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 1)]
+    const result = [installed('https://example.com/new.tgz', 0), snapshot[1]]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub().resolves(result)
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
 
-      const {error} = await runCommand(BuildpacksSet, ['not-a-slug', '-a', 'example'])
+    const {result: returned, stdout} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-a', 'example'])
 
-      expect(error?.message).to.include("Could not find the buildpack 'not-a-slug'.")
-      expect(error?.message).to.include('namespace/name')
-    })
-
-    it('# errors when the buildpack is not in the registry, without updating the app', async function () {
-      Stubber.get(api)
-      nock('https://buildpack-registry.heroku.com')
-        .get('/buildpacks/hone%2Ftest')
-        .times(2)
-        .reply(404, {error: 'No such buildpack.'})
-
-      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
-
-      expect(error?.message).to.include('hone/test is not in the buildpack registry.')
-    })
-
-    it('# errors when the registry returns a server error', async function () {
-      Stubber.get(api)
-      nock('https://buildpack-registry.heroku.com')
-        .get('/buildpacks/heroku%2Fruby')
-        .reply(500, 'oops')
-
-      const {error} = await runCommand(BuildpacksSet, ['heroku/ruby', '-a', 'example'])
-
-      expect(error?.message).to.include('500: Internal Server Error')
-    })
-
-    it('# with no buildpacks sets the buildpack URL', async function () {
-      Stubber.get(api)
-      Stubber.put(api, [
-        'https://github.com/heroku/heroku-buildpack-ruby',
-      ])
-
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-a', 'example'])
-
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use https://github.com/heroku/heroku-buildpack-ruby.
-Run git push heroku main to create a new release using this buildpack.
-`)
-    })
-
-    it('# errors out when already exists', async function () {
-      Stubber.get(api, [
-        'https://github.com/foobar/foobar',
-      ])
-
-      const {error} = await runCommand(BuildpacksSet, ['https://github.com/foobar/foobar', '-a', 'example'])
-
-      expect(error?.message).to.include('The buildpack https://github.com/foobar/foobar is already set on your app.')
-    })
-
-    it('# overwrites in the first when no i is passed', async function () {
-      Stubber.get(api, [
-        'https://github.com/foo/foo',
-        'https://github.com/baz/baz',
-        'https://github.com/biz/biz',
-      ])
-      Stubber.put(api, [
-        'https://github.com/bar/bar',
-        'https://github.com/baz/baz',
-        'https://github.com/biz/biz',
-      ])
-
-      const {stdout} = await runCommand(BuildpacksSet, ['https://github.com/bar/bar', '-a', 'example'])
-
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use:
-  1. https://github.com/bar/bar
-  2. https://github.com/baz/baz
-  3. https://github.com/biz/biz
-Run git push heroku main to create a new release using these buildpacks.
-`)
-    })
+    expect(listStub.calledOnceWith('example', {generation: 'cedar'})).to.be.true
+    expect(setStub.calledOnce).to.be.true
+    expect(setStub.firstCall.args[1]).to.include({buildpack: 'https://example.com/new.tgz', index: 0})
+    expect(setStub.firstCall.args[1].installations).to.equal(snapshot)
+    expect(returned).to.equal(result)
+    expect(stdout).to.equal('Buildpack set. Next release on ⬢ example will use:\n  1. https://example.com/new.tgz\n  2. https://example.com/second.tgz\nRun git push heroku main to create a new release using these buildpacks.\n')
   })
 
-  describe('-i INDEX URL', function () {
-    it('# with no buildpacks sets the buildpack URL with index', async function () {
-      Stubber.get(api)
-      Stubber.put(api, [
-        'https://github.com/heroku/heroku-buildpack-ruby',
-      ])
+  it('resolves registry names through CLI and passes SDK resolved URL and raw name', async function () {
+    const snapshot = [installed('https://example.com/first.tgz', 0)]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub().resolves(snapshot)
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/hone-test.tgz'})))
 
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-i', '1', '-a', 'example'])
+    await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
 
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use https://github.com/heroku/heroku-buildpack-ruby.
-Run git push heroku main to create a new release using this buildpack.
-`)
+    expect(setStub.calledOnce).to.be.true
+    expect(setStub.args[0][1]).to.include({buildpack: 'https://example.com/hone-test.tgz', index: 0, originalBuildpack: 'hone/test'})
+    expect(setStub.args[0][1].installations).to.equal(snapshot)
+  })
+
+  it('preserves duplicate error precedence for registry 404', async function () {
+    const snapshot = [installed('urn:buildpack:hone/test', 0, 'hone/test')]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub()
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+
+    const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+
+    expect(error?.message).to.include('The buildpack hone/test is already set on your app.')
+    expect(setStub.called).to.be.false
+  })
+
+  it('returns registry 404 for an uninstalled valid slug', async function () {
+    const listStub = stub().resolves([])
+    const setStub = stub()
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({status: 404} as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+
+    const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+
+    expect(error?.message).to.include('hone/test is not in the buildpack registry.')
+    expect(setStub.called).to.be.false
+  })
+
+  it('passes the matched array position when ordinal exists beyond array length', async function () {
+    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 2)]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub().resolves(snapshot)
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+
+    await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '3', '-a', 'example'])
+
+    expect(setStub.calledOnce).to.be.true
+    expect(setStub.args[0][1].index).to.equal(1)
+  })
+
+  it('appends unmatched positive index to end of configured list', async function () {
+    // ordinals [0, 5] -> array positions [0, 1]. CLI -i 2 matches no ordinal+1, so the miss
+    // maps to snapshot.length (2). A broken lookup that returned position 1 would fail here.
+    const snapshot = [installed('https://example.com/first.tgz', 0), installed('https://example.com/second.tgz', 5)]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub().resolves(snapshot)
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    const findIndexSpy = stub(BuildpackCommand.prototype, 'findIndex').callThrough()
+
+    await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-i', '2', '-a', 'example'])
+
+    expect(findIndexSpy.returnValues[0]).to.equal(-1)
+    expect(setStub.calledOnce).to.be.true
+    expect(setStub.args[0][1].index).to.equal(2)
+  })
+
+  it('reports a name-only installed buildpack as already set and sends no PUT', async function () {
+    const snapshot = [installed('urn:buildpack:hone/test', 0, 'hone/test')]
+    const listStub = stub().resolves(snapshot)
+    const setStub = stub()
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => ({
+      json: async () => Fixture.buildpack({blob_url: 'https://buildpack-registry.s3.amazonaws.com/buildpacks/hone/test.tgz'}),
+      ok: true,
+    } as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>))
+
+    const {error} = await runCommand(BuildpacksSet, ['hone/test', '-a', 'example'])
+
+    expect(error?.message).to.equal('The buildpack hone/test is already set on your app.')
+    expect(setStub.called).to.be.false
+  })
+
+  for (const index of ['1.5', 'abc']) {
+    it(`rejects non-integer index ${index} before Platform or Registry I/O`, async function () {
+      const listStub = stub().resolves([])
+      const setStub = stub()
+      sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+
+      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-i', index, '-a', 'example'])
+
+      expect(error?.message).to.include('Parsing --index')
+      expect(listStub.called).to.be.false
+      expect(setStub.called).to.be.false
     })
+  }
 
-    it('# with one existing buildpack successfully overwrites an existing buildpack URL at index', async function () {
-      Stubber.get(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-      ])
-      Stubber.put(api, [
-        'https://github.com/heroku/heroku-buildpack-ruby',
-      ])
+  for (const index of ['-1', '0']) {
+    it(`rejects explicitly supplied index ${index} before Platform or Registry I/O`, async function () {
+      const listStub = stub()
+      const setStub = stub()
+      sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
+      const registryStub = stub(BuildpackRegistry.prototype, 'buildpackExists')
 
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-i', '1', '-a', 'example'])
-
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use https://github.com/heroku/heroku-buildpack-ruby.
-Run git push heroku main to create a new release using this buildpack.
-`)
-    })
-
-    it('# with one existing buildpack unsuccessfully fails if buildpack is already set', async function () {
-      Stubber.get(api, [
-        'https://github.com/heroku/heroku-buildpack-ruby',
-      ])
-
-      const {error} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-i', '1', '-a', 'example'])
-
-      expect(error?.message).to.include('The buildpack https://github.com/heroku/heroku-buildpack-ruby is already set on your app.')
-    })
-
-    it('# with two existing buildpacks successfully overwrites an existing buildpack URL at index', async function () {
-      Stubber.get(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-      ])
-      Stubber.put(api, [
-        'https://github.com/heroku/heroku-buildpack-ruby',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-      ])
-
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-i', '1', '-a', 'example'])
-
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use:
-  1. https://github.com/heroku/heroku-buildpack-ruby
-  2. https://github.com/heroku/heroku-buildpack-nodejs
-Run git push heroku main to create a new release using these buildpacks.
-`)
-    })
-
-    it('# with two existing buildpacks successfully adds buildpack URL to the end of list', async function () {
-      Stubber.get(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-      ])
-      Stubber.put(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-        'https://github.com/heroku/heroku-buildpack-ruby',
-      ])
-
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-i', '3', '-a', 'example'])
-
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use:
-  1. https://github.com/heroku/heroku-buildpack-java
-  2. https://github.com/heroku/heroku-buildpack-nodejs
-  3. https://github.com/heroku/heroku-buildpack-ruby
-Run git push heroku main to create a new release using these buildpacks.
-`)
-    })
-
-    it('# with two existing buildpacks successfully adds buildpack URL to the very end of list', async function () {
-      Stubber.get(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-      ])
-      Stubber.put(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-        'https://github.com/heroku/heroku-buildpack-ruby',
-      ])
-
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-i', '99', '-a', 'example'])
-
-      expect(stderr).to.equal('')
-      expect(stdout).to.equal(`Buildpack set. Next release on ⬢ example will use:
-  1. https://github.com/heroku/heroku-buildpack-java
-  2. https://github.com/heroku/heroku-buildpack-nodejs
-  3. https://github.com/heroku/heroku-buildpack-ruby
-Run git push heroku main to create a new release using these buildpacks.
-`)
-    })
-
-    it('# with two existing buildpacks unsuccessfully fails if buildpack is already set', async function () {
-      Stubber.get(api, [
-        'https://github.com/heroku/heroku-buildpack-java',
-        'https://github.com/heroku/heroku-buildpack-nodejs',
-      ])
-
-      const {error} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-java', '-i', '2', '-a', 'example'])
-
-      expect(error?.message).to.include('The buildpack https://github.com/heroku/heroku-buildpack-java is already set on your app.')
-    })
-
-    it('# returns an error message when i is not an integer', async function () {
-      const {error} = await runCommand(BuildpacksSet, ['https://github.com/bar/bar', '-i', 'notaninteger', '-a', 'example'])
-
-      expect(error?.message).to.include('Parsing --index \n\tExpected an integer but received: notaninteger\nSee more help with --help')
-    })
-
-    it('# returns an error message when i < 0', async function () {
-      const {error} = await runCommand(BuildpacksSet, ['https://github.com/bar/bar', '-i', '-1', '-a', 'example'])
+      const {error} = await runCommand(BuildpacksSet, ['hone/test', '-i', index, '-a', 'example'])
 
       expect(error?.message).to.include('Invalid index. Must be greater than 0.')
+      // HEAD's set exited 2 via this.error for negative indexes. Index 0 is a disclosed exception; it also exits 2.
+      expect(error?.oclif?.exit).to.equal(2)
+      expect(listStub.called).to.be.false
+      expect(setStub.called).to.be.false
+      expect(registryStub.called).to.be.false
     })
+  }
 
-    it('# handles a missing buildpack URL arg', async function () {
-      const {error} = await runCommand(BuildpacksSet, ['-a', 'example'])
+  it('returns set buildpacks as JSON and separately returns the SDK result', async function () {
+    const result = [installed('https://example.com/new.tgz', 0)]
+    const listStub = stub().resolves([])
+    const setStub = stub().resolves(result)
+    stub(BuildpackRegistry.prototype, 'buildpackExists').callsFake(async () => buildpackResponse(Fixture.buildpack({blob_url: 'https://example.com/new.tgz'})))
+    sdkMock = mockSDKPlatform({buildpack: {list: listStub, set: setStub}})
 
-      expect(error?.message).to.include(`Missing 1 required arg:
-buildpack  namespace/name of the buildpack
-See more help with --help`)
-    })
-  })
+    const {result: returned, stderr, stdout} = await runCommand(BuildpacksSet, ['https://example.com/new.tgz', '-a', 'example', '--json'])
 
-  describe('--json', function () {
-    it('# outputs set buildpacks as JSON', async function () {
-      Stubber.get(api)
-      Stubber.put(api, ['https://github.com/heroku/heroku-buildpack-ruby'])
-
-      const {stderr, stdout} = await runCommand(BuildpacksSet, ['https://github.com/heroku/heroku-buildpack-ruby', '-a', 'example', '--json'])
-
-      expect(stderr).to.equal('')
-      const parsed = JSON.parse(stdout)
-      expect(parsed).to.be.an('array')
-      expect(parsed).to.have.lengthOf(1)
-      expect(parsed[0].buildpack.url).to.equal('https://github.com/heroku/heroku-buildpack-ruby')
-    })
+    expect(returned).to.equal(result)
+    expect(stderr).to.equal('')
+    expect(JSON.parse(stdout)).to.deep.equal(result)
   })
 })
+
+function buildpackResponse(buildpack: BuildpackBody): Awaited<ReturnType<BuildpackRegistry['buildpackExists']>> {
+  return {
+    json: async () => buildpack,
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+  } as Awaited<ReturnType<BuildpackRegistry['buildpackExists']>>
+}

@@ -141,10 +141,10 @@ export const tokenFor = (heroku: Pick<APIClient, 'getAuthEntry'>) => async (): P
  * (our provider reads `getAuthEntry()` per request). heroku-fetch coalesces
  * concurrent 401s *per client instance*, so a batch of in-flight requests on one
  * client sharing a stale token drives a single `login()` rather than one prompt
- * each. Because we scope `reauthorize` to the platform service only (see
- * {@link sdkOptions}), that one platform client is the sole re-auth path, so in
- * practice a command's SDK traffic prompts at most once; the dedupe is not shared
- * with a mixed-in legacy `APIClient` call, which keeps its own.
+ * each. Each SDK service is its own client, so a command that 401s on more than
+ * one service concurrently can drive more than one `login()` — the dedupe does not
+ * reach across services, nor is it shared with a mixed-in legacy `APIClient` call,
+ * which keeps its own.
  *
  * When `HEROKU_API_KEY` is set the token is not interactively recoverable, so we
  * surface the invalid-token error instead of prompting. Otherwise
@@ -194,20 +194,17 @@ export const reauthorizeFor = (heroku: Pick<APIClient, 'login'>) => async (): Pr
  * short-lived CLI. A caller can override it (or drop it with `signal: undefined`)
  * via `clientOptions`.
  *
- * `reauthorize` is defaulted on `clientOptionsByService.platform` — the platform
- * front door — and nowhere else, so a 401 from an expired or invalid token
- * re-prompts for login and retries the request. We scope it to platform (not the
- * common `clientOptions`) because heroku-fetch's retry transparently replays the
- * request after re-auth, which is only safe for the platform's front-door auth:
- * a data-plane/proxied service can return a 401 *after* a non-idempotent write
- * has begun, and a blind replay would double it. v11 only recovered platform
- * traffic, so this also matches the behavior we're restoring. The opt-out still
- * reads from the common `clientOptions`: passing `reauthorize: undefined` there
- * disables the platform default (shell completion and `auth:whoami`/`auth:token`
- * do this, so a TAB never prompts and a `whoami` on a stale token still reports
- * "not logged in" instead of prompting). A single request can also opt out with
- * `reauthorize: false`, and a caller can still force a callback onto another
- * service via `clientOptionsByService.<service>.reauthorize`.
+ * `reauthorize` is defaulted on the common `clientOptions`, so a 401 from an expired
+ * or invalid token re-prompts for login and retries the request on *every* service.
+ * A retried request is simply replayed, which is only safe for the platform's front-door
+ * auth: a data-plane/proxied service can return a 401 *after* a non-idempotent write has
+ * begun, and a blind replay would double it. We accept that gap for now until heroku-fetch
+ * itself gates the retry on both service *and* HTTP method.
+ * A caller can opt out for all services with `clientOptions: {reauthorize: undefined}`,
+ * for one service via `clientOptionsByService.<service>.reauthorize: undefined`, or for
+ * a single call with `.withOptions({reauthorize: false})` — this doesn't reach an SDK
+ * composite/extension's own internal requests. Also, a caller can still force a different
+ * callback onto one service via `clientOptionsByService.<service>.reauthorize`.
  *
  * `baseUrl` is set on the services that call the platform host —
  * `clientOptionsByService.platform` and `.repositoriesApi` — never on the common
@@ -227,18 +224,6 @@ export function sdkOptions<Exts extends readonly ResourceExtension[]>(
   heroku: APIClient,
   opts: HerokuSDKOptions<Exts> = {},
 ): HerokuSDKOptions<Exts> {
-  // `reauthorize` is a platform-only default (see the doc comment), but a caller
-  // disables it through the *common* `clientOptions` — `reauthorize: undefined` —
-  // the same seam that disables every other default. Read that opt-out here, then
-  // force `reauthorize` off the common options below so a caller-passed callback
-  // can never reach a non-platform (data-plane/proxied) client, where a blind
-  // retry after re-auth is unsafe. `'reauthorize' in …` distinguishes "disabled"
-  // from "not mentioned" so an explicit `undefined` disables, while omitting the
-  // key gets the default.
-  const platformReauthorize = opts.clientOptions && 'reauthorize' in opts.clientOptions
-    ? opts.clientOptions.reauthorize
-    : reauthorizeFor(heroku)
-
   return {
     ...opts,
     clientOptions: {
@@ -247,21 +232,17 @@ export function sdkOptions<Exts extends readonly ResourceExtension[]>(
       // `undefined` to disable a default (e.g. `signal: undefined` to drop
       // cancellation). Seeding lazily instead (`?? cliAbortSignal()`) would
       // ignore an explicit `undefined` and refuse to disable.
+      reauthorize: reauthorizeFor(heroku),
       signal: cliAbortSignal(),
       token: tokenFor(heroku),
       userAgent,
       warn: oclifWarn,
       ...opts.clientOptions,
-      // Forced last: reauthorize is platform-scoped only, so it never rides the
-      // common options onto a non-platform client. The platform service
-      // re-enables it (honoring the caller opt-out captured in platformReauthorize).
-      reauthorize: undefined,
     },
     clientOptionsByService: {
       ...opts.clientOptionsByService,
       platform: {
         baseUrl: vars.apiUrl,
-        reauthorize: platformReauthorize,
         ...opts.clientOptionsByService?.platform,
       },
       repositoriesApi: {
@@ -298,8 +279,7 @@ export function createSDK<const Exts extends readonly ResourceExtension[] = read
  * defaulted too, so a raw-client call recovers from an expired token like the
  * SDK path. Caller overrides win via the spread — e.g. the status command uses
  * {@link createUnauthenticatedClient} for an intentionally unauthenticated
- * third-party request, and shell completion passes `warn: undefined` /
- * `reauthorize: undefined` to stay silent and never prompt for login.
+ * third-party request.
  */
 export function apiClientOptions(
   heroku: Pick<APIClient, 'getAuthEntry' | 'login'>,

@@ -1,62 +1,66 @@
-import {APIClient} from '@heroku-cli/command'
-import * as Heroku from '@heroku-cli/schema'
 import {BuildpackBody, BuildpackRegistry} from '@heroku/buildpack-registry'
 import * as color from '@heroku/heroku-cli-util/color'
+import {BuildpackNoUsableUrlError} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
 import _ from 'lodash'
 
-import {OciImage} from '../../lib/types/fir.js'
 import push from '../git/push.js'
 
 export type BuildpackResponse = {
   buildpack: {
-    name: string;
-    url: string;
+    name?: string;
+    url?: string;
   };
   ordinal: number;
 }
 
+type BuildpackConfigVarWarning = 'BUILDPACK_URL' | 'LANGUAGE_PACK_URL'
+
+const buildpackConfigVarWarningMessages: Record<BuildpackConfigVarWarning, string> = {
+  BUILDPACK_URL: 'The BUILDPACK_URL config var is still set and will be used for the next release',
+  LANGUAGE_PACK_URL: 'The LANGUAGE_PACK_URL config var is still set and will be used for the next release',
+}
+
+function normalizeBuildpack(buildpack: BuildpackResponse['buildpack']): BuildpackResponse['buildpack'] {
+  return {
+    ...buildpack,
+    ...(typeof buildpack.url === 'string' && {url: buildpack.url.replace(/^urn:buildpack:/, '')}),
+  }
+}
+
 export class BuildpackCommand {
-  heroku: APIClient
   registry: BuildpackRegistry
 
-  constructor(heroku: APIClient) {
-    this.heroku = heroku
+  constructor() {
     this.registry = new BuildpackRegistry()
   }
 
-  async clear(app: string, command: 'clear' | 'remove', action: 'cleared' | 'removed', json = false) {
-    await this.put(app, [])
+  display(buildpacks: BuildpackResponse[], indent: string) {
+    if (buildpacks.length === 1) {
+      ux.stdout(this.registryUrlToName(buildpacks[0].buildpack.url ?? buildpacks[0].buildpack.name ?? '', true))
+    } else {
+      for (const [i, b] of buildpacks.entries()) {
+        ux.stdout(`${indent}${i + 1}. ${this.registryUrlToName(b.buildpack.url ?? b.buildpack.name ?? '', true)}`)
+      }
+    }
+  }
 
-    // The caller prints the now-empty buildpack list with this.logJson([]).
-    if (json) return
-
-    const configVars: any = await this.heroku.get(`/apps/${app}/config-vars`)
+  displayClear(app: string, command: 'clear' | 'remove', action: 'cleared' | 'removed', warning?: BuildpackConfigVarWarning) {
     const message = `Buildpack${command === 'clear' ? 's' : ''} ${action}.`
-    if (configVars.body.BUILDPACK_URL) {
+    if (warning === 'BUILDPACK_URL') {
       ux.stdout(message)
-      ux.warn('The BUILDPACK_URL config var is still set and will be used for the next release')
-    } else if (configVars.body.LANGUAGE_PACK_URL) {
+      ux.warn(buildpackConfigVarWarningMessages[warning])
+    } else if (warning === 'LANGUAGE_PACK_URL') {
       ux.stdout(message)
-      ux.warn('The LANGUAGE_PACK_URL config var is still set and will be used for the next release')
+      ux.warn(buildpackConfigVarWarningMessages[warning])
     } else {
       ux.stdout(`${message} Next release on ${color.app(app)} will detect buildpacks normally.`)
     }
   }
 
-  display(buildpacks: BuildpackResponse[], indent: string) {
-    if (buildpacks.length === 1) {
-      ux.stdout(this.registryUrlToName(buildpacks[0].buildpack.url, true))
-    } else {
-      for (const [i, b] of buildpacks.entries()) {
-        ux.stdout(`${indent}${i + 1}. ${this.registryUrlToName(b.buildpack.url, true)}`)
-      }
-    }
-  }
-
   displayUpdate(app: string, remote: string, buildpacks: BuildpackResponse[], action: 'added' | 'removed' | 'set') {
     if (buildpacks.length === 1) {
-      ux.stdout(`Buildpack ${action}. Next release on ${color.app(app)} will use ${this.registryUrlToName(buildpacks[0].buildpack.url)}.`)
+      ux.stdout(`Buildpack ${action}. Next release on ${color.app(app)} will use ${this.registryUrlToName(buildpacks[0].buildpack.url ?? buildpacks[0].buildpack.name ?? '')}.`)
       ux.stdout(`Run ${color.code(push(remote))} to create a new release using this buildpack.`)
     } else {
       ux.stdout(`Buildpack ${action}. Next release on ${color.app(app)} will use:`)
@@ -65,40 +69,8 @@ export class BuildpackCommand {
     }
   }
 
-  async fetch(app: string, isFirApp = false): Promise<any[]> {
-    let buildpacks: any
-    if (isFirApp) {
-      const {body: releases} = await this.heroku.request<Heroku.Release[]>(`/apps/${app}/releases`, {
-        headers: {
-          Accept: 'application/vnd.heroku+json; version=3.sdk',
-          Range: 'version ..; max=10, order=desc',
-        },
-        partial: true,
-      })
-      if (releases.length === 0 || releases[0].oci_image === null) return []
-      const latestImageId = releases[0].oci_image.id
-      const {body: ociImages} = await this.heroku.get<OciImage[]>(`/apps/${app}/oci-images/${latestImageId}`, {
-        headers: {
-          Accept: 'application/vnd.heroku+json; version=3.sdk',
-        },
-      })
-      buildpacks = ociImages[0].buildpacks.map((b, index) => ({
-        buildpack: {
-          name: b.id,
-          url: b.id || b.homepage,
-        },
-        ordinal: index,
-      }))
-    } else {
-      const {body: buildpackInstallations} = await this.heroku.get(`/apps/${app}/buildpack-installations`)
-      buildpacks = buildpackInstallations
-    }
-
-    return this.mapBuildpackResponse(buildpacks)
-  }
-
   findIndex(buildpacks: BuildpackResponse[], index?: number) {
-    if (index) {
+    if (index !== undefined) {
       return _.findIndex(buildpacks, (b: BuildpackResponse) => b.ordinal + 1 === index)
     }
 
@@ -107,36 +79,20 @@ export class BuildpackCommand {
 
   async findUrl(buildpacks: BuildpackResponse[], buildpack: string): Promise<number> {
     const mappedUrl = await this.lookupRegistryUrl(buildpack)
-    return _.findIndex(buildpacks, (b: BuildpackResponse) => b.buildpack.url === buildpack || b.buildpack.url === mappedUrl)
-  }
-
-  mapBuildpackResponse(buildpacks: BuildpackResponse[]): BuildpackResponse[] {
-    return buildpacks.map((bp: BuildpackResponse) => {
-      bp.buildpack.url = bp.buildpack.url.replace(/^urn:buildpack:/, '')
-      return bp
+    return _.findIndex(buildpacks, (b: BuildpackResponse) => {
+      const installedUrl = b.buildpack.url?.replace(/^urn:buildpack:/, '')
+      const installedName = b.buildpack.name?.replace(/^urn:buildpack:/, '')
+      return installedUrl === buildpack
+        || installedName === buildpack
+        || (mappedUrl !== undefined && installedUrl === mappedUrl)
     })
   }
 
-  async mutate(app: string, buildpacks: BuildpackResponse[], spliceIndex: number, buildpack: string, command: 'add' | 'remove' | 'set'): Promise<BuildpackResponse[]> {
-    const buildpackUpdates = buildpacks.map((b: BuildpackResponse) => ({buildpack: b.buildpack.url}))
-
-    const howmany = (command === 'add') ? 0 : 1
-    const urls = (command === 'remove') ? [] : [{buildpack: await this.registryNameToUrl(buildpack)}]
-
-    const indexes: any[] = [spliceIndex, howmany]
-    const array: any[] = indexes.concat(urls)
-    Array.prototype.splice.apply(buildpackUpdates, array as any)
-
-    return this.put(app, buildpackUpdates)
-  }
-
-  async put(app: string, buildpackUpdates: {buildpack: string}[]): Promise<BuildpackResponse[]> {
-    const {body: buildpacks} = await this.heroku.put<any>(`/apps/${app}/buildpack-installations`, {
-      body: {updates: buildpackUpdates},
-      headers: {Range: ''},
-    })
-
-    return this.mapBuildpackResponse(buildpacks)
+  normalizeForOutput(buildpacks: BuildpackResponse[]): BuildpackResponse[] {
+    return buildpacks.map(installation => ({
+      ...installation,
+      buildpack: normalizeBuildpack(installation.buildpack),
+    }))
   }
 
   async registryNameToUrl(buildpack: string): Promise<string> {
@@ -164,6 +120,18 @@ export class BuildpackCommand {
     }
 
     return buildpack
+  }
+
+  // Maps the SDK's typed no-usable-URL error to a user-facing exit. The SDK reports the 1-based
+  // position of the first retained record before the change, so no CLI-side recalculation is needed.
+  rethrowNoUsableUrl<T>(fn: () => Promise<T>): Promise<T> {
+    return fn().catch((error: unknown) => {
+      if (error instanceof BuildpackNoUsableUrlError) {
+        ux.error(error.message, {exit: 1})
+      }
+
+      throw error
+    })
   }
 
   validateIndex(index: number) {
