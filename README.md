@@ -37,6 +37,49 @@ For problems directly related to the CLI, [add an issue on GitHub](https://githu
 
 For other issues, [submit a support ticket](https://help.heroku.com/).
 
+Telemetry
+=========
+
+The CLI sends usage and error data to Heroku to help us find bugs and improve the CLI. It sends this data from a separate background process, so it adds little time to your commands and can't make them fail.
+
+What it sends:
+
+- **Usage analytics (Herokulytics):** the command name, the plugin and version that provided it, the CLI version, your OS and shell, whether you used shell completion, and a random install ID.
+- **Performance data (OpenTelemetry):** the command name, how long it ran, its exit code, the CLI version, your OS and whether it ran in a terminal. When a command fails, also the error's name, code, message and stack trace, with credentials removed, and any HTTP status and API error ID.
+- **Error reports (Sentry):** the error message and stack trace for unexpected errors, with credentials removed, plus the CLI version and your OS.
+
+Herokulytics and OpenTelemetry data go with your Heroku API token when you're logged in. The CLI doesn't send your command's arguments or flag values, though an error message can include one, such as an app name.
+
+On Windows, telemetry is off unless `ENABLE_WINDOWS_TELEMETRY=true` is set.
+
+### Turning telemetry off
+
+Any one of these turns off all three kinds of telemetry:
+
+- Set `DISABLE_TELEMETRY` to `1`, `true` or `yes` (any case).
+- Set `DO_NOT_TRACK` to `1`, `true` or `yes`, the [cross-tool convention](https://consoledonottrack.com/).
+- Set `HEROKU_SKIP_ANALYTICS` to `1`, `true` or `yes`.
+- Set `"skipAnalytics": true` in the CLI's `config.json`, which is at `~/.local/share/heroku/config.json` on macOS and Linux (or `$XDG_DATA_HOME/heroku/config.json`), and `%LOCALAPPDATA%\heroku\config.json` on Windows.
+
+| Shell | For this session | For good |
+| --- | --- | --- |
+| bash, zsh | `export DISABLE_TELEMETRY=true` | Add the same line to `~/.bashrc` or `~/.zshrc` |
+| PowerShell | `$env:DISABLE_TELEMETRY='true'` | `setx DISABLE_TELEMETRY true` (applies to new terminals) |
+| Command Prompt | `set DISABLE_TELEMETRY=true` | `setx DISABLE_TELEMETRY true` (applies to new terminals) |
+
+These work the same way in CI: set `DISABLE_TELEMETRY` or `DO_NOT_TRACK` in your pipeline's environment. Running in CI doesn't turn telemetry off on its own.
+
+To check whether telemetry is on, run a command with `DEBUG=heroku:analytics`. The CLI prints whether it's on, and the background process writes what it sends to `telemetry-worker.log` in the CLI's cache directory: `~/Library/Caches/heroku` on macOS, `~/.cache/heroku` on Linux and `%LOCALAPPDATA%\heroku` on Windows.
+
+### Network access
+
+If you allow outbound traffic by host, telemetry uses:
+
+- `backboard.heroku.com`, for usage analytics and performance data
+- `o4508609692368896.ingest.us.sentry.io`, for error reports
+
+The CLI works normally if these hosts are blocked; only the telemetry is lost.
+
 [Contributors](https://github.com/heroku/cli/contributors)
 
 <!-- commands -->

@@ -1,4 +1,5 @@
 import debug from 'debug'
+import {readFileSync} from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -19,6 +20,18 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 let version: string | undefined
 let cachedToken: string | undefined
 let cacheDir: string | undefined
+let configFileOptOut = false
+
+/** Values that turn an opt-out variable on, compared case-insensitively. */
+const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
+
+/**
+ * Whether an opt-out environment variable is on: `1`, `true` or `yes`, in any
+ * case. Anything else, including unset, empty and `0`, leaves telemetry on.
+ */
+export function isOptOutValue(value: string | undefined): boolean {
+  return value !== undefined && OPT_OUT_VALUES.has(value.trim().toLowerCase())
+}
 
 export interface CLIError extends Error {
   _type?: 'error'
@@ -91,11 +104,13 @@ export function computeDuration(cmdStartTime: number): number {
 }
 
 /**
- * Get the reason why telemetry is disabled (for logging purposes)
+ * Get the reason why telemetry is disabled (for logging purposes), or null
+ * when it's enabled. The user's own opt-outs come first.
  */
 export function getTelemetryDisabledReason(): null | string {
-  if (process.env.DISABLE_TELEMETRY === 'true') {
-    return 'DISABLE_TELEMETRY=true'
+  const userOptOut = getUserOptOutReason()
+  if (userOptOut) {
+    return userOptOut
   }
 
   if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
@@ -150,23 +165,55 @@ export function getVersion(): string {
 }
 
 /**
- * Check if telemetry is enabled based on environment variables
- * Returns both the enabled status and a reason string for logging
+ * Get which of the user's own opt-outs is on, or null. Unlike
+ * getTelemetryDisabledReason, this leaves out the Windows and test-environment
+ * gates, so it's the check to repeat right before anything is sent.
+ */
+export function getUserOptOutReason(): null | string {
+  for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'HEROKU_SKIP_ANALYTICS']) {
+    if (isOptOutValue(process.env[name])) {
+      return `${name}=${process.env[name]}`
+    }
+  }
+
+  if (configFileOptOut) {
+    return 'skipAnalytics is true in config.json'
+  }
+
+  return null
+}
+
+/**
+ * Check if telemetry (Herokulytics, OpenTelemetry and Sentry) is enabled
  */
 export function isTelemetryEnabled(): boolean {
-  if (process.env.DISABLE_TELEMETRY === 'true') {
-    return false
-  }
+  return getTelemetryDisabledReason() === null
+}
 
-  if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
-    return false
-  }
+/**
+ * Read the `skipAnalytics` setting from the CLI's `config.json` (in the data
+ * dir, or the config dir where older CLIs kept it), so the setting turns off
+ * all telemetry, not just Herokulytics. Called once, by the init hook. A
+ * missing or unreadable file leaves telemetry on.
+ */
+export function loadConfigFileOptOut(dataDir: string, configDir: string): void {
+  configFileOptOut = false
+  for (const dir of [dataDir, configDir]) {
+    let text: string
+    try {
+      text = readFileSync(path.join(dir, 'config.json'), 'utf8')
+    } catch {
+      continue
+    }
 
-  if (process.env.IS_HEROKU_TEST_ENV === 'true') {
-    return false
-  }
+    try {
+      configFileOptOut = JSON.parse(text)?.skipAnalytics === true
+    } catch {
+      telemetryDebug('Could not parse config.json, ignoring its skipAnalytics setting')
+    }
 
-  return true
+    return
+  }
 }
 
 /**

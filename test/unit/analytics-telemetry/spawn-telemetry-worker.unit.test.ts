@@ -8,7 +8,9 @@ import os from 'node:os'
 import path from 'node:path'
 import * as sinon from 'sinon'
 
-import {setCacheDir, Telemetry, telemetryDebug} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {
+  loadConfigFileOptOut, setCacheDir, Telemetry, telemetryDebug,
+} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {
   MAX_ENV_PAYLOAD_LENGTH, parseWorkerEnvelope, PAYLOAD_DIR_ENV, PAYLOAD_DIR_NAME, PAYLOAD_ENV,
 } from '../../../src/lib/analytics-telemetry/worker-handoff.js'
@@ -148,6 +150,37 @@ describe('spawnTelemetryWorker', function () {
 
     expect(() => spawnTelemetryWorker(circular as unknown as Telemetry)).to.not.throw()
     expect(spawn.notCalled).to.be.true
+  })
+
+  describe('when the user has opted out', function () {
+    let dir: string
+
+    beforeEach(function () {
+      dir = mkdtempSync(path.join(os.tmpdir(), 'spawn-opt-out-'))
+    })
+
+    afterEach(function () {
+      delete process.env.DO_NOT_TRACK
+      rmSync(dir, {force: true, recursive: true})
+      // With the file gone, this clears the opt-out for later tests.
+      loadConfigFileOptOut(dir, dir)
+    })
+
+    it('does not spawn a worker when an opt-out variable is set', function () {
+      const {spawn} = stubSpawn()
+      process.env.DO_NOT_TRACK = '1'
+      spawnTelemetryWorker(telemetry)
+      expect(spawn.notCalled).to.be.true
+    })
+
+    it('does not spawn a worker when config.json sets skipAnalytics', function () {
+      const {spawn} = stubSpawn()
+      writeFileSync(path.join(dir, 'config.json'), JSON.stringify({schema: 1, skipAnalytics: true}))
+      loadConfigFileOptOut(dir, dir)
+      // A Ctrl-C error, as bin/run.js's signal handler would send it.
+      spawnTelemetryWorker(Object.assign(new Error('Received SIGINT'), {cliRunDuration: 10}))
+      expect(spawn.notCalled).to.be.true
+    })
   })
 
   describe('with heroku:analytics debugging on', function () {
