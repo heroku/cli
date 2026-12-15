@@ -1,7 +1,5 @@
 import {Hook} from '@oclif/core/hooks'
 
-import Git from '../../lib/git/git.js'
-
 const hook: Hook.Init = async function () {
   // Skip for --version / --help / completion-style invocations to avoid a needless git subprocess.
   // Version-style invocations include `--version` plus any `oclif.additionalVersionFlags`
@@ -30,6 +28,10 @@ const hook: Hook.Init = async function () {
   ])
   if (!arg || skip.has(arg) || arg.startsWith('autocomplete')) return
 
+  // Loaded only now, so the skipped invocations don't pay for it: git.js
+  // imports @heroku-cli/command, which takes over 100 ms to load, and
+  // version and help never otherwise load it.
+  const {default: Git} = await import('../../lib/git/git.js')
   const git = new Git()
   try {
     await git.configureCredentialHelper()
