@@ -6,7 +6,6 @@ import {experimentalFeatureExtensions} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core/ux'
 
 import {warnDelinquency} from '../../lib/delinquency.js'
-import {toLegacyApiError} from '../../lib/labs-errors.js'
 import {createSDK} from '../../lib/sdk.js'
 
 export default class LabsIndex extends Command {
@@ -23,16 +22,11 @@ export default class LabsIndex extends Command {
     const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions]})
 
     // JSON keeps the raw API arrays in API order; human output is filtered and sorted by the SDK.
-    let listing
-    try {
-      listing = await platform.experimentalFeature.list({
-        appIdentity: flags.app,
-        includeDelinquency: true,
-        raw: flags.json,
-      })
-    } catch (error) {
-      throw toLegacyApiError(error)
-    }
+    const listing = await platform.experimentalFeature.list({
+      appIdentity: flags.app,
+      includeDelinquency: true,
+      raw: flags.json,
+    })
 
     const {appFeatures, currentUser, delinquency, userFeatures} = listing
     warnDelinquency(this, 'account', delinquency ?? null)

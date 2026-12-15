@@ -3,7 +3,6 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {experimentalFeatureExtensions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
-import {toLegacyApiError} from '../../lib/labs-errors.js'
 import {createSDK} from '../../lib/sdk.js'
 
 function print(feature: {description: string; doc_url: string; enabled: boolean; name: string}) {
@@ -32,12 +31,7 @@ export default class LabsInfo extends Command {
   async run() {
     const {args, flags} = await this.parse(LabsInfo)
     const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions]})
-    let feature
-    try {
-      ({feature} = await platform.experimentalFeature.info(args.feature, {appIdentity: flags.app}))
-    } catch (error) {
-      throw toLegacyApiError(error)
-    }
+    const {feature} = await platform.experimentalFeature.info(args.feature, {appIdentity: flags.app})
 
     if (flags.json) {
       this.logJson(feature)

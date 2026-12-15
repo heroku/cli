@@ -4,7 +4,6 @@ import {accountExtensions, experimentalFeatureExtensions} from '@heroku/sdk/exte
 import {Args, ux} from '@oclif/core'
 
 import {resolveAccountLabel} from '../../lib/labs-account-label.js'
-import {toLegacyApiError} from '../../lib/labs-errors.js'
 import {createSDK} from '../../lib/sdk.js'
 
 export default class LabsEnable extends Command {
@@ -22,25 +21,21 @@ export default class LabsEnable extends Command {
     const {args, flags} = await this.parse(LabsEnable)
     const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions, accountExtensions]})
 
-    try {
-      await platform.experimentalFeature.enable(args.feature, {
-        appIdentity: flags.app,
-        beforeMutation: async resolved => {
-          if (resolved.scope === 'account') {
-            const label = await resolveAccountLabel(
-              this,
-              () => platform.account.getWithDelinquency(),
-              'your account',
-            )
-            ux.action.start(`Enabling ${color.name(args.feature)} for ${color.user(label)}`)
-          } else {
-            ux.action.start(`Enabling ${color.name(args.feature)} for ${color.app(flags.app ?? '')}`)
-          }
-        },
-      })
-    } catch (error) {
-      throw toLegacyApiError(error)
-    }
+    await platform.experimentalFeature.enable(args.feature, {
+      appIdentity: flags.app,
+      beforeMutation: async resolved => {
+        if (resolved.scope === 'account') {
+          const label = await resolveAccountLabel(
+            this,
+            () => platform.account.getWithDelinquency(),
+            'your account',
+          )
+          ux.action.start(`Enabling ${color.name(args.feature)} for ${color.user(label)}`)
+        } else {
+          ux.action.start(`Enabling ${color.name(args.feature)} for ${color.app(flags.app ?? '')}`)
+        }
+      },
+    })
 
     ux.action.stop()
   }

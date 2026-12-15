@@ -1,9 +1,6 @@
-import {HerokuAPIError} from '@heroku-cli/command'
 import {runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
 import {ExperimentalFeatureNotFoundError} from '@heroku/sdk/extensions/platform'
-import {Exit, handle} from '@oclif/core/handle'
-import ansis from 'ansis'
 import {expect} from 'chai'
 import * as sinon from 'sinon'
 
@@ -121,55 +118,5 @@ describe('labs:info', function () {
     expect(stdout).to.equal('=== feature-a\n\nDescription: a user lab feature\nEnabled:     true\nDocs:        https://devcenter.heroku.com\n')
     expect(stderr).to.be.empty
     expect(fakePlatform.experimentalFeature.info.calledOnceWithExactly('feature-a', {appIdentity: 'myapp'})).to.equal(true)
-  })
-
-  it('keeps the legacy trailers and exit code for a non-404 lookup failure', async function () {
-    fakePlatform.experimentalFeature.info.rejects(Object.assign(new Error('Too many requests.'), {
-      body: {id: 'rate_limit', message: 'Too many requests.', url: 'https://devcenter.heroku.com/x'},
-      statusCode: 429,
-    }))
-
-    const {error, stderr, stdout} = await runCommand(LabsInfo, ['feature-a'])
-
-    expect(error).to.be.instanceOf(HerokuAPIError)
-    expect(error?.message).to.equal('Too many requests.\n\nError ID: rate_limit\nSee https://devcenter.heroku.com/x for more information.')
-    expect((error as HerokuAPIError).oclif.exit).to.equal(2)
-    expect(stdout).to.equal('')
-    expect(stderr).to.be.empty
-  })
-
-  it('renders the legacy not-found message, trailers, and exit code for a 404 body', async function () {
-    const body = {
-      id: 'not_found',
-      message: 'Couldn\'t find that feature.',
-      url: 'https://devcenter.heroku.com/articles/heroku-labs',
-    }
-    const cause = Object.assign(new Error(body.message), {body, statusCode: 404})
-    fakePlatform.experimentalFeature.info.rejects(new ExperimentalFeatureNotFoundError('feature-a', body.message, {cause}))
-
-    const {error, stderr, stdout} = await runCommand(LabsInfo, ['feature-a'])
-
-    expect(error).to.be.instanceOf(HerokuAPIError)
-    expect(error?.message).to.equal(`${body.message}\n\nError ID: not_found\nSee ${body.url} for more information.`)
-    expect((error as HerokuAPIError).oclif.exit).to.equal(2)
-    expect(stdout).to.equal('')
-    expect(stderr).to.be.empty
-
-    // Drive the same oclif handler the CLI entrypoint uses, so the asserted stderr is what the user sees.
-    const printed: string[] = []
-    sinon.stub(console, 'error').callsFake((...args: unknown[]) => {
-      printed.push(args.map(String).join(' '))
-    })
-    const exitStub = sinon.stub(Exit, 'exit')
-    await handle(error as Error)
-
-    expect(ansis.strip(printed.join('\n'))).to.equal([
-      ' ›   Error: Couldn\'t find that feature.',
-      ' ›',
-      ' ›   Error ID: not_found',
-      ' ›   See https://devcenter.heroku.com/articles/heroku-labs for more ',
-      ' ›   information.',
-    ].join('\n'))
-    expect(exitStub.calledOnceWithExactly(2)).to.equal(true)
   })
 })

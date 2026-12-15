@@ -25,7 +25,7 @@ export async function resolveAccountLabel(
     result = await lookup()
   } catch (error: unknown) {
     if (isAbortError(error)) throw error
-    command.warn(`Couldn't look up the account for the spinner label; continuing. ${messageOf(error)}`)
+    command.warn(`Couldn't look up your account; continuing. ${messageOf(error)}`)
     return fallback
   }
 

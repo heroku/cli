@@ -207,8 +207,8 @@ describe('labs', function () {
     expect(stderr).to.contain(suspensionTime.toUTCString())
   })
 
-  it('succeeds without a delinquency warning when the delinquency lookup soft-fails', async function () {
-    // The SDK soft-fails a delinquency read error to null; the CLI must render output with no warning.
+  it('renders exact output for one feature with no delinquency and no error', async function () {
+    // Delinquency is null (no warning). The SDK's soft-fail itself is covered by SDK tests, not here.
     fakePlatform.experimentalFeature.list.resolves({
       currentUser: {email: 'gandalf@heroku.com'},
       delinquency: null,

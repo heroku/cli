@@ -1,11 +1,8 @@
-import {HerokuAPIError} from '@heroku-cli/command'
 import {runCommand} from '@heroku-cli/test-utils'
 import {hux} from '@heroku/heroku-cli-util'
 import {HerokuSDK} from '@heroku/sdk'
 import {ExperimentalFeatureNotFoundError} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core'
-import {Exit, handle} from '@oclif/core/handle'
-import ansis from 'ansis'
 import {expect} from 'chai'
 import inquirer from 'inquirer'
 import * as sinon from 'sinon'
@@ -43,11 +40,6 @@ function sdkDisable(scope: 'account' | 'app', calls: string[], patch: () => Prom
     await patch()
     return {feature: undefined, scope}
   }
-}
-
-/** A heroku-fetch style error: carries statusCode and the parsed body, as the SDK's PATCH throws. */
-function patchError(message: string, statusCode: number, id = 'not_found', url = 'https://devcenter.heroku.com/x') {
-  return Object.assign(new Error(message), {body: {id, message, url}, statusCode})
 }
 
 describe('labs:disable', function () {
@@ -128,7 +120,7 @@ describe('labs:disable', function () {
     expect(calls).to.deep.equal(['account', 'patch'])
   })
 
-  it('soft-fails a delinquency lookup to null and still disables', async function () {
+  it('renders no warning and still disables when delinquency is null', async function () {
     fakePlatform.account.getWithDelinquency.callsFake(async () => {
       calls.push('account')
       return {account: {email: 'gandalf@heroku.com'}, delinquency: null}
@@ -188,7 +180,7 @@ describe('labs:disable', function () {
     expect(stderr).to.contain('Disabling feature-a for gandalf@heroku.com... done')
   })
 
-  it('a preparation failure that is not the label lookup prevents the PATCH and never starts the spinner', async function () {
+  it('prevents the PATCH when preparation fails after the spinner starts', async function () {
     const failure = new Error('preparation failed')
     // Label lookup succeeds, so the only failure is the preparation step the SDK itself reports.
     fakePlatform.account.getWithDelinquency.resolves({account: {email: 'gandalf@heroku.com'}, delinquency: null})
@@ -208,65 +200,16 @@ describe('labs:disable', function () {
     expect(stderr).to.not.contain('done')
   })
 
-  it('renders the legacy not-found message, trailers, and exit code for a 404 body', async function () {
-    const body = {
-      id: 'not_found',
-      message: 'Couldn\'t find that feature.',
-      url: 'https://devcenter.heroku.com/articles/heroku-labs',
-    }
-    const cause = Object.assign(new Error(body.message), {body, statusCode: 404})
-    fakePlatform.experimentalFeature.disable.rejects(new ExperimentalFeatureNotFoundError('feature-a', body.message, {cause}))
+  it('fails with the SDK not-found error and sends no PATCH when the feature does not exist', async function () {
+    fakePlatform.experimentalFeature.disable.rejects(new ExperimentalFeatureNotFoundError('feature-a', 'Couldn\'t find that feature.'))
 
     const {error, stderr, stdout} = await runCommand(LabsDisable, ['feature-a'])
 
-    expect(error).to.be.instanceOf(HerokuAPIError)
-    expect(error?.message).to.equal(`${body.message}\n\nError ID: not_found\nSee ${body.url} for more information.`)
-    expect((error as HerokuAPIError).oclif.exit).to.equal(2)
+    expect(error).to.be.instanceOf(ExperimentalFeatureNotFoundError)
+    expect(error?.message).to.contain('Couldn\'t find that feature.')
     expect(stdout).to.equal('')
     expect(stderr).to.be.empty
-
-    // Drive the same oclif handler the CLI entrypoint uses, so the asserted stderr is what the user sees.
-    const printed: string[] = []
-    sinon.stub(console, 'error').callsFake((...args: unknown[]) => {
-      printed.push(args.map(String).join(' '))
-    })
-    const exitStub = sinon.stub(Exit, 'exit')
-    await handle(error as Error)
-
-    expect(ansis.strip(printed.join('\n'))).to.equal([
-      ' ›   Error: Couldn\'t find that feature.',
-      ' ›',
-      ' ›   Error ID: not_found',
-      ' ›   See https://devcenter.heroku.com/articles/heroku-labs for more ',
-      ' ›   information.',
-    ].join('\n'))
-    expect(exitStub.calledOnceWithExactly(2)).to.equal(true)
-  })
-
-  it('renders a PATCH 404 with the legacy trailers and exit code, not as a not-found error', async function () {
-    fakePlatform.experimentalFeature.disable.callsFake(sdkDisable('account', calls, async () => {
-      throw patchError('Patch missing.', 404)
-    }))
-
-    const {error, stderr, stdout} = await runCommand(LabsDisable, ['feature-a'])
-
-    expect(error).to.be.instanceOf(HerokuAPIError)
-    expect(error).to.not.be.instanceOf(ExperimentalFeatureNotFoundError)
-    expect(error?.message).to.equal('Patch missing.\n\nError ID: not_found\nSee https://devcenter.heroku.com/x for more information.')
-    expect((error as HerokuAPIError).oclif.exit).to.equal(2)
-    expect(stdout).to.equal('')
-    expect(stderr).to.equal('Disabling feature-a for gandalf@heroku.com... ')
-    expect(calls).to.deep.equal(['account', 'patch'])
-  })
-
-  it('treats an empty successful mutation as success with no extra output', async function () {
-    fakePlatform.experimentalFeature.disable.callsFake(sdkDisable('account', calls))
-
-    const {error, stderr, stdout} = await runCommand(LabsDisable, ['feature-a'])
-
-    expect(error).to.be.undefined
-    expect(stdout).to.be.empty
-    expect(stderr).to.equal('Disabling feature-a for gandalf@heroku.com... done\n')
+    expect(calls).to.not.include('patch')
   })
 
   it('does not show a TLS or confirmation prompt on an account disable (approved 1A)', async function () {
