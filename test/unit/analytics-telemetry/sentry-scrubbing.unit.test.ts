@@ -1,8 +1,10 @@
 import type {ErrorEvent, EventHint} from '@sentry/node'
 
 import {expect} from 'chai'
+import sinon from 'sinon'
 
 import {buildSentryOptions} from '../../../src/lib/analytics-telemetry/sentry-client.js'
+import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
 // flag this file. None of them is a real credential.
@@ -35,7 +37,22 @@ describe('sentry options', function () {
     expect(buildSentryOptions().skipOpenTelemetrySetup).to.equal(true)
   })
 
+  it('does not collect the hostname', function () {
+    expect(buildSentryOptions().includeServerName).to.equal(false)
+  })
+
   describe('beforeSend scrubbing', function () {
+    let restoreMachine: () => void
+
+    beforeEach(function () {
+      restoreMachine = saveMachine()
+      onMachine()
+    })
+
+    afterEach(function () {
+      restoreMachine()
+    })
+
     it('redacts a ?token= query parameter in a URL', function () {
       const message = `HTTP Error 500 for GET https://api.heroku.com/apps/x?token=${FAKE_QUERY_TOKEN}&other=1`
       const event = scrub(errorEvent(message))
@@ -110,6 +127,32 @@ describe('sentry options', function () {
       expect(event.exception!.values![0].value).to.equal('EACCES: permission denied, open \'~/.netrc\'')
       expect(event.message).to.equal(String.raw`open ~\_netrc failed`)
       expect(JSON.stringify(event)).to.not.include('jane')
+    })
+
+    it('replaces a Windows profile with a space in its name and other Windows paths', function () {
+      const path = String.raw`C:\Users\jane doe\AppData\Local\heroku\client\lib\run.js`
+      const event = scrub({
+        exception: {
+          values: [{
+            stacktrace: {frames: [{abs_path: path, filename: path}]},
+            type: 'Error',
+            value: String.raw`ENOENT: no such file or directory, open '\\fileserver\home\jane\_netrc'`,
+          }],
+        },
+        message: String.raw`open \\wsl$\Ubuntu\home\jane\.netrc failed`,
+      } as Partial<ErrorEvent>)
+      const frame = event.exception!.values![0].stacktrace!.frames![0]
+      expect(frame.abs_path).to.equal(String.raw`~\AppData\Local\heroku\client\lib\run.js`)
+      expect(event.exception!.values![0].value).to.equal(String.raw`ENOENT: no such file or directory, open '<unc>'`)
+      expect(event.message).to.equal(String.raw`open ~\.netrc failed`)
+      expect(JSON.stringify(event)).to.not.match(/jane|fileserver/)
+    })
+
+    it('scrubs an email address in the domain the user belongs to', function () {
+      sinon.restore()
+      onMachine({env: {USERDOMAIN: 'CONTOSO'}, platform: 'win32'})
+      const event = scrub(errorEvent('Permission denied for jane.doe@contoso.com'))
+      expect(JSON.stringify(event)).to.not.include('jane.doe')
     })
 
     it('tags an API failure with its status code and API error code', function () {

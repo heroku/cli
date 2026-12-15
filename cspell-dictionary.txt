@@ -63,6 +63,7 @@ compaudit
 compdef
 COMPFUNC
 compinit
+contoso
 createdb
 credname
 creds
@@ -70,6 +71,7 @@ crtfile
 csrfile
 currentpassword
 CWORD
+cygdrive
 daservice
 datahdr
 datawidth
@@ -147,6 +149,7 @@ inreplace
 iotta
 ipages
 ituples
+janeepc
 jedec
 keyevent
 keyout
@@ -163,6 +166,7 @@ LOCALAPPDATA
 localspace
 logfile
 loglevel
+LOGONSERVER
 logplex
 lolex
 lowercasedb
@@ -357,6 +361,7 @@ rootfulroot
 routable
 rowcount
 ruleset
+runneradmin
 runtest
 schemaname
 searchpath
@@ -421,6 +426,8 @@ unschedules
 unscheduling
 unsetting
 usename
+USERDNSDOMAIN
+USERDOMAIN
 userid
 usesysid
 urijs
