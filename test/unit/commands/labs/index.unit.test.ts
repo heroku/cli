@@ -133,6 +133,7 @@ describe('labs', function () {
 
     expect(stdout).to.equal('=== User Features gandalf@heroku.com\n\n[+] zeta   last feature\n[ ] alpha  first feature\n')
     expect(stderr).to.be.empty
+    expect(fakePlatform.experimentalFeature.list.calledOnceWithExactly({appIdentity: undefined, includeDelinquency: true, raw: undefined})).to.equal(true)
   })
 
   it('keeps general features and api order in json output', async function () {
