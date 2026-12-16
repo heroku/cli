@@ -3,13 +3,18 @@ import type {AddressInfo} from 'node:net'
 import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http'
 import {expect} from 'chai'
 import nock from 'nock'
+import fs from 'node:fs'
 import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 
 import {
   authorizationHeaders,
   createProxyTransport,
   createTraceExporter,
+  proxyCertificates,
   proxyFor,
+  proxyUrl,
 } from '../../../src/lib/analytics-telemetry/otlp-trace-exporter.js'
 
 const BACKBOARD = new URL('https://backboard.heroku.com/otel/v1/traces')
@@ -51,9 +56,62 @@ describe('otlp-trace-exporter', function () {
     })
   })
 
+  describe('proxyUrl', function () {
+    it('uses port 8080 when the URL has none, as http-call does', function () {
+      expect(proxyUrl('http://proxy.corp').href).to.equal('http://proxy.corp:8080/')
+      expect(proxyUrl('http://proxy.corp:80').href).to.equal('http://proxy.corp:8080/')
+      expect(proxyUrl('http://proxy.corp:3128').href).to.equal('http://proxy.corp:3128/')
+    })
+
+    it('reaches an https:// proxy over plain HTTP, as http-call does', function () {
+      expect(proxyUrl('https://proxy.corp:3128').href).to.equal('http://proxy.corp:3128/')
+    })
+
+    it('keeps the username and password', function () {
+      expect(proxyUrl('http://user:p%40ss@proxy.corp:3128').href).to.equal('http://user:p%40ss@proxy.corp:3128/')
+    })
+
+    it('keeps an IPv6 address', function () {
+      expect(proxyUrl('http://[::1]:3128').href).to.equal('http://[::1]:3128/')
+    })
+
+    it('throws for a URL that is not valid, or has no host, without the URL in the message', function () {
+      expect(() => proxyUrl('http://user:secret@[bad')).to.throw(TypeError, 'The proxy URL is not valid')
+      expect(() => proxyUrl('10.0.0.1:3128')).to.throw(TypeError, 'The proxy URL is not valid')
+      expect(() => proxyUrl('proxy.corp:3128')).to.throw(TypeError, 'The proxy URL has no host')
+    })
+  })
+
+  describe('proxyCertificates', function () {
+    let dir: string
+
+    beforeEach(function () {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proxy-certs-'))
+    })
+
+    afterEach(function () {
+      fs.rmSync(dir, {force: true, recursive: true})
+    })
+
+    it('is empty without SSL_CERT_FILE or SSL_CERT_DIR', function () {
+      expect(proxyCertificates({})).to.deep.equal([])
+    })
+
+    it('reads SSL_CERT_FILE, then the files in SSL_CERT_DIR', function () {
+      const file = path.join(dir, 'file.pem')
+      const certs = path.join(dir, 'certs')
+      fs.writeFileSync(file, 'file')
+      fs.mkdirSync(path.join(certs, 'nested'), {recursive: true})
+      fs.writeFileSync(path.join(certs, 'a.pem'), 'a')
+
+      const read = proxyCertificates({SSL_CERT_DIR: certs, SSL_CERT_FILE: file})
+      expect(read.map(String)).to.deep.equal(['file', 'a'])
+    })
+  })
+
   describe('createTraceExporter', function () {
     let saved: Record<string, string | undefined>
-    const VARS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy']
+    const VARS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR']
 
     beforeEach(function () {
       saved = Object.fromEntries(VARS.map(name => [name, process.env[name]]))
@@ -78,6 +136,17 @@ describe('otlp-trace-exporter', function () {
       const exporter = createTraceExporter(BACKBOARD.href, {})
       expect(exporter).to.not.be.instanceOf(OTLPTraceExporter)
       await exporter.shutdown()
+    })
+
+    it('throws for a proxy URL that is not valid, rather than sending around the proxy', function () {
+      process.env.HTTPS_PROXY = 'http://user:secret@[bad'
+      expect(() => createTraceExporter(BACKBOARD.href, {})).to.throw('The proxy URL is not valid')
+    })
+
+    it('throws when SSL_CERT_FILE cannot be read', function () {
+      process.env.HTTPS_PROXY = 'http://127.0.0.1:9'
+      process.env.SSL_CERT_FILE = path.join(os.tmpdir(), 'no-such-cert.pem')
+      expect(() => createTraceExporter(BACKBOARD.href, {})).to.throw(/ENOENT/)
     })
   })
 

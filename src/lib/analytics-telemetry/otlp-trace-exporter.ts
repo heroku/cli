@@ -10,7 +10,10 @@ import {
 } from '@opentelemetry/otlp-exporter-base'
 import {JsonTraceSerializer} from '@opentelemetry/otlp-transformer'
 import {HttpsProxyAgent} from 'https-proxy-agent'
+import fs from 'node:fs'
 import https from 'node:https'
+import path from 'node:path'
+import tls from 'node:tls'
 
 import {telemetryDebug} from './telemetry-config.js'
 
@@ -40,10 +43,54 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = process.env): string
 }
 
 /**
+ * Where to reach proxy, the way http-call reaches it for the CLI's API
+ * requests: over plain HTTP whatever the scheme, on port 8080 unless the URL
+ * has another, with the URL's username and password. Throws if proxy isn't a
+ * URL with a host, without the URL in the message (it can carry a password).
+ */
+export function proxyUrl(proxy: string): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(proxy)
+  } catch {
+    throw new TypeError('The proxy URL is not valid')
+  }
+
+  if (!parsed.hostname) throw new TypeError('The proxy URL has no host')
+  const url = new URL('http://proxy.invalid')
+  url.hostname = parsed.hostname
+  // URL drops a scheme's default port, so http-call also uses 8080 for
+  // http://proxy:80. Matching that sends spans wherever API requests go.
+  url.port = parsed.port || '8080'
+  url.username = parsed.username
+  url.password = parsed.password
+  return url
+}
+
+/**
+ * The certificates http-call trusts for requests through a proxy: the file
+ * SSL_CERT_FILE names, and the files in SSL_CERT_DIR. They let a proxy that
+ * inspects TLS, with its own certificate authority, see the request.
+ */
+export function proxyCertificates(env: NodeJS.ProcessEnv = process.env): Buffer[] {
+  const files = env.SSL_CERT_FILE ? [env.SSL_CERT_FILE] : []
+  const dir = env.SSL_CERT_DIR
+  if (dir) {
+    for (const name of fs.readdirSync(dir)) {
+      const file = path.join(dir, name)
+      if (fs.statSync(file).isFile()) files.push(file)
+    }
+  }
+
+  return files.map(file => fs.readFileSync(file))
+}
+
+/**
  * Sends OTLP request bodies to url through an HTTP proxy. The OTel exporter's
  * own transport takes only https.Agent options, so it can't use a proxy.
+ * Certificates in ca are trusted as well as Node's own, not instead of them.
  */
-export function createProxyTransport(url: URL, headers: Record<string, string>, proxy: string): IExporterTransport {
+export function createProxyTransport(url: URL, headers: Record<string, string>, proxy: string | URL, ca: Buffer[] = []): IExporterTransport {
   const agent = new HttpsProxyAgent(proxy)
   return {
     send(data: Uint8Array, timeoutMs: number): Promise<ExportResponse> {
@@ -51,6 +98,7 @@ export function createProxyTransport(url: URL, headers: Record<string, string>, 
         const fail = (error: Error) => resolve({error, status: 'failure'})
         const request = https.request(url, {
           agent,
+          ...(ca.length > 0 && {ca: [...tls.rootCertificates, ...ca]}),
           headers: {...headers, 'Content-Length': data.byteLength},
           method: 'POST',
         }, response => {
@@ -75,7 +123,8 @@ export function createProxyTransport(url: URL, headers: Record<string, string>, 
 
 /**
  * The exporter for the CLI's spans: OTel's own, or one that goes through the
- * user's proxy if they have one for url.
+ * user's proxy if they have one for url. Throws if the proxy URL isn't valid
+ * or a certificate can't be read, rather than sending around the proxy.
  */
 export function createTraceExporter(url: string, headers: Record<string, string>): SpanExporter {
   const target = new URL(url)
@@ -88,6 +137,6 @@ export function createTraceExporter(url: string, headers: Record<string, string>
     ...headers,
     'Content-Type': 'application/json',
     'User-Agent': 'OTel-OTLP-Exporter-JavaScript',
-  }, proxy)
+  }, proxyUrl(proxy), proxyCertificates())
   return new OTLPExporterBase(createOtlpNetworkExportDelegate(getSharedConfigurationDefaults(), JsonTraceSerializer, transport))
 }
