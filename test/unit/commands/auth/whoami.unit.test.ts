@@ -94,6 +94,18 @@ describe('auth:whoami', function () {
       expect(stderr).to.include('  every app: Logs: read\n')
     })
 
+    it('shows a device login\'s description beside the expiry', async function () {
+      api.get('/oauth/authorizations/current').reply(200, {
+        ...current(['app:selected.dynos.write']),
+        description: 'Heroku CLI: laptop.local',
+        expires_at: new Date(Date.now() + (7 * 3_600_000) + (59 * 60_000) + 30_000).toISOString(),
+      })
+
+      const {stderr} = await runCommand(Whoami, [])
+
+      expect(stderr).to.include('Scoped token "Heroku CLI: laptop.local", expires in 7h 59m\n')
+    })
+
     it('without identity prints only the summary and does not call /account', async function () {
       api.get('/oauth/authorizations/current').reply(200, current(['app:a1.dynos.write']))
 

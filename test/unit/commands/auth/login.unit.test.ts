@@ -110,4 +110,84 @@ describe('auth:login', function () {
     expect(error).to.be.undefined
     expect(eraseCredentialsStub.calledOnce).to.be.true
   })
+
+  describe('scoped login', function () {
+    let entryStub: SinonStub
+
+    beforeEach(function () {
+      entryStub = stub(APIClient.prototype, 'getAuthEntry').resolves({account: 'scoped@example.com', token: 'x'})
+    })
+
+    afterEach(function () {
+      entryStub.restore()
+    })
+
+    it('passes --scope (comma-separated), --app and --expires-in to a device login, and skips GET /account', async function () {
+      const {stdout} = await runCommand(Login, [
+        '--scope',
+        'app:selected.dynos.write,app:selected.logs.read',
+        '-a',
+        'app-one',
+        '-a',
+        'app-two',
+        '--expires-in',
+        '3600',
+        '--device',
+      ])
+
+      expect(loginStub.calledOnce).to.be.true
+      const opts = loginStub.firstCall.args[0]
+      expect(opts.method).to.equal('device')
+      expect(opts.scope).to.deep.equal(['app:selected.dynos.write', 'app:selected.logs.read'])
+      expect(opts.apps).to.deep.equal(['app-one', 'app-two'])
+      expect(opts.expiresIn).to.equal(3600)
+      expect(opts.device).to.be.true
+      // api has no /account interceptor: a request for it would fail the login
+      expect(stdout).to.contain('Logged in as scoped@example.com')
+      expect(configureCredentialHelperStub.calledOnce).to.be.true
+    })
+
+    it('passes --template through', async function () {
+      await runCommand(Login, ['--template', 'deploy'])
+
+      const opts = loginStub.firstCall.args[0]
+      expect(opts.method).to.equal('device')
+      expect(opts.template).to.equal('deploy')
+      expect(opts.scope).to.be.undefined
+    })
+
+    it('refuses --scope with --template', async function () {
+      const {error} = await runCommand(Login, ['--scope', 'app:selected.write', '--template', 'scale'])
+
+      expect(error?.message).to.contain('cannot also be provided')
+      expect(loginStub.notCalled).to.be.true
+    })
+
+    it('refuses --scope with -i', async function () {
+      const {error} = await runCommand(Login, ['--scope', 'app:selected.write', '-i'])
+
+      expect(error?.message).to.contain('cannot also be provided')
+      expect(loginStub.notCalled).to.be.true
+    })
+
+    it('refuses --app or --device without a scope', async function () {
+      const {error} = await runCommand(Login, ['--device'])
+
+      expect(error?.message).to.contain('need --scope or --template')
+      expect(loginStub.notCalled).to.be.true
+    })
+
+    it('a plain login sends no scope, and still reads /account', async function () {
+      api.get('/account').reply(200, {email: 'user@example.com'})
+
+      const {stdout} = await runCommand(Login, ['-e', '3600'])
+
+      const opts = loginStub.firstCall.args[0]
+      expect(opts.scope).to.be.undefined
+      expect(opts.template).to.be.undefined
+      expect(opts.method).to.be.undefined
+      expect(opts.expiresIn).to.equal(3600)
+      expect(stdout).to.contain('Logged in as user@example.com')
+    })
+  })
 })
