@@ -159,6 +159,13 @@ Commands now render tables, headers, and objects with `@heroku/heroku-cli-util` 
 
 - `keys:remove`'s "key not found" error is now plain text. Previously the key argument and the list of existing keys' comments were colorized (`color.failure`, `color.info`); the SDK's `removeByComment` throws a plain, uncolored `Error` instead. The message wording itself (`SSH Key <key> not found.\nFound keys: <list>.`) and the "No SSH keys on account" error are unchanged.
 
+## Labs commands
+
+- `labs:enable` and `labs:disable` now read the account and its delinquency through `@heroku/sdk` before the change is sent, and start the spinner before the change is sent. Previously the change was sent first and the account warning could appear after it. A failed or interrupted account lookup now stops the command before the change is sent and reports the lookup error, instead of warning and continuing. The spinner uses the account email, or `your account` when the account has no email.
+- `labs` and `labs:info` now send `version=3.sdk` in the `Accept` header, the same as the other `@heroku/sdk` commands. The rendered output is unchanged.
+- `labs`, `labs:info`, `labs:enable`, and `labs:disable` reject an empty, whitespace-only, or dot-only feature name, and `labs:enable` and `labs:disable` reject one for `--app` too, locally with `Feature name must not be empty or dot-only`. Previously an empty name was sent to the features list endpoint.
+- `labs`, `labs:info`, `labs:enable`, and `labs:disable` errors now use the SDK's error output, like other commands moved to `@heroku/sdk`. API errors no longer include the `App: <name>`, `Error ID:` or `See <url> for more information.` lines, and they exit with status 1 instead of 2. A missing feature shows the API's not-found message, prefixed with `ExperimentalFeatureNotFoundError:` and followed by a `Caused by:` line.
+
 ## Ps commands
 
 - `ps:type` (aliases `ps:resize`, `dyno:resize`) now reads and resizes the dyno formation through `@heroku/sdk` (`platform.formation.list`, `platform.dyno.scale`) and detects shielded spaces via `platform.app.isShielded` instead of raw `this.heroku.*` calls. These requests previously sent no explicit `Accept` header (`application/vnd.heroku+json; version=3`) and now default to `application/vnd.heroku+json; version=3.sdk`; the schemas are byte-identical, so the rendered tables and the Eco cost message are unchanged.

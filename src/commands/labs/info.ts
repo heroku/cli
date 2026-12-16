@@ -1,9 +1,11 @@
 import {Command, flags} from '@heroku-cli/command'
-import * as Heroku from '@heroku-cli/schema'
 import {color, hux} from '@heroku/heroku-cli-util'
+import {experimentalFeatureExtensions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
-function print(feature: Record<string, string>) {
+import {createSDK} from '../../lib/sdk.js'
+
+function print(feature: {description: string; doc_url: string; enabled: boolean; name: string}) {
   ux.stdout(hux.styledHeader(feature.name))
   /* eslint-disable perfectionist/sort-objects */
   ux.stdout(hux.styledObject({
@@ -28,18 +30,8 @@ export default class LabsInfo extends Command {
 
   async run() {
     const {args, flags} = await this.parse(LabsInfo)
-    let feature
-
-    try {
-      const featureResponse = await this.heroku.get<Heroku.AppFeature>(`/account/features/${args.feature}`)
-      feature = featureResponse.body
-    } catch (error: any) {
-      if (error.http.statusCode !== 404) throw error
-      // might be an app feature
-      if (!flags.app) throw error
-      const featureResponse = await this.heroku.get<Heroku.AppFeature>(`/apps/${flags.app}/features/${args.feature}`)
-      feature = featureResponse.body
-    }
+    const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions]})
+    const {feature} = await platform.experimentalFeature.info(args.feature, {appIdentity: flags.app})
 
     if (flags.json) {
       this.logJson(feature)
