@@ -41,9 +41,8 @@ export default class Login extends Command {
       template: flags.template,
     })
     if (scoped) {
-      // A scoped token can't read /account; the login already knows the email.
-      const entry = await this.heroku.getAuthEntry()
-      this.log(`Logged in as ${color.user(entry?.account ?? 'unknown')}`)
+      // A scoped token can't read /account (the email needs `identity`): the approval page showed the account
+      this.log('Logged in with a scoped token. Run heroku whoami to see what it can do.')
     } else {
       const {body: account} = await this.heroku.get<Heroku.Account>('/account', {retryAuth: false})
       this.log(`Logged in as ${color.user(account.email!)}`)

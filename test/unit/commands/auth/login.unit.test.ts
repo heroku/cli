@@ -112,16 +112,6 @@ describe('auth:login', function () {
   })
 
   describe('scoped login', function () {
-    let entryStub: SinonStub
-
-    beforeEach(function () {
-      entryStub = stub(APIClient.prototype, 'getAuthEntry').resolves({account: 'scoped@example.com', token: 'x'})
-    })
-
-    afterEach(function () {
-      entryStub.restore()
-    })
-
     it('passes --scope (comma-separated), --app and --expires-in to a device login, and skips GET /account', async function () {
       const {stdout} = await runCommand(Login, [
         '--scope',
@@ -143,7 +133,7 @@ describe('auth:login', function () {
       expect(opts.expiresIn).to.equal(3600)
       expect(opts.device).to.be.true
       // api has no /account interceptor: a request for it would fail the login
-      expect(stdout).to.contain('Logged in as scoped@example.com')
+      expect(stdout).to.contain('Logged in with a scoped token')
       expect(configureCredentialHelperStub.calledOnce).to.be.true
     })
 
