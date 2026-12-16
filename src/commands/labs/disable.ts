@@ -1,8 +1,8 @@
 import {Command, flags} from '@heroku-cli/command'
-import {accountExtensions, experimentalFeatureExtensions} from '@heroku/sdk/extensions/platform'
+import {experimentalFeatureExtensions} from '@heroku/sdk/extensions/platform'
 import {Args, ux} from '@oclif/core'
 
-import {labsSpinner} from '../../lib/labs-spinner.js'
+import {labsSpinner} from '../../lib/labs/spinner.js'
 import {createSDK} from '../../lib/sdk.js'
 
 export default class LabsDisable extends Command {
@@ -17,7 +17,7 @@ export default class LabsDisable extends Command {
 
   async run() {
     const {args, flags} = await this.parse(LabsDisable)
-    const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions, accountExtensions]})
+    const {platform} = createSDK(this.heroku, {extensions: [experimentalFeatureExtensions]})
 
     await platform.experimentalFeature.disable(args.feature, {
       appIdentity: flags.app,
@@ -25,9 +25,9 @@ export default class LabsDisable extends Command {
         app: flags.app,
         command: this,
         feature: args.feature,
-        getAccount: () => platform.account.getWithDelinquency(),
         verb: 'Disabling',
       }),
+      includeAccount: true,
     })
 
     ux.action.stop()

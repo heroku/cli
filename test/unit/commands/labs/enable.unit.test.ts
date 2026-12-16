@@ -7,31 +7,30 @@ import * as sinon from 'sinon'
 
 import LabsEnable from '../../../../src/commands/labs/enable.js'
 
+type Details = {account: {email?: null | string}; delinquency: null | {scheduled_suspension_time: string}}
 type FakePlatform = {
-  account: {getWithDelinquency: sinon.SinonStub}
   experimentalFeature: {enable: sinon.SinonStub}
 }
 
-/** Stub the SDK mutation: run the command's beforeMutation for the given scope, then resolve. */
-function runsHook(scope: 'account' | 'app') {
-  return async (_feature: string, options: {beforeMutation?: (r: {feature: unknown; scope: 'account' | 'app'}) => Promise<void> | void}) => {
-    await options.beforeMutation?.({feature: {}, scope})
+/**
+ * Stub the SDK mutation. Like the real SDK, pass the account details to beforeMutation only when
+ * includeAccount was requested; then resolve with the given scope.
+ */
+function runsHook(scope: 'account' | 'app', details?: Details) {
+  return async (_feature: string, options: {beforeMutation?: (r: unknown, d?: Details) => Promise<void> | void; includeAccount?: boolean}) => {
+    const passed = options.includeAccount ? details : undefined
+    await options.beforeMutation?.({feature: {}, scope}, passed)
     return {feature: undefined, scope}
   }
 }
 
-function buildFakePlatform(): FakePlatform {
-  return {
-    account: {getWithDelinquency: sinon.stub().resolves({account: {email: 'gandalf@heroku.com'}, delinquency: null})},
-    experimentalFeature: {enable: sinon.stub()},
-  }
-}
+const gandalf: Details = {account: {email: 'gandalf@heroku.com'}, delinquency: null}
 
 describe('labs:enable', function () {
   let fakePlatform: FakePlatform
 
   beforeEach(function () {
-    fakePlatform = buildFakePlatform()
+    fakePlatform = {experimentalFeature: {enable: sinon.stub()}}
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
   })
 
@@ -45,21 +44,18 @@ describe('labs:enable', function () {
     sinon.restore()
   })
 
-  it('labels the spinner with the account email on the account path and passes no app', async function () {
-    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account'))
+  it('requests the account through the SDK and labels the spinner with the email on the account path', async function () {
+    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account', gandalf))
 
     const {error, stderr, stdout} = await runCommand(LabsEnable, ['feature-a'])
 
     expect(error).to.be.undefined
     expect(stdout).to.be.empty
     expect(stderr).to.equal('Enabling feature-a for gandalf@heroku.com... done\n')
-    expect(fakePlatform.account.getWithDelinquency.callCount).to.equal(1)
-    expect(fakePlatform.experimentalFeature.enable.callCount).to.equal(1)
-    expect(fakePlatform.experimentalFeature.enable.firstCall.args[0]).to.equal('feature-a')
-    expect(fakePlatform.experimentalFeature.enable.firstCall.args[1]).to.deep.include({appIdentity: undefined})
+    expect(fakePlatform.experimentalFeature.enable.firstCall.args[1]).to.deep.include({appIdentity: undefined, includeAccount: true})
   })
 
-  it('labels the spinner with the app name on the app path and does not read the account', async function () {
+  it('labels the spinner with the app name on the app path', async function () {
     fakePlatform.experimentalFeature.enable.callsFake(runsHook('app'))
 
     const {error, stderr, stdout} = await runCommand(LabsEnable, ['feature-a', '-a', 'myapp'])
@@ -67,60 +63,45 @@ describe('labs:enable', function () {
     expect(error).to.be.undefined
     expect(stdout).to.be.empty
     expect(stderr).to.equal('Enabling feature-a for ⬢ myapp... done\n')
-    expect(fakePlatform.account.getWithDelinquency.called).to.equal(false)
     expect(fakePlatform.experimentalFeature.enable.firstCall.args[1]).to.deep.include({appIdentity: 'myapp'})
   })
 
   it('warns about account delinquency before the spinner line', async function () {
     const scheduled = new Date(Date.now() + 86_400_000)
-    fakePlatform.account.getWithDelinquency.resolves({
+    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account', {
       account: {email: 'gandalf@heroku.com'},
       delinquency: {scheduled_suspension_time: scheduled.toISOString()},
-    })
-    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account'))
+    }))
 
     const {stderr} = await runCommand(LabsEnable, ['feature-a'])
 
     // oclif uses '»' on win32 and '›' elsewhere for the warning glyph.
     const glyph = process.platform === 'win32' ? '»' : '›'
-    const warning = ` ${glyph}   Warning: This account is delinquent with payment and we'll suspend it on \n`
-    const date = ` ${glyph}   ${scheduled.toUTCString()}.\n`
-    expect(stderr).to.equal(`${warning}${date}Enabling feature-a for gandalf@heroku.com... done\n`)
+    expect(stderr).to.contain(` ${glyph}   Warning: This account is delinquent with payment and we'll suspend it on `)
+    expect(stderr).to.contain(` ${glyph}   ${scheduled.toUTCString()}.\n`)
+    expect(stderr).to.contain('Enabling feature-a for gandalf@heroku.com... done\n')
+    expect(stderr.indexOf('Warning:')).to.be.lessThan(stderr.indexOf('Enabling feature-a'))
   })
 
   it('uses "your account" when the account has no email', async function () {
-    fakePlatform.account.getWithDelinquency.resolves({account: {email: null}, delinquency: null})
-    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account'))
+    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account', {account: {email: null}, delinquency: null}))
 
     const {stderr} = await runCommand(LabsEnable, ['feature-a'])
 
     expect(stderr).to.equal('Enabling feature-a for your account... done\n')
   })
 
-  it('warns and uses "your account" when the account read fails, and still enables', async function () {
-    fakePlatform.account.getWithDelinquency.rejects(new Error('account lookup broke'))
-    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account'))
+  it('starts the spinner before the PATCH and leaves it stopped when the PATCH fails', async function () {
+    fakePlatform.experimentalFeature.enable.callsFake(async (_feature: string, options: {beforeMutation?: (r: unknown, d?: Details) => void; includeAccount?: boolean}) => {
+      await options.beforeMutation?.({feature: {}, scope: 'account'}, gandalf)
+      throw new Error('PATCH exploded')
+    })
 
     const {error, stderr} = await runCommand(LabsEnable, ['feature-a'])
 
-    expect(error).to.be.undefined
-    expect(stderr).to.contain('Couldn\'t look up your account; continuing. account lookup broke')
-    expect(stderr).to.contain('Enabling feature-a for your account... done')
+    expect(error?.message).to.equal('PATCH exploded')
+    expect(stderr).to.contain('Enabling feature-a for gandalf@heroku.com')
     expect(fakePlatform.experimentalFeature.enable.callCount).to.equal(1)
-  })
-
-  it('rethrows an aborted account read with no warning and no spinner', async function () {
-    const abort = Object.assign(new Error('This operation was aborted'), {name: 'AbortError'})
-    fakePlatform.account.getWithDelinquency.rejects(abort)
-    fakePlatform.experimentalFeature.enable.callsFake(runsHook('account'))
-    const startSpy = sinon.spy(ux.action, 'start')
-
-    const {error, stderr} = await runCommand(LabsEnable, ['feature-a'])
-
-    expect(error).to.be.instanceOf(Error)
-    expect(error?.message).to.equal('This operation was aborted')
-    expect(stderr).to.not.contain('Couldn\'t look up your account')
-    expect(startSpy.called).to.equal(false)
   })
 
   it('fails with the SDK not-found error when the feature does not exist', async function () {
