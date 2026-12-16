@@ -1,10 +1,14 @@
+import type {Interfaces} from '@oclif/core'
+
 import debug from 'debug'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
-const root = path.resolve(__dirname, '../../../package.json')
+/** The CLI's root directory, the one with its package.json. */
+export const CLI_ROOT = path.resolve(__dirname, '../../..')
+const root = path.join(CLI_ROOT, 'package.json')
 
 // Debug instance for telemetry operations
 export const telemetryDebug = debug('heroku:analytics')
@@ -16,6 +20,23 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 // Cached values
 let version: string | undefined
 let cachedToken: string | undefined
+let cacheDir: string | undefined
+let dataDir: string | undefined
+
+/** Values that turn an opt-out variable on, compared case-insensitively. */
+const OPT_OUT_VALUES = new Set(['1', 'true', 'yes'])
+
+/**
+ * Whether an opt-out environment variable is on: `1`, `true` or `yes`, in any
+ * case. Anything else, including unset, empty and `0`, leaves telemetry on.
+ */
+export function isOptOutValue(value: string | undefined): boolean {
+  return value !== undefined && OPT_OUT_VALUES.has(value.trim().toLowerCase())
+}
+
+/** Values that clearly mean "don't opt out", so they aren't logged as unrecognized. */
+const OPT_IN_VALUES = new Set(['', '0', 'false', 'no'])
+const loggedIgnoredOptOuts = new Set<string>()
 
 export interface CLIError extends Error {
   _type?: 'error'
@@ -36,10 +57,28 @@ export interface CLIError extends Error {
   statusCode?: number
 }
 
+/**
+ * The parts of the CLI's oclif config that the Herokulytics client reads.
+ * The prerun hook copies them from its loaded config into the payload, so
+ * the worker doesn't run Config.load() again: that loads the CLI's core
+ * plugins and, on Windows, slowed the command it runs alongside.
+ */
+export interface HerokulyticsConfigFields {
+  cacheDir: string
+  configDir: string
+  dataDir: string
+  name: string
+  platform: Interfaces.Config['platform']
+  shell: string
+  /** The value of HEROKU_SKIP_ANALYTICS, read by oclif's scopedEnvVar. */
+  skipAnalyticsEnv?: string
+  userAgent: string
+  version: string
+}
+
 // Herokulytics data type
 export interface HerokulyticsData {
   _type: 'herokulytics'
-  argv: string[]
   Command: {
     id: string
     plugin?: {
@@ -47,6 +86,7 @@ export interface HerokulyticsData {
       version: string
     }
   }
+  config: HerokulyticsConfigFields
 }
 
 export interface Telemetry {
@@ -89,13 +129,24 @@ export function computeDuration(cmdStartTime: number): number {
 }
 
 /**
- * Get the reason why telemetry is disabled (for logging purposes)
+ * Get the reason why telemetry is disabled (for logging purposes), or null
+ * when it's enabled. The user's own opt-outs come first.
  */
 export function getTelemetryDisabledReason(): null | string {
-  if (process.env.DISABLE_TELEMETRY === 'true') {
-    return 'DISABLE_TELEMETRY=true'
+  for (const name of ['DISABLE_TELEMETRY', 'DO_NOT_TRACK']) {
+    const value = process.env[name]
+    if (isOptOutValue(value)) {
+      return `${name}=${value}`
+    }
+
+    // Say so when a value that looks like an opt-out isn't one, such as "on".
+    if (value !== undefined && !OPT_IN_VALUES.has(value.trim().toLowerCase()) && !loggedIgnoredOptOuts.has(`${name}=${value}`)) {
+      loggedIgnoredOptOuts.add(`${name}=${value}`)
+      telemetryDebug('Ignoring %s=%s: use 1, true or yes to turn telemetry off', name, value)
+    }
   }
 
+  // Temporary: Windows stays off until the Windows rollout removes this gate.
   if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
     return 'Windows platform requires ENABLE_WINDOWS_TELEMETRY=true'
   }
@@ -133,6 +184,41 @@ export async function getToken(): Promise<string | undefined> {
 }
 
 /**
+ * The CLI's cache directory, where telemetry workers log and large payloads
+ * are handed over. Undefined until the init hook sets it.
+ */
+export function getCacheDir(): string | undefined {
+  return cacheDir
+}
+
+/**
+ * The CLI's data directory, under which `plugins:install` puts plugins.
+ * Undefined until the init hook sets it, or, in a worker, until the worker
+ * reads it from its payload.
+ */
+export function getDataDir(): string | undefined {
+  return dataDir
+}
+
+/**
+ * Copy the config fields the Herokulytics client reads out of the CLI's
+ * loaded config.
+ */
+export function herokulyticsConfigFields(config: Interfaces.Config): HerokulyticsConfigFields {
+  return {
+    cacheDir: config.cacheDir,
+    configDir: config.configDir,
+    dataDir: config.dataDir,
+    name: config.name,
+    platform: config.platform,
+    shell: config.shell,
+    skipAnalyticsEnv: config.scopedEnvVar('SKIP_ANALYTICS'),
+    userAgent: config.userAgent,
+    version: config.version,
+  }
+}
+
+/**
  * Get CLI version
  */
 export function getVersion(): string {
@@ -140,23 +226,25 @@ export function getVersion(): string {
 }
 
 /**
- * Check if telemetry is enabled based on environment variables
- * Returns both the enabled status and a reason string for logging
+ * Check if telemetry (Herokulytics, OpenTelemetry and Sentry) is enabled
  */
 export function isTelemetryEnabled(): boolean {
-  if (process.env.DISABLE_TELEMETRY === 'true') {
-    return false
-  }
+  return getTelemetryDisabledReason() === null
+}
 
-  if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
-    return false
-  }
+/**
+ * Set the CLI's cache directory (called once, by the init hook)
+ */
+export function setCacheDir(dir: string | undefined): void {
+  cacheDir = dir
+}
 
-  if (process.env.IS_HEROKU_TEST_ENV === 'true') {
-    return false
-  }
-
-  return true
+/**
+ * Set the CLI's data directory (called once, by the init hook, or by a worker
+ * from its payload)
+ */
+export function setDataDir(dir: string | undefined): void {
+  dataDir = dir
 }
 
 /**

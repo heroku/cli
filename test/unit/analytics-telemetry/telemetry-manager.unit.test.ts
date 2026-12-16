@@ -177,10 +177,16 @@ describe('telemetry-manager', function () {
         version: '1.0.0',
       }
 
-      // Should not make any HTTP calls when telemetry is disabled
-      await telemetryManager.sendTelemetry(mockTelemetry)
+      const otelSend = sinon.stub(BackboardOtelClient.prototype, 'send').resolves()
+      try {
+        await telemetryManager.sendTelemetry(mockTelemetry)
+        expect(otelSend.called, 'OpenTelemetry send').to.be.false
+      } finally {
+        otelSend.restore()
+      }
 
-      process.env.DISABLE_TELEMETRY = originalDisableTelemetry
+      if (originalDisableTelemetry === undefined) delete process.env.DISABLE_TELEMETRY
+      else process.env.DISABLE_TELEMETRY = originalDisableTelemetry
     })
 
     describe('error routing (Honeycomb vs Sentry)', function () {

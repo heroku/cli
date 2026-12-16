@@ -2,7 +2,8 @@ import {expect} from 'chai'
 
 import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
 import {CLIError} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {parseWorkerEnvelope, serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
+import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 
 const regexCrash = () => new SyntaxError('Invalid regular expression flags')
 

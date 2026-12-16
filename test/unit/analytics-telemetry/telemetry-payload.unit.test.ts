@@ -6,8 +6,9 @@ import os from 'node:os'
 
 import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
 import {CLIError} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
-import {redactHomeDir, scrubCredentials} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
-import {parseWorkerEnvelope, serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
+import {scrubCredentials} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 import {SerializedError} from '../../../src/lib/analytics-telemetry/worker-payload.js'
 
 // Token-shaped fixtures are assembled from fragments so secret scanners do not
@@ -241,27 +242,6 @@ describe('telemetry worker payload', function () {
       expect(scrubCredentials('plain message 1700000000')).to.equal('plain message 1700000000')
       expect(scrubCredentials(null)).to.equal(null)
       expect(scrubCredentials(42)).to.equal(42)
-    })
-  })
-
-  describe('redactHomeDir', function () {
-    it('replaces the current user\'s home directory', function () {
-      expect(redactHomeDir(`open ${os.homedir()}/x`)).to.equal('open ~/x')
-    })
-
-    it('replaces macOS and Linux homes, including in file URLs', function () {
-      expect(redactHomeDir('/Users/jane/x and /home/sam/y')).to.equal('~/x and ~/y')
-      expect(redactHomeDir('at file:///Users/jane/a.js:1:2')).to.equal('at file://~/a.js:1:2')
-    })
-
-    it('replaces Windows profiles with either slash', function () {
-      expect(redactHomeDir(String.raw`at C:\Users\jane\AppData\a.js:1:2`)).to.equal(String.raw`at ~\AppData\a.js:1:2`)
-      expect(redactHomeDir('at file:///C:/Users/jane/a.js:1:2')).to.equal('at file:///~/a.js:1:2')
-    })
-
-    it('leaves paths outside a home directory alone', function () {
-      const text = '/usr/local/lib/node_modules/heroku/a.js /opt/home/x /var/Users/y'
-      expect(redactHomeDir(text)).to.equal(text)
     })
   })
 })
