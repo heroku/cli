@@ -1,11 +1,11 @@
 import opentelemetry, {SpanStatusCode} from '@opentelemetry/api'
-import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http'
 import {Resource} from '@opentelemetry/resources'
 import {BatchSpanProcessor} from '@opentelemetry/sdk-trace-base'
 import {NodeTracerProvider} from '@opentelemetry/sdk-trace-node'
 import {SemanticResourceAttributes} from '@opentelemetry/semantic-conventions'
 import debug from 'debug'
 
+import {authorizationHeaders, createTraceExporter} from './otlp-trace-exporter.js'
 import {
   CLIError,
   getToken,
@@ -145,16 +145,12 @@ export default class BackboardOtelClient {
 
     // eslint-disable-next-line unicorn/no-negated-condition
     const token = process.env.IS_HEROKU_TEST_ENV !== 'true' ? await getToken() : ''
-    const headers = {Authorization: `Bearer ${token}`}
+    const headers = authorizationHeaders(token)
 
     const url = isDev ? 'https://backboard.staging.herokudev.com/otel/v1/traces' : 'https://backboard.heroku.com/otel/v1/traces'
     telemetryDebug('OTLP exporter endpoint: %s', url)
 
-    const exporter = new OTLPTraceExporter({
-      compression: undefined,
-      headers,
-      url,
-    })
+    const exporter = createTraceExporter(url, headers)
 
     processor = new BatchSpanProcessor(exporter)
     provider.addSpanProcessor(processor)
