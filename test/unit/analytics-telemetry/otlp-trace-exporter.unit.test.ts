@@ -1,5 +1,6 @@
 import type {AddressInfo} from 'node:net'
 
+import httpCallProxy from '@heroku/http-call/lib/proxy.js'
 import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http'
 import {expect} from 'chai'
 import nock from 'nock'
@@ -17,7 +18,7 @@ import {
   proxyUrl,
 } from '../../../src/lib/analytics-telemetry/otlp-trace-exporter.js'
 
-const BACKBOARD = new URL('https://backboard.heroku.com/otel/v1/traces')
+const BACKBOARD = new URL('https://backboard.heroku.test/otel/v1/traces')
 const COLLECTOR = new URL('https://collector.test/otel/v1/traces')
 
 describe('otlp-trace-exporter', function () {
@@ -46,13 +47,58 @@ describe('otlp-trace-exporter', function () {
 
     it('skips hosts NO_PROXY or no_proxy matches', function () {
       const proxy = {HTTPS_PROXY: 'http://a'}
-      expect(proxyFor(BACKBOARD, {...proxy, NO_PROXY: 'localhost, .heroku.com'})).to.be.undefined
-      expect(proxyFor(BACKBOARD, {...proxy, no_proxy: 'backboard.heroku.com'})).to.be.undefined
+      expect(proxyFor(BACKBOARD, {...proxy, NO_PROXY: 'localhost, .heroku.test'})).to.be.undefined
+      expect(proxyFor(BACKBOARD, {...proxy, no_proxy: 'backboard.heroku.test'})).to.be.undefined
       expect(proxyFor(BACKBOARD, {...proxy, NO_PROXY: '*'})).to.be.undefined
     })
 
-    it('uses the proxy for hosts NO_PROXY does not match, ignoring empty entries', function () {
-      expect(proxyFor(BACKBOARD, {HTTPS_PROXY: 'http://a', NO_PROXY: 'localhost,,example.com,'})).to.equal('http://a')
+    it('uses the proxy for hosts NO_PROXY does not match', function () {
+      expect(proxyFor(BACKBOARD, {HTTPS_PROXY: 'http://a', NO_PROXY: 'localhost,example.com'})).to.equal('http://a')
+    })
+
+    // Spans must go the way the CLI's API requests go, so where http-call
+    // sends requests through the proxy, so does proxyFor.
+    describe('agrees with http-call', function () {
+      const ProxyUtil = httpCallProxy.default
+      const saved = ProxyUtil.env
+
+      afterEach(function () {
+        ProxyUtil.env = saved
+      })
+
+      const noProxies = [
+        undefined,
+        '',
+        'localhost',
+        '.heroku.test',
+        'heroku.test',
+        'backboard.heroku.test',
+        'oku.test',
+        'localhost, .heroku.test',
+        '*',
+        ' * ',
+        'x.test,*',
+        'example.com,',
+        'localhost,,example.com',
+        'backboard.heroku.test:443',
+        '*.heroku.test',
+      ]
+      for (const noProxy of noProxies) {
+        for (const variable of ['NO_PROXY', 'no_proxy']) {
+          it(`for ${variable}=${JSON.stringify(noProxy)}`, function () {
+            const env = {HTTPS_PROXY: 'http://a', [variable]: noProxy}
+            ProxyUtil.env = env
+            expect(proxyFor(BACKBOARD, env) !== undefined).to.equal(ProxyUtil.usingProxy(BACKBOARD.hostname))
+          })
+        }
+      }
+
+      it('with only HTTP_PROXY set, or no proxy', function () {
+        for (const env of [{HTTP_PROXY: 'http://b'}, {http_proxy: 'http://b'}, {}]) {
+          ProxyUtil.env = env
+          expect(proxyFor(BACKBOARD, env) !== undefined).to.equal(ProxyUtil.usingProxy(BACKBOARD.hostname))
+        }
+      })
     })
   })
 

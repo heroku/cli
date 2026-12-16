@@ -27,18 +27,26 @@ export function authorizationHeaders(token?: string): Record<string, string> {
 }
 
 /**
- * The proxy to send a request for url through, from the variables the
- * CLI's API requests read (through http-call): HTTPS_PROXY, then
- * HTTP_PROXY, either in lower case, skipped for hosts NO_PROXY matches.
- * Undefined if there's no proxy for url.
+ * The proxy to send a request for url through, chosen the way http-call
+ * chooses one for the CLI's API requests, so spans go the same way: HTTPS_PROXY,
+ * then HTTP_PROXY, either in lower case. None if NO_PROXY (or no_proxy) is
+ * exactly `*`, or if the host ends with one of its comma-separated entries
+ * (an empty entry, as in a trailing comma, matches every host). Undefined if
+ * there's no proxy for url.
  */
 export function proxyFor(url: URL, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const proxy = env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy
   if (!proxy) return undefined
 
-  const noProxy = (env.NO_PROXY || env.no_proxy || '').split(',').map(entry => entry.trim()).filter(Boolean)
+  const noProxy = env.NO_PROXY || env.no_proxy
+  if (!noProxy) return proxy
+  if (noProxy === '*') return undefined
+
   const host = url.hostname
-  const skipped = noProxy.some(entry => entry === '*' || host.endsWith(entry.startsWith('.') ? entry.slice(1) : entry))
+  const skipped = noProxy.split(',').some(entry => {
+    const suffix = entry.trim()
+    return host.endsWith(suffix.startsWith('.') ? suffix.slice(1) : suffix)
+  })
   return skipped ? undefined : proxy
 }
 
