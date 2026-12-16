@@ -251,12 +251,14 @@ describe('telemetry-config', function () {
       expect(telemetryConfig.getDataDir()).to.equal(path.resolve('rel/data'))
     })
 
-    it('leave an absolute directory as it is', function () {
+    it('pin a directory with no drive to the CLI\'s drive', function () {
       telemetryConfig.setCacheDir('/abs/cache')
       telemetryConfig.setDataDir('/abs/data')
 
-      expect(telemetryConfig.getCacheDir()).to.equal('/abs/cache')
-      expect(telemetryConfig.getDataDir()).to.equal('/abs/data')
+      // `/abs/cache` on POSIX; on Windows, `/abs/cache` on the drive of the
+      // working directory, which the worker doesn't share.
+      expect(telemetryConfig.getCacheDir()).to.equal(path.resolve('/abs/cache'))
+      expect(telemetryConfig.getDataDir()).to.equal(path.resolve('/abs/data'))
     })
 
     it('leave an unset directory unset', function () {
@@ -284,7 +286,7 @@ describe('telemetry-config', function () {
     it('carries the data directory, where installed plugins are', function () {
       telemetryConfig.setDataDir('/data/heroku')
       try {
-        expect(parseWorkerEnvelope(serializeTelemetryData(new Error('boom'))).dataDir).to.equal('/data/heroku')
+        expect(parseWorkerEnvelope(serializeTelemetryData(new Error('boom'))).dataDir).to.equal(path.resolve('/data/heroku'))
       } finally {
         telemetryConfig.setDataDir(undefined)
       }
