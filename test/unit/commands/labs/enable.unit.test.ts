@@ -2,10 +2,12 @@ import {runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
 import {ExperimentalFeatureNotFoundError} from '@heroku/sdk/extensions/platform'
 import {ux} from '@oclif/core'
+import ansis from 'ansis'
 import {expect} from 'chai'
 import * as sinon from 'sinon'
 
 import LabsEnable from '../../../../src/commands/labs/enable.js'
+import {withRealUxAction} from '../../../helpers/ux-stub.js'
 
 type Details = {account: {email?: null | string}; delinquency: null | {scheduled_suspension_time: string}}
 type FakePlatform = {
@@ -92,15 +94,21 @@ describe('labs:enable', function () {
   })
 
   it('starts the spinner before the PATCH and leaves it stopped when the PATCH fails', async function () {
+    let runningAtPatch = false
+    let labelAtPatch: string | undefined
     fakePlatform.experimentalFeature.enable.callsFake(async (_feature: string, options: {beforeMutation?: (r: unknown, d?: Details) => void; includeAccount?: boolean}) => {
       await options.beforeMutation?.({feature: {}, scope: 'account'}, gandalf)
+      runningAtPatch = ux.action.task?.active === true
+      labelAtPatch = ux.action.task?.action === undefined ? undefined : ansis.strip(ux.action.task.action)
       throw new Error('PATCH exploded')
     })
 
-    const {error, stderr} = await runCommand(LabsEnable, ['feature-a'])
+    const {error} = await withRealUxAction(() => runCommand(LabsEnable, ['feature-a']))
 
     expect(error?.message).to.equal('PATCH exploded')
-    expect(stderr).to.contain('Enabling feature-a for gandalf@heroku.com')
+    expect(labelAtPatch).to.equal('Enabling feature-a for gandalf@heroku.com')
+    expect(runningAtPatch).to.equal(true)
+    expect(ux.action.task).to.equal(undefined)
     expect(fakePlatform.experimentalFeature.enable.callCount).to.equal(1)
   })
 
