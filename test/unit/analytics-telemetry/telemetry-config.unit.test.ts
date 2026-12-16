@@ -251,6 +251,14 @@ describe('telemetry-config', function () {
       expect(telemetryConfig.getDataDir()).to.equal(path.resolve('rel/data'))
     })
 
+    it('leave an absolute directory as it is', function () {
+      telemetryConfig.setCacheDir('/abs/cache')
+      telemetryConfig.setDataDir('/abs/data')
+
+      expect(telemetryConfig.getCacheDir()).to.equal('/abs/cache')
+      expect(telemetryConfig.getDataDir()).to.equal('/abs/data')
+    })
+
     it('leave an unset directory unset', function () {
       telemetryConfig.setCacheDir(undefined)
       telemetryConfig.setDataDir(undefined)

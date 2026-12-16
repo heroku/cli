@@ -196,15 +196,23 @@ export function getDataDir(): string | undefined {
 }
 
 /**
+ * Resolve a relative directory against the CLI's working directory. An
+ * absolute one is left as it is, so `/x` doesn't gain a drive letter on Windows.
+ */
+function absolute(dir: string): string {
+  return path.isAbsolute(dir) ? dir : path.resolve(dir)
+}
+
+/**
  * Copy the config fields the Herokulytics client reads out of the CLI's
  * loaded config. The directories are made absolute, because the worker that
  * reads them runs in a different directory from the CLI.
  */
 export function herokulyticsConfigFields(config: Interfaces.Config): HerokulyticsConfigFields {
   return {
-    cacheDir: path.resolve(config.cacheDir),
-    configDir: path.resolve(config.configDir),
-    dataDir: path.resolve(config.dataDir),
+    cacheDir: absolute(config.cacheDir),
+    configDir: absolute(config.configDir),
+    dataDir: absolute(config.dataDir),
     name: config.name,
     platform: config.platform,
     shell: config.shell,
@@ -233,7 +241,7 @@ export function isTelemetryEnabled(): boolean {
  * absolute, because workers run in a different directory from the CLI.
  */
 export function setCacheDir(dir: string | undefined): void {
-  cacheDir = dir === undefined ? undefined : path.resolve(dir)
+  cacheDir = dir === undefined ? undefined : absolute(dir)
 }
 
 /**
@@ -242,7 +250,7 @@ export function setCacheDir(dir: string | undefined): void {
  * directory from the CLI.
  */
 export function setDataDir(dir: string | undefined): void {
-  dataDir = dir === undefined ? undefined : path.resolve(dir)
+  dataDir = dir === undefined ? undefined : absolute(dir)
 }
 
 /**
