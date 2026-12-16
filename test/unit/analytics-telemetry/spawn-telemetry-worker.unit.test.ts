@@ -69,7 +69,7 @@ describe('spawnTelemetryWorker', function () {
     expect(command).to.equal(process.execPath)
     expect(args).to.have.length(1)
     expect(path.basename(args[0])).to.equal('telemetry-worker.js')
-    expect(options).to.include({detached: true, windowsHide: true})
+    expect(options).to.include({cwd: os.tmpdir(), detached: true, windowsHide: true})
     expect(options.stdio).to.deep.equal(['ignore', 'ignore', 'ignore'])
     expect(parseWorkerEnvelope(options.env![PAYLOAD_ENV]!).payload).to.deep.equal(telemetry)
     expect(child.unref.calledOnce).to.be.true

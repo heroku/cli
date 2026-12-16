@@ -10,14 +10,11 @@ const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 
 describe('telemetry-manager', function () {
   let originalTestEnv: string | undefined
-  let originalWindowsTelemetry: string | undefined
 
   beforeEach(function () {
     // Temporarily enable telemetry for these tests
     originalTestEnv = process.env.IS_HEROKU_TEST_ENV
-    originalWindowsTelemetry = process.env.ENABLE_WINDOWS_TELEMETRY
     delete process.env.IS_HEROKU_TEST_ENV
-    process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
   })
 
   afterEach(function () {
@@ -25,12 +22,6 @@ describe('telemetry-manager', function () {
     // Restore test environment
     if (originalTestEnv !== undefined) {
       process.env.IS_HEROKU_TEST_ENV = originalTestEnv
-    }
-
-    if (originalWindowsTelemetry === undefined) {
-      delete process.env.ENABLE_WINDOWS_TELEMETRY
-    } else {
-      process.env.ENABLE_WINDOWS_TELEMETRY = originalWindowsTelemetry
     }
   })
 
@@ -255,15 +246,8 @@ describe('telemetry-manager', function () {
       })
     })
 
-    it('skips sending on Windows without ENABLE_WINDOWS_TELEMETRY', async function () {
-      const originalPlatform = process.platform
-      const originalWindowsTelemetry = process.env.ENABLE_WINDOWS_TELEMETRY
-
-      // Simulate Windows environment
-      Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'})
-      delete process.env.ENABLE_WINDOWS_TELEMETRY
-
-      const mockTelemetry = {
+    describe('on Windows', function () {
+      const telemetry = {
         _type: 'otel' as const,
         cliRunDuration: 100,
         command: 'test:command',
@@ -281,15 +265,24 @@ describe('telemetry-manager', function () {
         os: 'win32',
         version: '1.0.0',
       }
+      let originalPlatform: string
+      let otelSend: sinon.SinonStub
 
-      // Should not make any HTTP calls when on Windows without explicit opt-in
-      await telemetryManager.sendTelemetry(mockTelemetry)
+      beforeEach(function () {
+        originalPlatform = process.platform
+        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'})
+        otelSend = sinon.stub(BackboardOtelClient.prototype, 'send').resolves()
+      })
 
-      // Restore environment
-      Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform})
-      if (originalWindowsTelemetry !== undefined) {
-        process.env.ENABLE_WINDOWS_TELEMETRY = originalWindowsTelemetry
-      }
+      afterEach(function () {
+        Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform})
+        sinon.restore()
+      })
+
+      it('sends telemetry', async function () {
+        await telemetryManager.sendTelemetry(telemetry)
+        expect(otelSend.calledOnce, 'OpenTelemetry send').to.be.true
+      })
     })
   })
 })

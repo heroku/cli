@@ -1,6 +1,7 @@
 import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import debug from 'debug'
+import path from 'node:path'
 import {format} from 'node:util'
 import * as sinon from 'sinon'
 
@@ -24,13 +25,10 @@ describe('telemetry-config', function () {
       'DISABLE_TELEMETRY', 'DO_NOT_TRACK', 'ENABLE_WINDOWS_TELEMETRY', 'HEROKU_SKIP_ANALYTICS', 'IS_HEROKU_TEST_ENV',
     ]
     let saved: Record<string, string | undefined>
-    let originalPlatform: string
 
     beforeEach(function () {
       saved = Object.fromEntries(VARS.map(name => [name, process.env[name]]))
       for (const name of VARS) delete process.env[name]
-      originalPlatform = process.platform
-      Object.defineProperty(process, 'platform', {value: 'darwin'})
     })
 
     afterEach(function () {
@@ -38,11 +36,9 @@ describe('telemetry-config', function () {
         if (saved[name] === undefined) delete process.env[name]
         else process.env[name] = saved[name]
       }
-
-      Object.defineProperty(process, 'platform', {value: originalPlatform})
     })
 
-    it('returns true on non-Windows platforms by default', function () {
+    it('returns true by default', function () {
       expect(telemetryConfig.isTelemetryEnabled()).to.be.true
       expect(telemetryConfig.getTelemetryDisabledReason()).to.be.null
     })
@@ -64,21 +60,30 @@ describe('telemetry-config', function () {
       }
     }
 
-    it('returns false on Windows without ENABLE_WINDOWS_TELEMETRY', function () {
-      Object.defineProperty(process, 'platform', {value: 'win32'})
-      expect(telemetryConfig.isTelemetryEnabled()).to.be.false
-    })
+    describe('on Windows', function () {
+      let originalPlatform: string
 
-    it('returns true on Windows with ENABLE_WINDOWS_TELEMETRY=true', function () {
-      process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
-      Object.defineProperty(process, 'platform', {value: 'win32'})
-      expect(telemetryConfig.isTelemetryEnabled()).to.be.true
-    })
+      beforeEach(function () {
+        originalPlatform = process.platform
+        Object.defineProperty(process, 'platform', {value: 'win32'})
+      })
 
-    it('reports a user opt-out ahead of the Windows gate', function () {
-      process.env.DO_NOT_TRACK = '1'
-      Object.defineProperty(process, 'platform', {value: 'win32'})
-      expect(telemetryConfig.getTelemetryDisabledReason()).to.equal('DO_NOT_TRACK=1')
+      afterEach(function () {
+        Object.defineProperty(process, 'platform', {value: originalPlatform})
+      })
+
+      it('returns true by default', function () {
+        expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        expect(telemetryConfig.getTelemetryDisabledReason()).to.be.null
+      })
+
+      // It used to be off unless ENABLE_WINDOWS_TELEMETRY was `true`.
+      for (const value of ['true', 'false']) {
+        it(`ignores ENABLE_WINDOWS_TELEMETRY=${value}`, function () {
+          process.env.ENABLE_WINDOWS_TELEMETRY = value
+          expect(telemetryConfig.isTelemetryEnabled()).to.be.true
+        })
+      }
     })
 
     it('returns false when IS_HEROKU_TEST_ENV is true', function () {
@@ -197,6 +202,18 @@ describe('telemetry-config', function () {
       expect(fields.userAgent).to.match(/^heroku\//)
     })
 
+    it('makes relative directories absolute, since the worker runs elsewhere', function () {
+      const relative = Object.assign(Object.create(config) as Config, {
+        cacheDir: 'rel/cache', configDir: 'rel/config', dataDir: 'rel/data',
+      })
+
+      expect(telemetryConfig.herokulyticsConfigFields(relative)).to.deep.include({
+        cacheDir: path.resolve('rel/cache'),
+        configDir: path.resolve('rel/config'),
+        dataDir: path.resolve('rel/data'),
+      })
+    })
+
     it('carries the HEROKU_SKIP_ANALYTICS value', function () {
       process.env.HEROKU_SKIP_ANALYTICS = 'YES'
 
@@ -209,6 +226,47 @@ describe('telemetry-config', function () {
       const wire = serializeTelemetryData({_type: 'herokulytics', Command: {id: 'apps:info'}, config: fields})
 
       expect(parseWorkerEnvelope(wire).payload).to.deep.include({config: fields})
+    })
+  })
+
+  describe('setCacheDir and setDataDir', function () {
+    let savedCacheDir: string | undefined
+    let savedDataDir: string | undefined
+
+    beforeEach(function () {
+      savedCacheDir = telemetryConfig.getCacheDir()
+      savedDataDir = telemetryConfig.getDataDir()
+    })
+
+    afterEach(function () {
+      telemetryConfig.setCacheDir(savedCacheDir)
+      telemetryConfig.setDataDir(savedDataDir)
+    })
+
+    it('keep relative directories absolute, since the worker runs elsewhere', function () {
+      telemetryConfig.setCacheDir('rel/cache')
+      telemetryConfig.setDataDir('rel/data')
+
+      expect(telemetryConfig.getCacheDir()).to.equal(path.resolve('rel/cache'))
+      expect(telemetryConfig.getDataDir()).to.equal(path.resolve('rel/data'))
+    })
+
+    it('pin a directory with no drive to the CLI\'s drive', function () {
+      telemetryConfig.setCacheDir('/abs/cache')
+      telemetryConfig.setDataDir('/abs/data')
+
+      // `/abs/cache` on POSIX; on Windows, `/abs/cache` on the drive of the
+      // working directory, which the worker doesn't share.
+      expect(telemetryConfig.getCacheDir()).to.equal(path.resolve('/abs/cache'))
+      expect(telemetryConfig.getDataDir()).to.equal(path.resolve('/abs/data'))
+    })
+
+    it('leave an unset directory unset', function () {
+      telemetryConfig.setCacheDir(undefined)
+      telemetryConfig.setDataDir(undefined)
+
+      expect(telemetryConfig.getCacheDir()).to.be.undefined
+      expect(telemetryConfig.getDataDir()).to.be.undefined
     })
   })
 
@@ -228,7 +286,7 @@ describe('telemetry-config', function () {
     it('carries the data directory, where installed plugins are', function () {
       telemetryConfig.setDataDir('/data/heroku')
       try {
-        expect(parseWorkerEnvelope(serializeTelemetryData(new Error('boom'))).dataDir).to.equal('/data/heroku')
+        expect(parseWorkerEnvelope(serializeTelemetryData(new Error('boom'))).dataDir).to.equal(path.resolve('/data/heroku'))
       } finally {
         telemetryConfig.setDataDir(undefined)
       }

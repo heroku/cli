@@ -24,8 +24,8 @@ describe('prerun hook: collect-and-send-herokulytics', function () {
     // The test setup turns telemetry off; this test needs it on, and the
     // worker is never really started.
     delete process.env.IS_HEROKU_TEST_ENV
+    delete process.env.DISABLE_TELEMETRY
     delete process.env.DO_NOT_TRACK
-    process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
     // The hook passes this opt-out on for the worker to honor.
     process.env.HEROKU_SKIP_ANALYTICS = 'YES'
     const child = {on: sinon.stub(), unref: sinon.stub()}

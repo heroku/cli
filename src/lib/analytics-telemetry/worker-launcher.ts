@@ -2,6 +2,7 @@ import {spawn, type StdioOptions} from 'node:child_process'
 import {
   closeSync, fchmodSync, mkdirSync, openSync, rmSync, statSync,
 } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 
@@ -100,6 +101,9 @@ export function spawnTelemetryWorker(data: WorkerData, options: SpawnTelemetryWo
     logFd = openWorkerLog()
     const stdio: StdioOptions = ['ignore', logFd ?? 'ignore', logFd ?? 'ignore']
     const child = spawn(process.execPath, [options.workerPath ?? DEFAULT_WORKER_PATH, ...args], {
+      // Not the user's directory: Windows can't delete or rename a directory
+      // a running process is in, and the worker can outlive the CLI by seconds.
+      cwd: os.tmpdir(),
       detached: true,
       env,
       stdio,

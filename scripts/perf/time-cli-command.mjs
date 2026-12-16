@@ -56,7 +56,8 @@ import {
 } from './timing-stats.mjs'
 
 // The environment each cell runs with. `base` is the other build, with
-// telemetry off.
+// telemetry off. `on` sets ENABLE_WINDOWS_TELEMETRY so a build from before
+// telemetry was on by default on Windows still sends it.
 const CELLS = {
   base: {DISABLE_TELEMETRY: 'true'},
   off: {DISABLE_TELEMETRY: 'true'},
