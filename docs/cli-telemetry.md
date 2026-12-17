@@ -3,27 +3,31 @@
 Heroku CLI telemetry
 ====================
 
-The CLI sends usage and error data to Heroku to help us find bugs and improve the CLI. It sends this data from a separate background process, which adds little time to your commands and is designed not to make them fail.
+The CLI sends usage and error data to Heroku to help us find bugs and improve the CLI. A background process sends it, so it adds almost no time to your commands and is designed not to make them fail.
 
-This page is about the data the CLI sends about itself. For telemetry drains, which send your apps' and spaces' telemetry to your own backend, see the [`heroku telemetry`](telemetry.md) commands.
+This page covers the data the CLI sends about itself. For telemetry drains, which send your apps' and spaces' telemetry to your own backend, see the [`heroku telemetry`](telemetry.md) commands.
 
 ## What it sends
 
-- **Usage analytics** (Heroku's own analytics, called Herokulytics): the command name, the plugin and version that provided it, the CLI version, your OS and shell, whether you used shell completion, and a random install ID. The request's user agent also gives your CPU architecture and Node.js version.
-- **Performance data** (OpenTelemetry traces, which Heroku forwards to Honeycomb): the command name, how long it took, which of its startup and shutdown steps completed, its exit code and how it ended, the CLI version, your OS and whether it ran in a terminal. When a command fails, including expected failures such as an API error or Ctrl-C, a separate record has the error's name, code, message and stack trace, and any HTTP status and API error ID.
-- **Error reports** (Sentry): for unexpected errors, the error message and stack trace, including the source lines around each frame (from the CLI, its dependencies or a plugin). Sentry's Node.js SDK also adds:
-  - details about the machine: the Node.js version, the OS name, version and kernel, the CPU model, count, speed and architecture, total and free memory, boot time, locale and time zone, and the CLI process's start time and memory use;
-  - if you run the CLI in a folder with a `package.json`, the names and versions of the dependencies listed in it.
+- **Usage analytics** (Herokulytics, Heroku's own analytics): the command name, the plugin and version that provided it, the CLI version, your OS and shell, whether you used shell completion, and a random install ID. The user agent adds your CPU architecture and Node.js version.
+- **Performance data** (OpenTelemetry traces, forwarded to Honeycomb): the command name, how long it took, which startup and shutdown steps completed, how it ended and its exit code, the CLI version, your OS, and whether it ran in a terminal. When a command fails, including an API error or Ctrl-C, it also sends the error's name, code, message and stack trace, and any HTTP status and API error ID.
+- **Error reports** (Sentry): the message and stack trace of an unexpected error, with source lines for frames in the CLI and its dependencies. Sentry's SDK adds details about the machine (Node.js version, OS, CPU, memory, boot time, locale and time zone) and the dependencies listed in a `package.json` in your current folder.
 
-  The CLI removes your machine's hostname from error reports.
+Commands are sent by name only, without their arguments or flag values. When you're logged in, usage analytics and performance data go with your Heroku API token, so Heroku can tie them to your account. The install ID is stored as `install` in the CLI's `config.json` (see below); deleting the file makes a new one. Like any request, all three show your IP address.
 
-When you're logged in, usage analytics and performance data go with your Heroku API token, so Heroku can tie them to your account. That includes the install ID, which only usage analytics sends; it's stored as `install` in the CLI's `config.json` (see below), and deleting the file makes a new one. Like any request, all three show your IP address.
+## How it's scrubbed
 
-The CLI doesn't send your command's arguments or flag values. An error message can still contain text you typed or text the API returned, such as an app name, a mistyped command or a file name. The CLI removes credentials and your home directory path from error data by matching known patterns. This is best effort, and can miss a secret in an unusual format.
+Error messages and stack traces can contain text you typed or text the API returned, so the CLI scrubs error data before sending it:
+
+- Credentials become `[SCRUBBED]`: API tokens and other common tokens, JWTs, private keys, `Authorization` and cookie headers, passwords in URLs such as database connection strings, and secret URL parameters such as `access_token=`. So do email addresses and US phone and Social Security numbers.
+- Home directories become `~`. Your username, hostname and Windows domain become `<user>`, `<host>` and `<domain>`, and network share paths become `<unc>`.
+- In error reports, fields named like secrets or personal data, such as `password`, `token`, `email` or `DATABASE_URL`, are scrubbed too. A stack frame from code outside the CLI and its installed plugins is sent as `<external>`.
+
+Scrubbing works by matching known formats and names. It catches most sensitive data, but it can miss a secret in an unusual format.
 
 ## Turning telemetry off
 
-Either of these turns off all three kinds of telemetry:
+Either of these turns off all three kinds of telemetry, including in CI:
 
 - Set `DISABLE_TELEMETRY` to `1`, `true` or `yes` (any case).
 - Set `DO_NOT_TRACK` to `1`, `true` or `yes`, the [cross-tool convention](https://consoledonottrack.com/).
@@ -34,13 +38,9 @@ Either of these turns off all three kinds of telemetry:
 | PowerShell | `$env:DISABLE_TELEMETRY='true'` | `setx DISABLE_TELEMETRY true` (applies to new terminals) |
 | Command Prompt | `set DISABLE_TELEMETRY=true` | `setx DISABLE_TELEMETRY true` (applies to new terminals) |
 
-These work the same way in CI: set `DISABLE_TELEMETRY` or `DO_NOT_TRACK` in your pipeline's environment. Running in CI doesn't turn telemetry off on its own.
+To turn off only usage analytics, set `HEROKU_SKIP_ANALYTICS` to `1`, `true` or `yes`, or set `"skipAnalytics": true` (the boolean, not the string `"true"`) in the CLI's `config.json`.
 
-One exception: the CLI's credential-store error reports (for example, a keychain error during `heroku login`) currently go to Sentry unless `DISABLE_TELEMETRY` is exactly `true`. Use `DISABLE_TELEMETRY=true` to be sure they're off too.
-
-To turn off only usage analytics, set `HEROKU_SKIP_ANALYTICS` to `1`, `true` or `yes`, or set `"skipAnalytics": true` (the boolean, not the string `"true"`) in the CLI's `config.json`. Performance data and error reports still go out.
-
-The CLI's `config.json` is at `$HEROKU_DATA_DIR/config.json` if you've set `HEROKU_DATA_DIR`, otherwise `$XDG_DATA_HOME/heroku/config.json` if you've set `XDG_DATA_HOME` (on any OS). Without either, it's `~/.local/share/heroku/config.json` on macOS and Linux, and `%LOCALAPPDATA%\heroku\config.json` on Windows. Save it as UTF-8.
+The CLI's `config.json` is in `$HEROKU_DATA_DIR`, or `$XDG_DATA_HOME/heroku` if you've set only `XDG_DATA_HOME`. Otherwise it's in `~/.local/share/heroku` on macOS and Linux, and `%LOCALAPPDATA%\heroku` on Windows. Save it as UTF-8.
 
 ## Checking what it sends
 
@@ -52,9 +52,9 @@ Run a command with the `DEBUG` environment variable set to `heroku:analytics*`:
 | PowerShell | `$env:DEBUG='heroku:analytics*'; heroku apps; Remove-Item Env:DEBUG` |
 | Command Prompt | `set DEBUG=heroku:analytics*` then `heroku apps`, then `set DEBUG=` |
 
-The CLI prints whether telemetry is on and, if not, why. While `DEBUG` is set, the background process, which can keep running after the command finishes, logs what it sends to `telemetry-worker.log` instead of your terminal, and the CLI prints the file's path. The file is in the CLI's cache directory: `~/Library/Caches/heroku` on macOS, `~/.cache/heroku` on Linux and `%LOCALAPPDATA%\heroku` on Windows, unless you've set `HEROKU_CACHE_DIR` (or, on Linux and Windows, `XDG_CACHE_HOME`). The log stays until you delete it.
+The CLI prints whether telemetry is on, and the path of `telemetry-worker.log`, where the background process logs what it sends. The log is in the CLI's cache directory and stays until you delete it. The cache directory is `HEROKU_CACHE_DIR` if you've set it, otherwise `~/Library/Caches/heroku` on macOS, `~/.cache/heroku` on Linux and `%LOCALAPPDATA%\heroku` on Windows (on Linux and Windows, `XDG_CACHE_HOME` changes it).
 
-Large payloads go to the background process through temporary files in `telemetry-payloads` in the same directory. Each file is deleted once it's read, or by a later command if it's left for more than 10 minutes.
+Large payloads reach the background process through temporary files in `telemetry-payloads`, in the same directory. Each is deleted once it's read, or by a later command after 10 minutes.
 
 ## Network access
 
@@ -63,4 +63,4 @@ If you allow outbound traffic by host, telemetry uses:
 - `backboard.heroku.com`, for usage analytics and performance data
 - `o4508609692368896.ingest.us.sentry.io`, for error reports
 
-The CLI works normally if these hosts are blocked; only the telemetry is lost.
+If these hosts are blocked, the CLI still works; only the telemetry is lost.

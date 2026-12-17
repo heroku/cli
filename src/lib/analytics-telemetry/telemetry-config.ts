@@ -8,7 +8,6 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 /** The CLI's root directory, the one with its package.json. */
 export const CLI_ROOT = path.resolve(__dirname, '../../..')
-const root = path.join(CLI_ROOT, 'package.json')
 
 // Debug instance for telemetry operations
 export const telemetryDebug = debug('heroku:analytics')
@@ -19,7 +18,6 @@ export const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
 
 // Cached values
 let version: string | undefined
-let cachedToken: string | undefined
 let cacheDir: string | undefined
 let dataDir: string | undefined
 
@@ -146,11 +144,6 @@ export function getTelemetryDisabledReason(): null | string {
     }
   }
 
-  // Temporary: Windows stays off until the Windows rollout removes this gate.
-  if (process.platform === 'win32' && process.env.ENABLE_WINDOWS_TELEMETRY !== 'true') {
-    return 'Windows platform requires ENABLE_WINDOWS_TELEMETRY=true'
-  }
-
   if (process.env.IS_HEROKU_TEST_ENV === 'true') {
     return 'IS_HEROKU_TEST_ENV=true'
   }
@@ -159,27 +152,29 @@ export function getTelemetryDisabledReason(): null | string {
 }
 
 /**
- * Get authentication token, cached to avoid recreating Config/APIClient
- * Lazy-loads @heroku-cli/command and @oclif/core/config to avoid loading them during CLI init
+ * The config APIClient gets. It takes a whole oclif Config, but to read the
+ * stored login it uses only dataDir, and platform and version for its user
+ * agent. The workers have just these fields, not a loaded Config. A test
+ * checks that APIClient reads nothing else, so a @heroku-cli/command upgrade
+ * that reads more fails it.
+ */
+export function apiClientConfig({dataDir, platform, version}: Partial<Pick<HerokulyticsConfigFields, 'dataDir'>> & Pick<HerokulyticsConfigFields, 'platform' | 'version'>): Interfaces.Config {
+  const fields = {dataDir, platform, version} satisfies Partial<Pick<Interfaces.Config, 'dataDir' | 'platform' | 'version'>>
+  return fields as Interfaces.Config
+}
+
+/**
+ * The user's Heroku API token, or undefined if they aren't logged in. Reads
+ * HEROKU_API_KEY or the stored login the way commands do, using the data
+ * directory the worker was given. Loads @heroku-cli/command only when called.
  */
 export async function getToken(): Promise<string | undefined> {
-  if (cachedToken !== undefined) {
-    return cachedToken
-  }
-
   try {
-    const [{APIClient}, {Config}] = await Promise.all([
-      import('@heroku-cli/command'),
-      import('@oclif/core/config'),
-    ])
-    const config = new Config({root})
-    const heroku = new APIClient(config)
-    cachedToken = heroku.auth
-    return cachedToken
+    const {APIClient} = await import('@heroku-cli/command')
+    const heroku = new APIClient(apiClientConfig({dataDir: getDataDir(), platform: process.platform, version: getVersion()}))
+    return await heroku.getAuth()
   } catch {
-    // If config initialization fails, return empty string
-    cachedToken = ''
-    return cachedToken
+    return undefined
   }
 }
 
@@ -202,13 +197,16 @@ export function getDataDir(): string | undefined {
 
 /**
  * Copy the config fields the Herokulytics client reads out of the CLI's
- * loaded config.
+ * loaded config. The directories are resolved against the CLI's working
+ * directory, because the worker that reads them runs in a different one. On
+ * Windows that includes a path with no drive, such as `\x`, which is on the
+ * drive of the working directory.
  */
 export function herokulyticsConfigFields(config: Interfaces.Config): HerokulyticsConfigFields {
   return {
-    cacheDir: config.cacheDir,
-    configDir: config.configDir,
-    dataDir: config.dataDir,
+    cacheDir: path.resolve(config.cacheDir),
+    configDir: path.resolve(config.configDir),
+    dataDir: path.resolve(config.dataDir),
     name: config.name,
     platform: config.platform,
     shell: config.shell,
@@ -233,18 +231,20 @@ export function isTelemetryEnabled(): boolean {
 }
 
 /**
- * Set the CLI's cache directory (called once, by the init hook)
+ * Set the CLI's cache directory (called once, by the init hook). Kept
+ * absolute, because workers run in a different directory from the CLI.
  */
 export function setCacheDir(dir: string | undefined): void {
-  cacheDir = dir
+  cacheDir = dir === undefined ? undefined : path.resolve(dir)
 }
 
 /**
  * Set the CLI's data directory (called once, by the init hook, or by a worker
- * from its payload)
+ * from its payload). Kept absolute, because workers run in a different
+ * directory from the CLI.
  */
 export function setDataDir(dir: string | undefined): void {
-  dataDir = dir
+  dataDir = dir === undefined ? undefined : path.resolve(dir)
 }
 
 /**

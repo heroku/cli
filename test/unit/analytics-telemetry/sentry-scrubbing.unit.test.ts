@@ -2,10 +2,12 @@ import type {ErrorEvent, EventHint, StackFrame} from '@sentry/node'
 
 import {defaultStackParser} from '@sentry/node'
 import {expect} from 'chai'
+import path from 'node:path'
+import {pathToFileURL} from 'node:url'
 import sinon from 'sinon'
 
 import {buildSentryOptions, type FrameDirectories} from '../../../src/lib/analytics-telemetry/sentry-client.js'
-import {CLI_ROOT, setDataDir} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {CLI_ROOT, getDataDir, setDataDir} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {cliFramePath, frameRoots} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
@@ -300,8 +302,10 @@ describe('sentry options', function () {
       it('uses the data directory the worker was given by default', function () {
         setDataDir(DATA)
         try {
+          // On Windows, setDataDir puts DATA on the working directory's drive.
+          const plugin = pathToFileURL(path.join(getDataDir()!, 'node_modules/plugin-x/x.js')).href
           const event = scrub({
-            exception: {values: [{stacktrace: {frames: parsedFrames(`x (file://${DATA}/node_modules/plugin-x/x.js:1:2)`)}, type: 'Error', value: 'boom'}]},
+            exception: {values: [{stacktrace: {frames: parsedFrames(`x (${plugin}:1:2)`)}, type: 'Error', value: 'boom'}]},
           } as Partial<ErrorEvent>, {}, {cliRoot: ROOT})
           expect(event.exception!.values![0].stacktrace!.frames![0].filename).to.equal('node_modules/plugin-x/x.js')
         } finally {

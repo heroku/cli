@@ -21,15 +21,12 @@ describe('backboard-otel-client', function () {
   let sandbox: sinon.SinonSandbox
   let client: BackboardOtelClient
   let originalTestEnv: string | undefined
-  let originalWindowsTelemetry: string | undefined
 
   beforeEach(function () {
     sandbox = sinon.createSandbox()
     // Temporarily enable telemetry for these tests
     originalTestEnv = process.env.IS_HEROKU_TEST_ENV
-    originalWindowsTelemetry = process.env.ENABLE_WINDOWS_TELEMETRY
     delete process.env.IS_HEROKU_TEST_ENV
-    process.env.ENABLE_WINDOWS_TELEMETRY = 'true'
     client = new BackboardOtelClient()
   })
 
@@ -39,12 +36,6 @@ describe('backboard-otel-client', function () {
     // Restore test environment
     if (originalTestEnv !== undefined) {
       process.env.IS_HEROKU_TEST_ENV = originalTestEnv
-    }
-
-    if (originalWindowsTelemetry === undefined) {
-      delete process.env.ENABLE_WINDOWS_TELEMETRY
-    } else {
-      process.env.ENABLE_WINDOWS_TELEMETRY = originalWindowsTelemetry
     }
   })
 
@@ -212,6 +203,32 @@ describe('backboard-otel-client', function () {
 
       // Should not throw
       await client.send(mockTelemetry)
+    })
+  })
+
+  describe('when setup fails', function () {
+    let savedProxy: string | undefined
+
+    beforeEach(function () {
+      savedProxy = process.env.HTTPS_PROXY
+      process.env.HTTPS_PROXY = 'http://user:secret@[bad'
+      process.env.IS_HEROKU_TEST_ENV = 'true'
+    })
+
+    afterEach(function () {
+      if (savedProxy === undefined) delete process.env.HTTPS_PROXY
+      else process.env.HTTPS_PROXY = savedProxy
+    })
+
+    it('sends nothing, and neither initialize nor send rejects, for a proxy URL that is not valid', async function () {
+      // A fresh copy of the module: its setup runs once per process, and the
+      // tests above have already run it.
+      const {default: FreshClient} = await import(`../../../src/lib/analytics-telemetry/backboard-otel-client.js?setup-fails=${Date.now()}`)
+      const fresh = new FreshClient()
+
+      await fresh.initialize()
+      await fresh.send({_type: 'otel', command: 'test:command'} as Telemetry)
+      expect(await fresh.getProcessor()).to.be.undefined
     })
   })
 

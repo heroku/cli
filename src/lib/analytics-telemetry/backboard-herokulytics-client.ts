@@ -1,12 +1,13 @@
 import type {APIClient} from '@heroku-cli/command'
-import type {Interfaces} from '@oclif/core'
 
 import {HTTP} from '@heroku/http-call'
 import fs from 'fs-extra'
 import path from 'node:path'
 
 import HerokulyticsConfig from './herokulytics-config.js'
-import {HerokulyticsConfigFields, HerokulyticsData, telemetryDebug} from './telemetry-config.js'
+import {
+  apiClientConfig, HerokulyticsConfigFields, HerokulyticsData, telemetryDebug,
+} from './telemetry-config.js'
 import {describeError} from './telemetry-scrubbing.js'
 
 export interface AnalyticsInterface {
@@ -35,17 +36,7 @@ export interface RecordOpts {
   Command: HerokulyticsData['Command'];
 }
 
-/**
- * The config APIClient gets. It takes a whole oclif Config, but to read the
- * stored login it uses only dataDir, and platform and version for its user
- * agent. The worker has just these fields, not a loaded Config. A test checks
- * that APIClient reads nothing else, so a @heroku-cli/command upgrade that
- * reads more fails it.
- */
-export function apiClientConfig({dataDir, platform, version}: HerokulyticsConfigFields): Interfaces.Config {
-  const fields = {dataDir, platform, version} satisfies Pick<Interfaces.Config, 'dataDir' | 'platform' | 'version'>
-  return fields as Interfaces.Config
-}
+export {apiClientConfig} from './telemetry-config.js'
 
 export default class BackboardHerokulyticsClient {
   config: HerokulyticsConfigFields
