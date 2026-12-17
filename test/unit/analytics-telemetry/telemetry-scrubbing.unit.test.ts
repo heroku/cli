@@ -1,8 +1,9 @@
+import {Scrubber} from '@heroku/js-blanket'
 import {expect} from 'chai'
 import os from 'node:os'
 import sinon from 'sinon'
 
-import {redactLocalDetails, scrubErrorText} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {LOCAL_DETAILS_RULE, redactLocalDetails, scrubErrorText} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 describe('local detail scrubbing', function () {
@@ -261,6 +262,45 @@ describe('local detail scrubbing', function () {
       expect(result).to.not.include('jane')
       expect(result.length).to.be.greaterThan(60_000)
       expect(result.startsWith('~/x ~/x ')).to.equal(true)
+    })
+
+    it('keeps most of 64 KB when redaction shortens a long text a little', function () {
+      onMachine({homedir: String.raw`C:\Users\Jane Doe`, platform: 'win32'})
+      const frame = String.raw`    at f (C:\Users\Jane Doe\AppData\Roaming\npm\node_modules\x\index.js:1:2)` + '\n'
+      const result = scrubErrorText(frame.repeat(3000))
+      expect(result).to.not.match(/jane|doe/i)
+      expect(result.length).to.be.greaterThan((64 * 1024 * 7) / 8)
+      expect(result.endsWith(' [truncated]')).to.equal(true)
+    })
+
+    it('replaces a credential at the cut in text full of the machine\'s name', function () {
+      onMachine({hostname: 'abc'})
+      const token = `HRKU-${'x'.repeat(10_000)}`
+      for (const before of [60_000, 64 * 1024, 70_000, 80_000]) {
+        const text = `${'abc '.repeat(before / 4)}Authorization: Bearer ${token} ${'b'.repeat(100_000)}`
+        const result = scrubErrorText(text)
+        expect(result).to.not.include('xxxx')
+        expect(result).to.not.match(/\babc\b/)
+        expect(result.length).to.be.at.most((64 * 1024) + ' [truncated]'.length)
+      }
+    })
+
+    it('reports its replacements to js-blanket, so scrubText counts them and places its cut with them', function () {
+      onMachine({homedir: '/srv/people/jane', hostname: 'abc'})
+      const scrubber = new Scrubber({patterns: [LOCAL_DETAILS_RULE]})
+      expect(scrubber.scrubText('open /srv/people/jane/x on abc')).to.deep.equal({count: 2, scrubbed: true, text: 'open ~/x on <host>'})
+    })
+
+    it('scrubs a code in a URL query, not a code in prose', function () {
+      expect(scrubErrorText('GET https://example.com/callback?state=1&code=abc123def failed with code=E_NOTFOUND'))
+        .to.equal('GET https://example.com/callback?state=1&code=[SCRUBBED] failed with code=E_NOTFOUND')
+    })
+
+    it('gives the same text when it scrubs its own output', function () {
+      for (const text of ['a@b.co '.repeat(20_000), `${'a'.repeat((64 * 1024) - 1)}\u{1F600}${'b'.repeat(100)}`]) {
+        const once = scrubErrorText(text)
+        expect(scrubErrorText(once)).to.equal(once)
+      }
     })
 
     it('does not cut a character in two at 64 KB', function () {

@@ -118,8 +118,15 @@ function homeDirForms(homedir: string): string[] {
  *    elsewhere, because a username is often an ordinary word; names under 3
  *    characters and generic account names (`node`, `app`, `root`) are left
  *    alone.
+ *
+ * `replaceWith` is given each match and what replaces it, and returns what
+ * goes in its place. In a Scrubber it is js-blanket's, so the replacements
+ * are counted and scrubText knows how much longer they made the text.
  */
-export function redactLocalDetails(text: string): string {
+export function redactLocalDetails(
+  text: string,
+  replaceWith: (match: string, replacement: string) => string = (_match, replacement) => replacement,
+): string {
   const {env} = process
   const flags = process.platform === 'win32' ? 'gi' : 'g'
   let result = text
@@ -127,11 +134,11 @@ export function redactLocalDetails(text: string): string {
   // Only up to a separator or the end of the name, so a home of /home/jane
   // doesn't turn /home/janet into ~t.
   for (const home of homeDirForms(safely(() => os.homedir()) ?? '')) {
-    result = result.replaceAll(new RegExp(`${escapeRegExp(home)}(?!${NAME_CHAR})`, flags), '~')
+    result = result.replaceAll(new RegExp(`${escapeRegExp(home)}(?!${NAME_CHAR})`, flags), match => replaceWith(match, '~'))
   }
 
   for (const [pattern, replacement] of LOCAL_PATH_PATTERNS) {
-    result = result.replaceAll(pattern, replacement)
+    result = result.replaceAll(pattern, match => replaceWith(match, replacement))
   }
 
   const hostname = safely(() => os.hostname())
@@ -149,34 +156,35 @@ export function redactLocalDetails(text: string): string {
       // is (`<host>.corp.example`).
       const notAfter = value.includes('.') ? String.raw`(?<![\w-])` : String.raw`(?<![\w.-])`
       const notEmail = String.raw`(?:(?<![\w.%+-]@)|(?!${EMAIL_DOMAIN_AHEAD}))`
-      result = result.replaceAll(new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement)
+      result = result.replaceAll(new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), match => replaceWith(match, replacement))
     }
   }
 
   for (const name of unique([safely(() => os.userInfo().username), env.USERNAME, env.USER], 3)) {
     const user = escapeRegExp(name)
     result = result
-      .replaceAll(new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>')
+      .replaceAll(new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), match => replaceWith(match, '<user>'))
       // The user at this machine or domain (`jane@<host>`, as in ssh errors).
-      .replaceAll(new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), '<user>')
+      .replaceAll(new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), match => replaceWith(match, '<user>'))
   }
 
   return result
 }
 
 // Error text is scrubbed in the command's process before the worker is
-// spawned, and scrubbing time grows with length (about 130 ms per MB), so
-// longer text is cut. js-blanket's scrubText scans past the cut, so a
-// credential that crosses it is still replaced whole.
+// spawned, and scrubbing time grows with the length scanned, so longer text
+// is cut. js-blanket's scrubText scans past the cut, so a credential that
+// crosses it is still replaced whole.
 const MAX_ERROR_TEXT_LENGTH = 64 * 1024
 
-// The user's home directory and name and the machine's name, replaced with
-// `~`, `<host>` and so on rather than the scrubber's marker, so the rule
-// doesn't call `replace`. scrubText doesn't need to count these replacements
-// to place its cut: a credential holds no path or name, so a credential cut
-// at the end of the scanned text is left as it was.
-const LOCAL_DETAILS_RULE: TextRule = {
-  apply: text => redactLocalDetails(text),
+/**
+ * The user's home directory and name and the machine's name, replaced with
+ * `~`, `<host>` and so on (see {@link redactLocalDetails}) rather than the
+ * scrubber's marker. Put it after the credential and PII patterns, so a token
+ * or an email address is replaced whole before a name inside it is.
+ */
+export const LOCAL_DETAILS_RULE: TextRule = {
+  apply: (text, _replace, replaceWith) => redactLocalDetails(text, replaceWith),
   name: 'local-details',
 }
 
@@ -197,7 +205,10 @@ export function scrubCredentials<T>(value: T): T {
  * and personal data such as email addresses (the patterns the Sentry
  * scrubber applies, so Honeycomb gets them scrubbed too) first, then the
  * user's home directory and name and the machine's name. Text longer than
- * 64 KB after scrubbing is cut to its first 64 KB and ends ` [truncated]`.
+ * 64 KB is cut to at most 64 KB and ends ` [truncated]`: a little less when
+ * scrubbing shortened it (js-blanket scans it again past an eighth short), and
+ * never inside a replacement or a character. Text this already cut is not
+ * cut again.
  */
 export function scrubErrorText<T extends string | undefined>(text: T): T {
   if (typeof text !== 'string') return text
