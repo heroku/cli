@@ -167,7 +167,9 @@ describe('telemetry-config', function () {
     })
 
     it('returns the token from the login, read from the data directory the worker was given', async function () {
-      telemetryConfig.setDataDir('/data/heroku')
+      // APIClient makes the directory absolute, which on Windows adds a drive.
+      const given = path.resolve('/data/heroku')
+      telemetryConfig.setDataDir(given)
       let dataDir: string | undefined
       sandbox.stub(APIClient.prototype, 'getAuth').callsFake(async function (this: APIClient) {
         dataDir = this.config.dataDir
@@ -175,7 +177,7 @@ describe('telemetry-config', function () {
       })
 
       expect(await telemetryConfig.getToken()).to.equal('abc')
-      expect(dataDir).to.equal('/data/heroku')
+      expect(dataDir).to.equal(given)
     })
 
     it('returns undefined when the user is not logged in', async function () {
