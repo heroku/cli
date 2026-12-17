@@ -1,3 +1,4 @@
+import {APIClient} from '@heroku-cli/command'
 import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import debug from 'debug'
@@ -155,15 +156,38 @@ describe('telemetry-config', function () {
   })
 
   describe('getToken', function () {
-    it('returns a string or undefined', async function () {
-      const token = await telemetryConfig.getToken()
-      expect(token === undefined || typeof token === 'string').to.be.true
+    let savedDataDir: string | undefined
+
+    beforeEach(function () {
+      savedDataDir = telemetryConfig.getDataDir()
     })
 
-    it('caches the token on subsequent calls', async function () {
-      const token1 = await telemetryConfig.getToken()
-      const token2 = await telemetryConfig.getToken()
-      expect(token1).to.equal(token2)
+    afterEach(function () {
+      telemetryConfig.setDataDir(savedDataDir)
+    })
+
+    it('returns the token from the login, read from the data directory the worker was given', async function () {
+      // APIClient makes the directory absolute, which on Windows adds a drive.
+      const given = path.resolve('/data/heroku')
+      telemetryConfig.setDataDir(given)
+      let dataDir: string | undefined
+      sandbox.stub(APIClient.prototype, 'getAuth').callsFake(async function (this: APIClient) {
+        dataDir = this.config.dataDir
+        return 'abc'
+      })
+
+      expect(await telemetryConfig.getToken()).to.equal('abc')
+      expect(dataDir).to.equal(given)
+    })
+
+    it('returns undefined when the user is not logged in', async function () {
+      sandbox.stub(APIClient.prototype, 'getAuth').resolves()
+      expect(await telemetryConfig.getToken()).to.be.undefined
+    })
+
+    it('returns undefined when reading the login fails', async function () {
+      sandbox.stub(APIClient.prototype, 'getAuth').rejects(new Error('credential store unavailable'))
+      expect(await telemetryConfig.getToken()).to.be.undefined
     })
   })
 

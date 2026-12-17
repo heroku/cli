@@ -206,6 +206,32 @@ describe('backboard-otel-client', function () {
     })
   })
 
+  describe('when setup fails', function () {
+    let savedProxy: string | undefined
+
+    beforeEach(function () {
+      savedProxy = process.env.HTTPS_PROXY
+      process.env.HTTPS_PROXY = 'http://user:secret@[bad'
+      process.env.IS_HEROKU_TEST_ENV = 'true'
+    })
+
+    afterEach(function () {
+      if (savedProxy === undefined) delete process.env.HTTPS_PROXY
+      else process.env.HTTPS_PROXY = savedProxy
+    })
+
+    it('sends nothing, and neither initialize nor send rejects, for a proxy URL that is not valid', async function () {
+      // A fresh copy of the module: its setup runs once per process, and the
+      // tests above have already run it.
+      const {default: FreshClient} = await import(`../../../src/lib/analytics-telemetry/backboard-otel-client.js?setup-fails=${Date.now()}`)
+      const fresh = new FreshClient()
+
+      await fresh.initialize()
+      await fresh.send({_type: 'otel', command: 'test:command'} as Telemetry)
+      expect(await fresh.getProcessor()).to.be.undefined
+    })
+  })
+
   describe('getProcessor', function () {
     it('returns a BatchSpanProcessor', async function () {
       const processor = await client.getProcessor()

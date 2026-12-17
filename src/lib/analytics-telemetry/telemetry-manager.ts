@@ -84,6 +84,10 @@ class TelemetryManager {
         await backboardOtelClient.send(telemetry)
       } else {
         telemetryDebug('Sending error to Honeycomb and Sentry: %s', scrubCredentials(telemetry.message))
+        // Read the login before Sentry starts. If the credential store fails,
+        // @heroku-cli/command reports that through whichever Sentry client is
+        // running, then closes it, so it mustn't find the CLI's.
+        await backboardOtelClient.initialize()
         await Promise.all([
           backboardOtelClient.send(telemetry),
           sentryClient.send(telemetry),

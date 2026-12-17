@@ -1,7 +1,11 @@
-import {NONINTERACTIVE_LOGIN_ERROR_CODE} from '@heroku-cli/command'
-
 import {isUnsupportedNodeCrash, UNSUPPORTED_NODE_ERROR_CODE} from '../check-node-version.js'
 import {CLIError} from './telemetry-config.js'
+
+// The code @heroku-cli/command gives the error it throws when a login prompt is
+// needed but stdin is not a terminal. Copied rather than imported: importing
+// it loads the whole package, which `heroku version` and help otherwise never
+// load. A unit test checks it still matches the package's value.
+export const NONINTERACTIVE_LOGIN_ERROR_CODE = 'HEROKU_NONINTERACTIVE_LOGIN'
 
 // Actionable user-guidance messages the CI git helper rejects with
 // (src/lib/ci/git.ts) — detached HEAD / not in a git repository.

@@ -1,11 +1,11 @@
 import opentelemetry, {SpanStatusCode} from '@opentelemetry/api'
-import {OTLPTraceExporter} from '@opentelemetry/exporter-trace-otlp-http'
 import {Resource} from '@opentelemetry/resources'
 import {BatchSpanProcessor} from '@opentelemetry/sdk-trace-base'
 import {NodeTracerProvider} from '@opentelemetry/sdk-trace-node'
 import {SemanticResourceAttributes} from '@opentelemetry/semantic-conventions'
 import debug from 'debug'
 
+import {authorizationHeaders, createTraceExporter} from './otlp-trace-exporter.js'
 import {
   CLIError,
   getToken,
@@ -21,23 +21,35 @@ import {apiErrorId, errorStatusCode} from './worker-payload.js'
 // Module-level singleton for OTEL provider and processor
 // This avoids conflicts with global OpenTelemetry registry
 let isInitialized = false
-let processor: BatchSpanProcessor
+let processor: BatchSpanProcessor | undefined
 let provider: NodeTracerProvider
 
 export default class BackboardOtelClient {
   /**
    * Get the BatchSpanProcessor (for backward compatibility)
    */
-  async getProcessor(): Promise<BatchSpanProcessor> {
-    await this.ensureInitialized()
+  async getProcessor(): Promise<BatchSpanProcessor | undefined> {
+    await this.initialize()
     return processor
+  }
+
+  /**
+   * Read the user's login and set up the exporter, once. Never throws: if
+   * setup fails (the proxy URL isn't valid, say), no spans are sent.
+   */
+  async initialize(): Promise<void> {
+    try {
+      await this.ensureInitialized()
+    } catch (error) {
+      telemetryDebug('Could not set up OpenTelemetry, so no spans will be sent: %s', describeError(error))
+    }
   }
 
   /**
    * Send telemetry data to Backboard (forwarded to Honeycomb) via OpenTelemetry
    */
   async send(data: TelemetryData): Promise<void> {
-    await this.ensureInitialized()
+    await this.initialize()
     try {
       const tracer = opentelemetry.trace.getTracer('heroku-cli', getVersion())
       const span = tracer.startSpan('node_app_execution')
@@ -111,6 +123,11 @@ export default class BackboardOtelClient {
       span.end()
       telemetryDebug('Span ended, flushing to exporter...')
       const processor = await this.getProcessor()
+      if (!processor) {
+        telemetryDebug('OpenTelemetry is not set up, so the span was not sent')
+        return
+      }
+
       await processor.forceFlush()
       telemetryDebug('Successfully flushed telemetry to Honeycomb')
     } catch (error) {
@@ -145,16 +162,12 @@ export default class BackboardOtelClient {
 
     // eslint-disable-next-line unicorn/no-negated-condition
     const token = process.env.IS_HEROKU_TEST_ENV !== 'true' ? await getToken() : ''
-    const headers = {Authorization: `Bearer ${token}`}
+    const headers = authorizationHeaders(token)
 
     const url = isDev ? 'https://backboard.staging.herokudev.com/otel/v1/traces' : 'https://backboard.heroku.com/otel/v1/traces'
     telemetryDebug('OTLP exporter endpoint: %s', url)
 
-    const exporter = new OTLPTraceExporter({
-      compression: undefined,
-      headers,
-      url,
-    })
+    const exporter = createTraceExporter(url, headers)
 
     processor = new BatchSpanProcessor(exporter)
     provider.addSpanProcessor(processor)

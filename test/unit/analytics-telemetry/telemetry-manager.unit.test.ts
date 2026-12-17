@@ -1,5 +1,6 @@
 import {expect} from 'chai'
 import nock from 'nock'
+import {setImmediate} from 'node:timers/promises'
 import * as sinon from 'sinon'
 
 import BackboardOtelClient from '../../../src/lib/analytics-telemetry/backboard-otel-client.js'
@@ -7,6 +8,20 @@ import SentryClient from '../../../src/lib/analytics-telemetry/sentry-client.js'
 import {telemetryManager} from '../../../src/lib/analytics-telemetry/telemetry-manager.js'
 
 const isDev = process.env.IS_DEV_ENVIRONMENT === 'true'
+
+// Stub bodies that note name in order: once a tick has passed, or at once.
+function recordsWhenDone(order: string[], name: string): () => Promise<void> {
+  return async () => {
+    await setImmediate()
+    order.push(name)
+  }
+}
+
+function recordsWhenCalled(order: string[], name: string): () => Promise<void> {
+  return async () => {
+    order.push(name)
+  }
+}
 
 describe('telemetry-manager', function () {
   let originalTestEnv: string | undefined
@@ -181,18 +196,30 @@ describe('telemetry-manager', function () {
     })
 
     describe('error routing (Honeycomb vs Sentry)', function () {
+      let otelInitialize: sinon.SinonStub
       let otelSend: sinon.SinonStub
       let sentrySend: sinon.SinonStub
 
       beforeEach(function () {
         // Stub the clients' send() so nothing hits the network and we can assert
         // exactly which destinations each error is routed to.
+        otelInitialize = sinon.stub(BackboardOtelClient.prototype, 'initialize').resolves()
         otelSend = sinon.stub(BackboardOtelClient.prototype, 'send').resolves()
         sentrySend = sinon.stub(SentryClient.prototype, 'send').resolves()
       })
 
       afterEach(function () {
         sinon.restore()
+      })
+
+      it("reads the login before Sentry starts, so a credential-store error can't use the CLI's Sentry client", async function () {
+        const order: string[] = []
+        otelInitialize.callsFake(recordsWhenDone(order, 'OpenTelemetry set up'))
+        sentrySend.callsFake(recordsWhenCalled(order, 'Sentry started'))
+
+        await telemetryManager.sendTelemetry(new Error('genuine bug'))
+
+        expect(order).to.deep.equal(['OpenTelemetry set up', 'Sentry started'])
       })
 
       it('sends genuine errors to both Honeycomb and Sentry', async function () {
