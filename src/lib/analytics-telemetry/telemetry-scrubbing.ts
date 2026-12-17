@@ -1,53 +1,10 @@
 import {
-  CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber, type TextRule,
+  createLocalPathRule, CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber, type TextRule,
 } from '@heroku/js-blanket'
 import os from 'node:os'
 
 let credentialScrubber: Scrubber | undefined
 let errorTextScrubber: Scrubber | undefined
-
-// A character of a name in a path: anything but a separator, whitespace, a
-// quote, a bracket or `:`.
-const NAME_CHAR = String.raw`[^\\/\s"'` + '`' + String.raw`()<>[\]{}:]`
-const NAME = `${NAME_CHAR}{1,255}`
-// A Windows profile name may contain spaces (`C:\Users\jane doe`). A name
-// with spaces is only taken when a separator or closing quote follows, so a
-// bare `C:\Users\jane and more text` doesn't swallow the rest of the line.
-// A server or share name in a UNC path. Not `~`, which an earlier step left
-// for the home directory (`file://~/a.js`).
-const UNC_PART = String.raw`(?!~[\\/])[^\\/\s"'<>|*:]{1,255}`
-// A separator in a UNC path: either slash, doubled in inspected objects
-// (`'\\\\srv\\share'`).
-const UNC_SEP = String.raw`[\\/]{1,2}`
-const PROFILE_NAME = String.raw`(?:${NAME_CHAR}{1,64}(?: ${NAME_CHAR}{1,64}){1,4}(?=[\\/"'` + '`' + String.raw`])|${NAME})`
-
-// Paths that contain a user's name, with what each is replaced by.
-const LOCAL_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  // WSL from Windows: \\wsl$\Ubuntu\home\jane or \\wsl.localhost\Ubuntu\home\jane.
-  [new RegExp(String.raw`[\\/]{2}wsl(?:\$|\.localhost)[\\/][^\\/\s]{1,255}[\\/]home[\\/]${NAME}`, 'gi'), '~'],
-  // Other UNC paths, \\server\share\... and \\?\UNC\server\share\...,
-  // whole: a user's name can sit at any depth (\\srv\c$\Users\jane,
-  // \\srv\dfs\home\jane). Backslashes may be doubled and later separators
-  // may be forward slashes. Not \\?\C:\ or \\.\pipe, nor the rest of one
-  // (`\\pipe\\x` in `\\\\.\\pipe\\x`), nor a path with doubled backslashes
-  // (`C:\\Users`, `src\\lib`).
-  [new RegExp(String.raw`(?<![\w.?:\\])(?:\\\\){1,2}(?:\?${UNC_SEP}UNC${UNC_SEP})?(?![?.]\\)${UNC_PART}${UNC_SEP}${UNC_PART}(?:${UNC_SEP}${NAME})*`, 'gi'), '<unc>'],
-  // The same starting with forward slashes (//srv/share/..., file://srv/share/...,
-  // file:////srv/share/..., smb://srv/share/...). Not after another `:` or
-  // word character, so URLs (https://host/path) are left alone, and not
-  // `///`, the start of a local file URL.
-  [new RegExp(String.raw`(?:(?<=\bfile:)(?:\/\/)?|(?<=\bsmb:)|(?<![\w:/]))\/\/${UNC_PART}${UNC_SEP}${UNC_PART}(?:${UNC_SEP}${NAME})*`, 'gi'), '<unc>'],
-  // Windows profiles, with either slash (stack traces use file:///C:/Users/...),
-  // including the legacy location and \\?\C:\Users. Before the POSIX pattern,
-  // so `C:/Users/jane` is not matched as `/Users/jane`.
-  // Separators may be doubled, as in inspected objects (`'C:\\Users\\jane'`).
-  [new RegExp(String.raw`\b[A-Za-z]:(?:\\{1,2}|/)(?:Users|Documents and Settings)(?:\\{1,2}|/)${PROFILE_NAME}`, 'gi'), '~'],
-  // A Windows profile from WSL (/mnt/c/Users), Git Bash (/c/Users) or Cygwin
-  // (/cygdrive/c/Users).
-  [new RegExp(String.raw`(?<![\w.-])(?:\/mnt|\/cygdrive)?\/[A-Za-z]\/(?:Users|Documents and Settings)\/${NAME}`, 'gi'), '~'],
-  // macOS and Linux homes.
-  [new RegExp(String.raw`(?<![\w.-])\/(?:Users|home)\/${NAME}`, 'g'), '~'],
-]
 
 // Machine, domain and user names too generic to identify anyone. Replacing
 // them would only garble messages: a user named `node` or `app` (common in
@@ -84,17 +41,14 @@ function safely<T>(read: () => T): T | undefined {
   }
 }
 
-/**
- * The ways this user's home directory appears in text: as it is, with
- * forward slashes (file URLs on Windows), URL-encoded (`jane%20doe`), and
- * with doubled backslashes (inspected objects).
- */
-function homeDirForms(homedir: string): string[] {
-  const home = homedir.replace(/[\\/]+$/, '')
-  // Skip a root home (`/`, `C:\`), which would match every absolute path.
-  if (home.length <= 1 || /^[A-Za-z]:$/.test(home)) return []
-  const forward = home.replaceAll('\\', '/')
-  return unique([home, forward, encodeURI(forward), home.replaceAll('\\', '\\\\')], 2)
+let localPaths: undefined | {homedir: string | undefined, rule: TextRule}
+
+// js-blanket's rule for this user's home directory, built again only when the
+// home directory changes.
+function localPathRule(): TextRule {
+  const homedir = safely(() => os.homedir())
+  if (!localPaths || localPaths.homedir !== homedir) localPaths = {homedir, rule: createLocalPathRule({homedir})}
+  return localPaths.rule
 }
 
 /**
@@ -104,16 +58,16 @@ function homeDirForms(homedir: string): string[] {
  * the machine.
  *
  * In order:
- * 1. This user's home directory, in any of its forms, becomes `~`.
- *    Case-insensitive on Windows, where paths are.
- * 2. Paths under a standard home location become `~`, which covers other
- *    users' homes: macOS and Linux, Windows profiles (names may contain
- *    spaces), WSL, Git Bash and Cygwin. UNC paths become `<unc>`.
- * 3. This machine's hostname and `COMPUTERNAME` become `<host>` and
+ * 1. Paths, with js-blanket's `createLocalPathRule`: this user's home
+ *    directory, in any of its forms, and paths under a standard home
+ *    location become `~`, which covers other users' homes (macOS and Linux,
+ *    Windows profiles, WSL, Git Bash and Cygwin); UNC paths become `<unc>`.
+ *    Names may contain spaces.
+ * 2. This machine's hostname and `COMPUTERNAME` become `<host>` and
  *    `USERDOMAIN` becomes `<domain>`, as whole words, except in the domain
  *    of an email address or after `.` (`api.heroku.com`); names under 3
  *    characters and generic names (`localhost`, `WORKGROUP`) are left alone.
- * 4. The username becomes `<user>` where it is a whole path segment (for
+ * 3. The username becomes `<user>` where it is a whole path segment (for
  *    example `D:\work\jane\repo`) or before `@<host>` (`jane@JANE-PC`). Not
  *    elsewhere, because a username is often an ordinary word; names under 3
  *    characters and generic account names (`node`, `app`, `root`) are left
@@ -129,17 +83,7 @@ export function redactLocalDetails(
 ): string {
   const {env} = process
   const flags = process.platform === 'win32' ? 'gi' : 'g'
-  let result = text
-
-  // Only up to a separator or the end of the name, so a home of /home/jane
-  // doesn't turn /home/janet into ~t.
-  for (const home of homeDirForms(safely(() => os.homedir()) ?? '')) {
-    result = result.replaceAll(new RegExp(`${escapeRegExp(home)}(?!${NAME_CHAR})`, flags), match => replaceWith(match, '~'))
-  }
-
-  for (const [pattern, replacement] of LOCAL_PATH_PATTERNS) {
-    result = result.replaceAll(pattern, match => replaceWith(match, replacement))
-  }
+  let result = localPathRule().apply(text, match => match, replaceWith)
 
   const hostname = safely(() => os.hostname())
   const words: Array<[string[], string]> = [

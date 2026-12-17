@@ -102,6 +102,7 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('/MNT/C/users/jane/x')).to.equal('~/x')
         expect(redactLocalDetails('/c/Users/jane/x')).to.equal('~/x')
         expect(redactLocalDetails('/cygdrive/d/Users/jane/x')).to.equal('~/x')
+        expect(redactLocalDetails('open /mnt/c/Users/Jane Doe/x failed')).to.equal('open ~/x failed')
       })
 
       it('replaces WSL homes seen from Windows', function () {
@@ -120,6 +121,8 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('smb://srv/share/jane/x')).to.equal('smb:<unc>')
         expect(redactLocalDetails(String.raw`{path: '\\\\srv\\share\\jane\\x'}`)).to.equal("{path: '<unc>'}")
         expect(redactLocalDetails(String.raw`\\srv/share/jane/x and //srv\share\jane`)).to.equal('<unc> and <unc>')
+        expect(redactLocalDetails(String.raw`open \\JANE-PC\share\jane doe\x failed`)).to.equal('open <unc> failed')
+        expect(redactLocalDetails(String.raw`open \\srv\My Share\jane\x failed`)).to.equal('open <unc> failed')
       })
 
       it('leaves URLs, device paths and paths outside a home alone', function () {
