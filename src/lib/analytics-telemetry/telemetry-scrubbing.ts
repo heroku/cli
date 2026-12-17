@@ -1,4 +1,6 @@
-import {CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber} from '@heroku/js-blanket'
+import {
+  CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber, type TextRule,
+} from '@heroku/js-blanket'
 import os from 'node:os'
 
 let credentialScrubber: Scrubber | undefined
@@ -164,14 +166,19 @@ export function redactLocalDetails(text: string): string {
 
 // Error text is scrubbed in the command's process before the worker is
 // spawned, and scrubbing time grows with length (about 130 ms per MB), so
-// longer text is cut. A credential that crosses the cut no longer matches its
-// pattern and would be sent partly in the clear, so the scrubbed window is
-// longer than what is kept by more than the longest credential the patterns
-// match (16 KB). Redaction can shorten the text a lot (every home path becomes
-// `~`), so when too little is left a window of MAX_SCRUB_WINDOW is scrubbed.
+// longer text is cut. js-blanket's scrubText scans past the cut, so a
+// credential that crosses it is still replaced whole.
 const MAX_ERROR_TEXT_LENGTH = 64 * 1024
-const SCRUB_MARGIN = 16 * 1024
-const MAX_SCRUB_WINDOW = 2 * (MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN)
+
+// The user's home directory and name and the machine's name, replaced with
+// `~`, `<host>` and so on rather than the scrubber's marker, so the rule
+// doesn't call `replace`. scrubText doesn't need to count these replacements
+// to place its cut: a credential holds no path or name, so a credential cut
+// at the end of the scanned text is left as it was.
+const LOCAL_DETAILS_RULE: TextRule = {
+  apply: text => redactLocalDetails(text),
+  name: 'local-details',
+}
 
 /**
  * Replace credentials (tokens, Authorization headers, URL passwords, secret
@@ -185,43 +192,17 @@ export function scrubCredentials<T>(value: T): T {
   return credentialScrubber.scrub(value).data
 }
 
-// Credentials and personal data (email addresses, phone numbers), the same
-// patterns the Sentry scrubber applies, so Honeycomb gets them scrubbed too.
-function scrubSensitiveText(text: string): string {
-  errorTextScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS]})
-  return redactLocalDetails(errorTextScrubber.scrub(text).data)
-}
-
 /**
  * Scrub free text from an error before it leaves the process: credentials
- * and personal data such as email addresses first, then the user's home
- * directory and name and the machine's name. Text longer than 64 KB after
- * scrubbing is cut to its first 64 KB.
+ * and personal data such as email addresses (the patterns the Sentry
+ * scrubber applies, so Honeycomb gets them scrubbed too) first, then the
+ * user's home directory and name and the machine's name. Text longer than
+ * 64 KB after scrubbing is cut to its first 64 KB and ends ` [truncated]`.
  */
 export function scrubErrorText<T extends string | undefined>(text: T): T {
   if (typeof text !== 'string') return text
-  if (text.length <= MAX_ERROR_TEXT_LENGTH) return scrubSensitiveText(text) as T
-
-  let end = MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN
-  let scrubbed = scrubSensitiveText(text.slice(0, end))
-  // Redaction shortened the text so much that too little would be kept:
-  // scrub a longer window.
-  if (end < text.length && scrubbed.length - SCRUB_MARGIN < MAX_ERROR_TEXT_LENGTH) {
-    end = Math.min(text.length, MAX_SCRUB_WINDOW)
-    scrubbed = scrubSensitiveText(text.slice(0, end))
-  }
-
-  // All of the text was scrubbed, so any cut is safe.
-  if (end >= text.length) {
-    return (scrubbed.length <= MAX_ERROR_TEXT_LENGTH ? scrubbed : `${scrubbed.slice(0, MAX_ERROR_TEXT_LENGTH)} [truncated]`) as T
-  }
-
-  // Otherwise only a credential cut at the window's end can escape scrubbing.
-  // It starts at most SCRUB_MARGIN before that end, and nothing in it is
-  // redacted (tokens hold no paths or names), so it lies within the last
-  // SCRUB_MARGIN of the scrubbed text, which is dropped.
-  const keep = Math.max(0, Math.min(MAX_ERROR_TEXT_LENGTH, scrubbed.length - SCRUB_MARGIN))
-  return `${scrubbed.slice(0, keep)} [truncated]` as T
+  errorTextScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS, LOCAL_DETAILS_RULE]})
+  return errorTextScrubber.scrubText(text, {maxLength: MAX_ERROR_TEXT_LENGTH}).text as T
 }
 
 /**

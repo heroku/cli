@@ -263,6 +263,11 @@ describe('local detail scrubbing', function () {
       expect(result.startsWith('~/x ~/x ')).to.equal(true)
     })
 
+    it('does not cut a character in two at 64 KB', function () {
+      const result = scrubErrorText(`${'a'.repeat((64 * 1024) - 1)}\u{1F600}${'b'.repeat(100)}`)
+      expect(result).to.equal(`${'a'.repeat((64 * 1024) - 1)} [truncated]`)
+    })
+
     it('does not mark text that fits once scrubbed', function () {
       onMachine({homedir: '/srv/people/jane'})
       const result = scrubErrorText('/srv/people/jane/x '.repeat(4000))
