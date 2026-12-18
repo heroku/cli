@@ -1,0 +1,310 @@
+import {
+  createLocalPathRule, CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber, type TextRule,
+} from '@heroku/js-blanket'
+import os from 'node:os'
+
+let credentialScrubber: Scrubber | undefined
+let errorTextScrubber: Scrubber | undefined
+
+// Machine, domain and user names too generic to identify anyone. Replacing
+// them would only garble messages: a user named `node` or `app` (common in
+// containers) would turn `/usr/local/bin/node` into `/usr/local/bin/<user>`.
+const GENERIC_NAMES = new Set([
+  'admin', 'administrator', 'app', 'localhost', 'node', 'root', 'runner', 'runneradmin', 'ubuntu', 'user', 'workgroup',
+])
+
+function escapeRegExp(text: string): string {
+  return text.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`)
+}
+
+// What follows `@` in an email address that the PII scrubber matches: a
+// domain ending in a top-level label of letters, as in js-blanket's pattern.
+const EMAIL_DOMAIN_AHEAD = String.raw`(?=[A-Za-z0-9.-]{0,253}\.[A-Za-z]{2,63}\b)`
+
+// The distinct values at least minLength long, longest first, so that
+// `jane-pc.corp.example` is replaced before `jane-pc`.
+function unique(values: Array<string | undefined>, minLength: number): string[] {
+  const kept = new Set<string>()
+  for (const value of values) {
+    const trimmed = value?.trim() ?? ''
+    if (trimmed.length >= minLength && !GENERIC_NAMES.has(trimmed.toLowerCase())) kept.add(trimmed)
+  }
+
+  return [...kept].sort((a, b) => b.length - a.length)
+}
+
+function safely<T>(read: () => T): T | undefined {
+  try {
+    return read()
+  } catch {
+    return undefined
+  }
+}
+
+let localPaths: undefined | {homedir: string | undefined, rule: TextRule}
+
+// js-blanket's rule for this user's home directory, built again only when the
+// home directory changes.
+function localPathRule(): TextRule {
+  const homedir = safely(() => os.homedir())
+  if (!localPaths || localPaths.homedir !== homedir) localPaths = {homedir, rule: createLocalPathRule({homedir})}
+  return localPaths.rule
+}
+
+let localNames: undefined | {key: string, patterns: Array<[RegExp, string]>}
+
+// The patterns for this machine's, domain's and user's names, in the order
+// they apply, compiled again only when one of those names or the platform
+// changes.
+function localNamePatterns(): Array<[RegExp, string]> {
+  const {env} = process
+  const hostname = safely(() => os.hostname())
+  const username = safely(() => os.userInfo().username)
+  const key = JSON.stringify([
+    process.platform, hostname, username, env.COMPUTERNAME, env.LOGONSERVER, env.USERDNSDOMAIN, env.USERDOMAIN, env.USERNAME, env.USER,
+  ])
+  if (localNames?.key === key) return localNames.patterns
+
+  const patterns: Array<[RegExp, string]> = []
+  const words: Array<[string[], string]> = [
+    [unique([hostname, hostname?.split('.')[0], env.COMPUTERNAME, env.LOGONSERVER?.replaceAll(/^\\+/g, '')], 3), '<host>'],
+    [unique([env.USERDNSDOMAIN, env.USERDOMAIN], 3), '<domain>'],
+  ]
+  for (const [values, replacement] of words) {
+    for (const value of values) {
+      // Not in the domain of an email address, so the address stays whole for
+      // the PII scrubber (`jane@contoso.com`, not `jane@<domain>.com`). Still
+      // after `@` when no email domain follows (`jane@JANE-PC`, as in ssh
+      // and git errors). A single label is also not matched after `.`, so a
+      // domain of `heroku` leaves `api.heroku.com` alone; a dotted name still
+      // is (`<host>.corp.example`).
+      const notAfter = value.includes('.') ? String.raw`(?<![\w-])` : String.raw`(?<![\w.-])`
+      const notEmail = String.raw`(?:(?<![\w.%+-]@)|(?!${EMAIL_DOMAIN_AHEAD}))`
+      patterns.push([new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement])
+    }
+  }
+
+  const flags = process.platform === 'win32' ? 'gi' : 'g'
+  for (const name of unique([username, env.USERNAME, env.USER], 3)) {
+    const user = escapeRegExp(name)
+    patterns.push(
+      [new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>'],
+      // The user at this machine or domain (`jane@<host>`, as in ssh errors).
+      [new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), '<user>'],
+    )
+  }
+
+  localNames = {key, patterns}
+  return patterns
+}
+
+type ReplaceWith = (match: string, replacement: string) => string
+
+const replaceAsIs: ReplaceWith = (_match, replacement) => replacement
+
+function redactLocalPaths(text: string, replaceWith: ReplaceWith): string {
+  return localPathRule().apply(text, match => match, replaceWith)
+}
+
+/**
+ * Replace the user's home directory and name, and this machine's name, in
+ * free text. Stack frames and file errors (ENOENT, EACCES) carry absolute
+ * paths, which usually contain the user's name, and system errors can name
+ * the machine.
+ *
+ * In order:
+ * 1. Paths, with js-blanket's `createLocalPathRule`: this user's home
+ *    directory, in any of its forms, and paths under a standard home
+ *    location become `~`, which covers other users' homes (macOS and Linux,
+ *    Windows profiles, WSL, Git Bash and Cygwin); UNC paths become `<unc>`.
+ *    Names may contain spaces.
+ * 2. This machine's hostname and `COMPUTERNAME` become `<host>` and
+ *    `USERDOMAIN` becomes `<domain>`, as whole words, except in the domain
+ *    of an email address or after `.` (`api.heroku.com`); names under 3
+ *    characters and generic names (`localhost`, `WORKGROUP`) are left alone.
+ * 3. The username becomes `<user>` where it is a whole path segment (for
+ *    example `D:\work\jane\repo`) or before `@<host>` (`jane@JANE-PC`). Not
+ *    elsewhere, because a username is often an ordinary word; names under 3
+ *    characters and generic account names (`node`, `app`, `root`) are left
+ *    alone.
+ *
+ * `replaceWith` is given each match and what replaces it, and returns what
+ * goes in its place. In a Scrubber it is js-blanket's, so the replacements
+ * are counted and scrubText knows how much longer they made the text.
+ */
+export function redactLocalDetails(text: string, replaceWith: ReplaceWith = replaceAsIs): string {
+  let result = redactLocalPaths(text, replaceWith)
+  for (const [pattern, replacement] of localNamePatterns()) {
+    result = result.replaceAll(pattern, match => replaceWith(match, replacement))
+  }
+
+  return result
+}
+
+// Error text is scrubbed in the command's process before the worker is
+// spawned, and scrubbing time grows with the length scanned, so longer text
+// is cut. js-blanket's scrubText scans past the cut, so a credential that
+// crosses it is still replaced whole.
+const MAX_ERROR_TEXT_LENGTH = 64 * 1024
+
+/**
+ * The user's home directory and name and the machine's name, replaced with
+ * `~`, `<host>` and so on (see {@link redactLocalDetails}) rather than the
+ * scrubber's marker. Put it after the credential and PII patterns, so a token
+ * or an email address is replaced whole before a name inside it is.
+ */
+export const LOCAL_DETAILS_RULE: TextRule = {
+  apply: (text, _replace, replaceWith) => redactLocalDetails(text, replaceWith),
+  name: 'local-details',
+}
+
+/**
+ * Only the paths of {@link LOCAL_DETAILS_RULE}: home directories become `~`
+ * and UNC paths `<unc>`, and names elsewhere are left alone. For values that
+ * are names chosen by the CLI, such as a Sentry event's environment, where a
+ * machine named `production` would otherwise turn `production` into `<host>`.
+ */
+export const LOCAL_PATHS_RULE: TextRule = {
+  apply: (text, _replace, replaceWith) => redactLocalPaths(text, replaceWith),
+  name: 'local-paths',
+}
+
+/**
+ * Replace credentials (tokens, Authorization headers, URL passwords, secret
+ * query parameters, JWTs and similar) in free text or in a structure. Uses
+ * only CREDENTIAL_PATTERNS: field-name matching is not applied, so ordinary
+ * values such as `code` or `name` pass through untouched. Non-string
+ * primitives are returned as they are.
+ */
+export function scrubCredentials<T>(value: T): T {
+  credentialScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS]})
+  return credentialScrubber.scrub(value).data
+}
+
+/**
+ * Scrub free text from an error before it leaves the process: credentials
+ * and personal data such as email addresses (the patterns the Sentry
+ * scrubber applies, so Honeycomb gets them scrubbed too) first, then the
+ * user's home directory and name and the machine's name. Text longer than
+ * 64 KB is cut to at most 64 KB and ends ` [truncated]`, never inside a
+ * replacement or a character. Text this already cut is not cut again.
+ */
+export function scrubErrorText<T extends string | undefined>(text: T): T {
+  if (typeof text !== 'string') return text
+  errorTextScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS, LOCAL_DETAILS_RULE]})
+  return errorTextScrubber.scrubText(text, {maxLength: MAX_ERROR_TEXT_LENGTH}).text as T
+}
+
+/**
+ * Scrub an error's stack. A V8 stack starts with `name: message`, so a long
+ * message would push the frames past the cut; the message is replaced with
+ * its already-scrubbed form and the frames are scrubbed on their own.
+ */
+export function scrubStack(error: Error, scrubbedMessage: string): string | undefined {
+  const {stack} = error
+  if (typeof stack !== 'string') return stack
+
+  const header = `${error.name}: ${error.message}`
+  return stack.startsWith(header) && error.message
+    ? `${error.name}: ${scrubbedMessage}${scrubErrorText(stack.slice(header.length))}`
+    : scrubErrorText(stack)
+}
+
+/**
+ * Describe a caught error for debug output: its stack (which starts with the
+ * name and message), scrubbed of credentials and local details. Only the text is used, never the
+ * error's other properties, because an HTTP error carries its request headers.
+ * Scrubbing the Error object itself would print nothing useful: the scrubber
+ * copies only enumerable properties, and `message` and `stack` are not.
+ */
+export function describeError(error: unknown): string {
+  const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
+  return scrubErrorText(text)
+}
+
+/** Where a stack frame's file is, as {@link cliFramePath} classifies it. */
+export type FrameLocation
+  = | {kind: 'cli', path: string}
+  | {kind: 'external'}
+  | {kind: 'package', path: string}
+  | {kind: 'runtime'}
+
+// Backslashes become slashes, a file URL's scheme goes, and so does the slash
+// before a drive letter or `~` that a file URL leaves (`/C:/Users`, `/~/x`).
+function toFramePath(file: string): string {
+  return file.replaceAll('\\', '/').replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:\/|~\/)/i, '')
+}
+
+/** The directories {@link cliFramePath} matches a frame's path against. */
+export interface FrameRoots {
+  /** The CLI's install root. */
+  cli: string[]
+  /** `node_modules/` in the CLI's data directory, where `plugins:install` puts plugins. */
+  plugins: string[]
+}
+
+// A directory as a frame path starts with it, ending in a slash: as given,
+// and as the CLI scrubs it (`~/...`). The filesystem root and an empty path
+// match nothing.
+function rootPrefixes(root: string, subdirectory = ''): string[] {
+  const prefixes = new Set<string>()
+  for (const form of [root, redactLocalDetails(root)]) {
+    const base = toFramePath(form).replace(/\/+$/, '')
+    if (base) prefixes.add(`${base}${subdirectory}/`)
+  }
+
+  return [...prefixes]
+}
+
+/**
+ * The directories to match frames against, for {@link cliFramePath}. Build
+ * them once per event, not per frame: scrubbing a directory reads the
+ * machine's details. Without a data directory, no frame counts as an
+ * installed plugin.
+ */
+export function frameRoots(cliRoot: string, dataDir?: string): FrameRoots {
+  return {cli: rootPrefixes(cliRoot), plugins: dataDir ? rootPrefixes(dataDir, '/node_modules') : []}
+}
+
+// The rest of the path after the first prefix it starts with. Case is
+// ignored, as Windows does. The same stretch of both paths is compared, so a
+// character whose lower case has a different length can't shift where the
+// rest starts.
+function pathUnder(framePath: string, prefixes: string[]): string | undefined {
+  const prefix = prefixes.find(p => framePath.slice(0, p.length).toLowerCase() === p.toLowerCase())
+  return prefix === undefined ? undefined : framePath.slice(prefix.length)
+}
+
+/**
+ * Where a stack frame's file is:
+ * - `cli`: inside the CLI's install root, with its path relative to the root
+ *   (`dist/commands/apps/info.js`, `node_modules/@oclif/core/lib/main.js`).
+ * - `package`: in a plugin the user installed, under the data directory's
+ *   `node_modules/`, with its path from `node_modules/` on
+ *   (`node_modules/@heroku-cli/plugin-x/lib/x.js`). What follows
+ *   `node_modules/` is package names and their files.
+ * - `external`: anywhere else, such as a plugin the user linked from their
+ *   own code, or that plugin's dependencies. Its path can name the user or
+ *   their private packages.
+ * - `runtime`: Node itself (`node:internal/...`) or a name with no directory
+ *   (`<anonymous>`).
+ *
+ * The CLI's own errors had their stacks scrubbed before they reached the
+ * worker, so the directories are matched in their scrubbed form (`~/...`)
+ * too. A path with a `..` segment is external: it could climb out of the
+ * root or the package.
+ */
+export function cliFramePath(file: string, roots: FrameRoots): FrameLocation {
+  if (file.startsWith('node:') || !/[/\\]/.test(file)) return {kind: 'runtime'}
+
+  const framePath = toFramePath(file)
+  if (framePath.split('/').includes('..')) return {kind: 'external'}
+
+  const cliPath = pathUnder(framePath, roots.cli)
+  if (cliPath !== undefined) return {kind: 'cli', path: cliPath}
+
+  const pluginPath = pathUnder(framePath, roots.plugins)
+  if (pluginPath !== undefined) return {kind: 'package', path: `node_modules/${pluginPath}`}
+
+  return {kind: 'external'}
+}

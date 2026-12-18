@@ -1,11 +1,14 @@
-import {APIClient} from '@heroku-cli/command'
+import type {APIClient} from '@heroku-cli/command'
+
 import {HTTP} from '@heroku/http-call'
-import {Interfaces} from '@oclif/core'
 import fs from 'fs-extra'
 import path from 'node:path'
 
 import HerokulyticsConfig from './herokulytics-config.js'
-import {HerokulyticsData, telemetryDebug} from './telemetry-utils.js'
+import {
+  apiClientConfig, HerokulyticsConfigFields, HerokulyticsData, telemetryDebug,
+} from './telemetry-config.js'
+import {describeError} from './telemetry-scrubbing.js'
 
 export interface AnalyticsInterface {
   event: string;
@@ -30,18 +33,19 @@ export interface AnalyticsInterface {
 // Widening to oclif's Command.Class hid a divergence risk without buying
 // any real type information.
 export interface RecordOpts {
-  argv: string[];
   Command: HerokulyticsData['Command'];
 }
 
+export {apiClientConfig} from './telemetry-config.js'
+
 export default class BackboardHerokulyticsClient {
-  config: Interfaces.Config
+  config: HerokulyticsConfigFields
   http: ReturnType<typeof HTTP.create>
   userConfig!: HerokulyticsConfig
-  private heroku!: APIClient
+  private heroku: APIClient | undefined
   private isInitialized = false
 
-  constructor(config: Interfaces.Config) {
+  constructor(config: HerokulyticsConfigFields) {
     this.config = config
     this.http = HTTP.create({
       headers: {'user-agent': config.userAgent},
@@ -49,7 +53,7 @@ export default class BackboardHerokulyticsClient {
   }
 
   get authorizationToken(): string | undefined {
-    return this.heroku.auth
+    return this.heroku?.auth
   }
 
   get url(): string {
@@ -73,7 +77,6 @@ export default class BackboardHerokulyticsClient {
   }
 
   async send(opts: RecordOpts) {
-    await this.ensureInitialized()
     const mcpMode = process.env.HEROKU_MCP_MODE === 'true'
     const mcpServerVersion = process.env.HEROKU_MCP_SERVER_VERSION || 'unknown'
     const {id, plugin} = opts.Command
@@ -82,10 +85,15 @@ export default class BackboardHerokulyticsClient {
       return
     }
 
+    // The opt-out is checked before the login is read, so a user who opted
+    // out doesn't pay for loading @heroku-cli/command.
+    await this.ensureInitialized()
     if (this.userConfig.skipAnalytics) {
       telemetryDebug('Analytics skipped (user config)')
       return
     }
+
+    await this.readLogin()
 
     const analyticsData: AnalyticsInterface = {
       event: id,
@@ -118,12 +126,12 @@ export default class BackboardHerokulyticsClient {
     if (this.authorizationToken) {
       return this.http.get(`${this.url}?data=${data}`, {headers: {authorization: `Bearer ${this.authorizationToken}`}})
         .then(() => telemetryDebug('Successfully sent Herokulytics data'))
-        .catch(error => telemetryDebug('Error sending to Herokulytics: %O', error))
+        .catch(error => telemetryDebug('Error sending to Herokulytics: %s', describeError(error)))
     }
 
     return this.http.get(`${this.url}?data=${data}`)
       .then(() => telemetryDebug('Successfully sent Herokulytics data'))
-      .catch(error => telemetryDebug('Error sending to Herokulytics: %O', error))
+      .catch(error => telemetryDebug('Error sending to Herokulytics: %s', describeError(error)))
   }
 
   private async ensureInitialized(): Promise<void> {
@@ -133,11 +141,15 @@ export default class BackboardHerokulyticsClient {
 
     telemetryDebug('Initializing Herokulytics client...')
     this.isInitialized = true
-
-    this.heroku = new APIClient(this.config)
-    await this.heroku.getAuth()
     this.userConfig = new HerokulyticsConfig(this.config)
     await this.userConfig.init()
     telemetryDebug('Herokulytics client initialized (install_id: %s)', this.userConfig.install)
+  }
+
+  private async readLogin(): Promise<void> {
+    if (this.heroku) return
+    const {APIClient} = await import('@heroku-cli/command')
+    this.heroku = new APIClient(apiClientConfig(this.config))
+    await this.heroku.getAuth()
   }
 }

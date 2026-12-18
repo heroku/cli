@@ -7,7 +7,7 @@ const performance_analytics: Hook<'postrun'> = async function () {
     return
   }
 
-  const {computeDuration, getTelemetryDisabledReason, isTelemetryEnabled, spawnTelemetryWorker, telemetryDebug} = await import('../../lib/analytics-telemetry/telemetry-utils.js')
+  const {computeDuration, getTelemetryDisabledReason, isTelemetryEnabled, telemetryDebug} = await import('../../lib/analytics-telemetry/telemetry-config.js')
 
   // Use the consolidated telemetry check
   if (!isTelemetryEnabled()) {
@@ -22,6 +22,7 @@ const performance_analytics: Hook<'postrun'> = async function () {
   globalAny.cliTelemetry.lifecycleHookCompletion.postrun = true
 
   // Spawn background process to send telemetry without blocking
+  const {spawnTelemetryWorker} = await import('../../lib/analytics-telemetry/worker-launcher.js')
   spawnTelemetryWorker(globalAny.cliTelemetry)
 
   // Mark telemetry as sent to prevent duplicate sends from beforeExit handler

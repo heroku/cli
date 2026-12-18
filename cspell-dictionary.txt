@@ -4,6 +4,7 @@ aaab
 aabb
 aarch
 abcr
+accesstoken
 addonname
 advapi
 allkeys
@@ -59,6 +60,7 @@ chrono
 ckey
 clearsign
 clientsecret
+clientsecrets
 cnames
 codemod
 codemodparam
@@ -76,6 +78,7 @@ compinit
 compopt
 COMPREPLY
 configvar
+contoso
 createdb
 credname
 creds
@@ -83,6 +86,7 @@ crtfile
 csrfile
 currentpassword
 CWORD
+cygdrive
 daservice
 datahdr
 datawidth
@@ -165,6 +169,7 @@ inreplace
 iotta
 ipages
 ituples
+janeepc
 jedec
 keyevent
 keyout
@@ -177,9 +182,11 @@ kolkrabbi
 libexec
 libpq
 localdb
+LOCALAPPDATA
 localspace
 logfile
 loglevel
+LOGONSERVER
 logplex
 lolex
 lowercasedb
@@ -290,6 +297,8 @@ otlpgrpc
 otlphttp
 papertrail
 passw
+passwordhash
+PATHEXT
 pcxid
 peerings
 pgappname
@@ -332,6 +341,7 @@ processname
 processtype
 procfile
 procs
+proxyauthorization
 psubscribe
 psut
 psql
@@ -346,6 +356,7 @@ recache
 redii
 redises
 rediss
+refreshtokens
 regen
 regionize
 rejairieja
@@ -372,13 +383,18 @@ rootfulroot
 routable
 rowcount
 ruleset
+runneradmin
 runtest
+sams
 schemaname
 scriptblock
 searchpath
 secrettoken
 segv
 selfsigned
+sessioncookie
+setcookie
+setx
 sfdc
 shellescape
 showenvs
@@ -436,8 +452,11 @@ unref
 unschedules
 unscheduling
 unsetting
+unskip
 unstubbed
 usename
+USERDNSDOMAIN
+USERDOMAIN
 userid
 usesysid
 uxxxxxxxxx

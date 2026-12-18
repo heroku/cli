@@ -1,7 +1,10 @@
+import {NONINTERACTIVE_LOGIN_ERROR_CODE as PACKAGE_NONINTERACTIVE_LOGIN_ERROR_CODE} from '@heroku-cli/command'
 import {expect} from 'chai'
 
-import {isExpectedError} from '../../../src/lib/analytics-telemetry/error-classification.js'
-import {CLIError, parseWorkerEnvelope, serializeTelemetryData} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {isExpectedError, NONINTERACTIVE_LOGIN_ERROR_CODE} from '../../../src/lib/analytics-telemetry/error-classification.js'
+import {CLIError} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
+import {parseWorkerEnvelope} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
+import {serializeTelemetryData} from '../../../src/lib/analytics-telemetry/worker-launcher.js'
 
 const regexCrash = () => new SyntaxError('Invalid regular expression flags')
 
@@ -22,6 +25,10 @@ function reconstructLikeWorker(error: CLIError): CLIError {
 }
 
 describe('error-classification', function () {
+  it('uses the same non-interactive login code as @heroku-cli/command', function () {
+    expect(NONINTERACTIVE_LOGIN_ERROR_CODE).to.equal(PACKAGE_NONINTERACTIVE_LOGIN_ERROR_CODE)
+  })
+
   describe('isExpectedError', function () {
     it('treats a 4xx statusCode as expected', function () {
       expect(isExpectedError(asCLIError(new Error('Bad request'), {statusCode: 400}))).to.be.true

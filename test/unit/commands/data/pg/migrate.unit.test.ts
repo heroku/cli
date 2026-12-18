@@ -424,8 +424,8 @@ describe('data:pg:migrate', function () {
       expect(error).to.be.undefined
       expect(stderr).to.equal('')
       expect(stdout).to.contain('=== Migration Details')
-      expect(stdout).to.match(/Source:\s+⛁ postgresql-cubic-12345 \(STANDARD_DB\) - Postgres 16\.4 - Available/)
-      expect(stdout).to.match(/Destination:\s+⛁ postgresql-lively-12345 \(ADVANCED_DB\) - Postgres 17\.5 - Migrating/)
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-cubic-12345 \(STANDARD_DB\) - standard-0 - Postgres 16\.4 - Available/)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-lively-12345 \(ADVANCED_DB\) - advanced - Postgres 17\.5 - Migrating/)
       expect(stdout).to.match(/Method:\s+Streaming/)
       expect(stdout).to.match(/Configured at:\s+2026-10-21 16:00 UTC/)
       expect(stdout).to.match(/Status:\s+Preparing databases/)
@@ -606,7 +606,7 @@ describe('data:pg:migrate', function () {
 
       expect(error).to.be.undefined
       expect(stderr).to.equal('')
-      expect(stdout).to.match(/Destination:\s+⛁ postgresql-lively-12345 \(ADVANCED_DB\)$/m)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-lively-12345 \(ADVANCED_DB\) - advanced$/m)
       expect(stdout).not.to.contain('Method:')
       expect(stdout).to.match(/Status:\s+Preparing databases/)
     })
@@ -672,8 +672,8 @@ describe('data:pg:migrate', function () {
       expect(stdout).to.contain('Preparing the migration deletes all the data on the destination database ⛁ postgresql-obscured-12345.')
       expect(stderr).to.equal('Configuring migration... done\n')
       // The details of the new migration are shown
-      expect(stdout).to.match(/Source:\s+⛁ postgresql-convex-12345 \(PREMIUM_DB\)/)
-      expect(stdout).to.match(/Destination:\s+⛁ postgresql-obscured-12345 \(OTHER_ADVANCED_DB\) - Postgres 17\.5 - Available/)
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-convex-12345 \(PREMIUM_DB\) - premium-0/)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-obscured-12345 \(OTHER_ADVANCED_DB\) - advanced - Postgres 17\.5 - Available/)
       expect(stdout).to.match(/Configured at:\s+2026-10-21 17:30 UTC/)
       // The new migration is shown on the configured migrations table
       expect(stdout).to.match(/⛁ postgresql-convex-12345\s+⛁ postgresql-obscured-12345\s+Snapshot\s+Preparing databases/)
@@ -762,6 +762,112 @@ describe('data:pg:migrate', function () {
       expect(stdout.match(/Select the source database: \(Use arrow keys\)/g)?.length).to.equal(2)
       expect(stdout.match(/Select the destination database: \(Use arrow keys\)/g)?.length).to.equal(3)
       expect(stdout.match(/Confirm migration configuration: \(Use arrow keys\)/g)?.length).to.equal(2)
+    })
+  })
+
+  describe('apps with follower databases', function () {
+    const followerInfo = {following: 'postgres://leader.example.com/db', postgres_version: '16.4'}
+    const leaderInfo = {postgres_version: '16.4'}
+
+    // Sets up the app's classic sources and what data.database.info returns for each (an Error rejects).
+    // The target Advanced database and its migration from the standard database only exist when
+    // `withMigration` is set.
+    function mockApp(sources: Array<[Attachment, Error | object]>, withMigration: boolean) {
+      context = migrationContext({
+        migrations: withMigration ? [targetMigration()] : [],
+        sources: sources.map(([attachment]) => toSource(attachment)),
+        targets: [
+          ...(withMigration ? [toTarget(targetAdvancedDbAttachment, targetAdvancedDbInfo)] : []),
+          toTarget(nonTargetAdvancedDbAttachment, nonTargetAdvancedDbInfo),
+        ],
+      })
+      for (const [attachment, info] of sources) {
+        const stub = fakeData.database.info.withArgs(attachment.addon.id)
+        if (info instanceof Error) {
+          stub.rejects(info)
+        } else {
+          stub.resolves(info)
+        }
+      }
+    }
+
+    function sourceList(stdout: string) {
+      return stdout.match(/(?<=Select the source database: \(Use arrow keys\)\n)(.*?)(?=Go back)/s)?.[1]
+    }
+
+    it('shows followers as disabled source databases with the reason', async function () {
+      mockApp([[standardDbAttachment, leaderInfo], [premiumDbAttachment, followerInfo], [privateDbAttachment, leaderInfo]], true)
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        GO_BACK, // Select source database: > Go back
+        EXIT, // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      const list = sourceList(stdout)
+      expect(list).to.contain(`⛁ ${premiumDbAttachment.addon.name} v16.4 as PREMIUM_DB (follower database, migrate its leader instead)`)
+      expect(list).to.contain(`⛁ ${privateDbAttachment.addon.name} v16.4 as PRIVATE_DB`)
+      expect(list).not.to.contain('PRIVATE_DB (')
+      expect(list).to.contain(`⛁ ${standardDbAttachment.addon.name} v16.4 as STANDARD_DB (already a source database for an active migration)`)
+    })
+
+    it('keeps a database selectable when the follower lookup fails', async function () {
+      mockApp([[standardDbAttachment, leaderInfo], [premiumDbAttachment, new Error('Something went wrong')]], true)
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        GO_BACK, // Select source database: > Go back
+        EXIT, // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      const list = sourceList(stdout)
+      expect(list).to.contain(`⛁ ${premiumDbAttachment.addon.name} as PREMIUM_DB`)
+      expect(list).not.to.contain('follower database')
+    })
+
+    it('disables configuring a migration and says what to do when the only classic database is a follower', async function () {
+      mockApp([[premiumDbAttachment, followerInfo]], false)
+      mockedStdinInput = [EXIT]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout.replaceAll(/\s+/g, ' ')).to.contain('Configure a new database migration (the classic Postgres database on ⬢ myapp is a follower. Migrate its leader from the leader\'s app, or run heroku pg:unfollow <database> first)')
+    })
+
+    it('uses the plural message when all the classic databases are followers', async function () {
+      mockApp([[premiumDbAttachment, followerInfo], [standardDbAttachment, followerInfo]], false)
+      mockedStdinInput = [EXIT]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout.replaceAll(/\s+/g, ' ')).to.contain('the classic Postgres databases on ⬢ myapp are followers. Migrate their leaders from the leaders\' apps, or run heroku pg:unfollow <database> first)')
+    })
+
+    it('mentions both causes when followers and databases with an active migration are mixed', async function () {
+      mockApp([[standardDbAttachment, leaderInfo], [premiumDbAttachment, followerInfo]], true)
+      mockedStdinInput = [EXIT]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout.replaceAll(/\s+/g, ' ')).to.contain('Configure a new database migration (the classic Postgres databases on ⬢ myapp are followers or have an active migration)')
+    })
+
+    it('still shows the name of a follower that is the source of a migration', async function () {
+      mockApp([[standardDbAttachment, followerInfo]], true)
+      mockedStdinInput = [EXIT]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout).to.match(new RegExp(`⛁ ${standardDbAttachment.addon.name}\\s+⛁ ${targetAdvancedDbAttachment.addon.name}`))
+      expect(stdout).to.contain(`Manage migration from ⛁ ${standardDbAttachment.addon.name} to ⛁ ${targetAdvancedDbAttachment.addon.name}`)
     })
   })
 
@@ -1149,8 +1255,8 @@ describe('data:pg:migrate', function () {
       expect(stdout).to.contain(`⛁ ${premiumDbAttachment.addon.name} v16.4 as PREMIUM_DB`)
       expect(stdout).to.contain(`⛁ ${nonTargetAdvancedDbAttachment.addon.name} v17.5 as OTHER_ADVANCED_DB`)
       expect(stdout).to.contain('Warning: The destination database runs Postgres 17.5, but the source database runs Postgres 16.4. Migrating the database also upgrades the Postgres version.')
-      expect(stdout).to.match(/Source:\s+⛁ postgresql-convex-12345 \(PREMIUM_DB\) - Postgres 16\.4$/m)
-      expect(stdout).to.match(/Destination:\s+⛁ postgresql-obscured-12345 \(OTHER_ADVANCED_DB\) - Postgres 17\.5 - Available/)
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-convex-12345 \(PREMIUM_DB\) - premium-0 - Postgres 16\.4$/m)
+      expect(stdout).to.match(/Destination:\s+⛁ postgresql-obscured-12345 \(OTHER_ADVANCED_DB\) - advanced - Postgres 17\.5 - Available/)
     })
 
     // The destination runs Postgres 17.5. The API rejects migrations to an older major version, so there's nothing to warn about.
@@ -1224,7 +1330,7 @@ describe('data:pg:migrate', function () {
       const {stderr, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
 
       expect(stderr).to.equal('Starting migration of ⛁ postgresql-cubic-12345 to ⛁ postgresql-lively-12345... done\n')
-      expect(stdout).to.match(/Source:\s+⛁ postgresql-cubic-12345 \(STANDARD_DB\) - Postgres 16\.4$/m)
+      expect(stdout).to.match(/Source:\s+⛁ postgresql-cubic-12345 \(STANDARD_DB\) - standard-0 - Postgres 16\.4$/m)
       expect(stdout).to.contain('Warning: The destination database runs Postgres 17.5, but the source database runs Postgres 16.4. Migrating the database also upgrades the Postgres version.')
     })
   })

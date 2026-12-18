@@ -7,7 +7,9 @@ import debugFactory from 'debug'
 
 import {warnDelinquency} from '../../lib/delinquency.js'
 import Dyno from '../../lib/run/dyno.js'
-import {buildCommandWithLauncher, revertSortedArgs} from '../../lib/run/helpers.js'
+import {
+  buildCommand, revertSortedArgs, shouldPrependLauncher,
+} from '../../lib/run/helpers.js'
 import {createSDK} from '../../lib/sdk.js'
 
 const debug = debugFactory('heroku:run')
@@ -39,8 +41,16 @@ export default class Run extends Command {
   async run() {
     const {argv, flags} = await this.parse(Run)
     const command = revertSortedArgs(process.argv, argv as string[])
-    const builtCommand = await buildCommandWithLauncher(this.heroku, flags.app, command, flags['no-launcher'])
     const sdk = createSDK(this.heroku, {extensions: [dynoExtensions, accountExtensions]})
+    // With --exit-code, Dyno needs the stack as well, so look it up once for both. If the lookup
+    // fails, leave it unset: the launcher check and Dyno then look it up themselves, as before.
+    const stack = flags['exit-code']
+      ? await sdk.platform.app.info(flags.app).then(app => app.stack?.name, (error: unknown): undefined => {
+        debug('stack lookup failed: %O', error)
+      })
+      : undefined
+    const prependLauncher = await shouldPrependLauncher(this.heroku, flags.app, flags['no-launcher'], stack)
+    const builtCommand = buildCommand(command, prependLauncher)
     const opts = {
       app: flags.app,
       attach: true,
@@ -53,6 +63,7 @@ export default class Run extends Command {
       notify: !flags['no-notify'],
       sdk,
       size: flags.size,
+      stack,
       type: flags.type,
     }
 

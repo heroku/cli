@@ -45,7 +45,7 @@ async function runAnalyticsTest(expectedCbk: (data: AnalyticsInterface) => any, 
 
   const backboard = createBackboardMock(expectedCbk, actual)
   await analytics.send({
-    argv: ['foo', 'bar'], Command: mockCommand as any,
+    Command: mockCommand as any,
   })
   backboard.done()
 }
@@ -75,7 +75,7 @@ describe('analytics (backboard has an error) with authorizationToken', function 
 
     try {
       await analytics.send({
-        Command: mockCommand as any, argv: ['foo', 'bar'],
+        Command: mockCommand as any,
       })
     } catch {
       throw new Error('Expected analytics hook to 🦃 error')
@@ -95,7 +95,7 @@ describe('analytics (backboard has an error) with authorizationToken', function 
 
     try {
       await analytics.send({
-        Command: mockInvalidCommand as any, argv: ['foo', 'bar'],
+        Command: mockInvalidCommand as any,
       })
     } catch {
       throw new Error('Expected analytics hook to 🦃 error')
@@ -129,7 +129,7 @@ describe('analytics (backboard has an error) with authorizationToken', function 
 
       try {
         await analytics.send({
-          Command: mockCommand as any, argv: ['foo', 'bar'],
+          Command: mockCommand as any,
         })
       } catch {
         throw new Error('Expected analytics hook to 🦃 error')

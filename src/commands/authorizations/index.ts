@@ -3,6 +3,7 @@ import type {OauthAuthorization} from '@heroku/types/3.sdk'
 import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
 
+import {formatExpiry} from '../../lib/authorizations/authorizations.js'
 import {createSDK} from '../../lib/sdk.js'
 
 export default class AuthorizationsIndex extends Command {
@@ -29,13 +30,19 @@ export default class AuthorizationsIndex extends Command {
       } else {
         // The table sorts its own display rows (natural order), so --json returns the SDK
         // result unchanged (API order).
-        const rows = authorizations.map(({description, id, scope}) => ({
+        /* eslint-disable perfectionist/sort-objects */
+        const rows = authorizations.map(({access_token: accessToken, description, id, scope}) => ({
           Description: color.name(description),
           ID: id,
           Scope: scope.join(','),
+          // Blank when an authorization has no expiry.
+          Expires: formatExpiry(accessToken?.expires_in) ?? '',
         }))
 
-        this.log(hux.table(rows, {Description: {}, ID: {}, Scope: {}}, {sort: 'Description'}))
+        this.log(hux.table(rows, {
+          Description: {}, ID: {}, Scope: {}, Expires: {},
+        }, {sort: 'Description'}))
+        /* eslint-enable perfectionist/sort-objects */
       }
     }
 

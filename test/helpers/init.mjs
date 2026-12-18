@@ -7,6 +7,11 @@ process.env.TS_NODE_PROJECT = path.resolve('test/tsconfig.json')
 // Env var used to prevent some expensive
 // prerun and postrun hooks from initializing
 process.env.IS_HEROKU_TEST_ENV = 'true'
+// Clear the user's own telemetry opt-outs so tests don't depend on the
+// developer's shell. IS_HEROKU_TEST_ENV above keeps telemetry off.
+delete process.env.DISABLE_TELEMETRY
+delete process.env.DO_NOT_TRACK
+delete process.env.HEROKU_SKIP_ANALYTICS
 
 process.env.HEROKU_SKIP_NEW_VERSION_CHECK = 'true'
 
