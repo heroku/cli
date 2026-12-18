@@ -887,6 +887,149 @@ describe('data:pg:migrate', function () {
     })
   })
 
+  describe('apps with follower databases', function () {
+    const followerReply = {following: 'postgres://leader.example.com/db', postgres_version: '16.4'}
+    const leaderReply = {postgres_version: '16.4'}
+    let herokuApi: nock.Scope
+    let dataApi: nock.Scope
+
+    // Mocks the app's databases and what each main menu load requests for them. The migrations of the target
+    // database only exist when `withMigration` is set.
+    function mockApp(attachments: unknown[], sourceReplies: Array<[{addon: {id: string}}, number, object]>, loads: number, withMigration: boolean) {
+      herokuApi = nock('https://api.heroku.com')
+        .get('/apps/myapp/addon-attachments')
+        .times(loads)
+        .reply(200, attachments)
+      dataApi = nock('https://api.data.heroku.com')
+        .get(`/data/postgres/v1/${nonTargetAdvancedDbAttachment.addon.id}/migrations`)
+        .times(loads)
+        .reply(404, {id: 'not_found', message: 'Add-on not found'})
+        .get(`/data/postgres/v1/${nonTargetAdvancedDbAttachment.addon.id}/info`)
+        .times(loads)
+        .reply(200, nonTargetAdvancedDbInfo)
+      for (const [attachment, status, body] of sourceReplies) {
+        dataApi.get(`/client/v11/databases/${attachment.addon.id}`).times(loads).reply(status, body)
+      }
+
+      if (withMigration) {
+        replyWithTargetMigration(dataApi, {}, loads)
+      }
+    }
+
+    function sourceList(stdout: string) {
+      return stdout.match(/(?<=Select the source database: \(Use arrow keys\)\n)(.*?)(?=Go back)/s)?.[1]
+    }
+
+    afterEach(function () {
+      herokuApi.done()
+      dataApi.done()
+      nock.cleanAll()
+    })
+
+    it('shows followers as disabled source databases with the reason', async function () {
+      mockApp(
+        [targetAdvancedDbAttachment, nonTargetAdvancedDbAttachment, standardDbAttachment, premiumDbAttachment, privateDbAttachment],
+        [[standardDbAttachment, 200, leaderReply], [premiumDbAttachment, 200, followerReply], [privateDbAttachment, 200, leaderReply]],
+        2,
+        true,
+      )
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\u001B[A\n', // Select source database: > Go back
+        '\u001B[A\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      const list = sourceList(stdout)
+      expect(list).to.contain(`⛁ ${premiumDbAttachment.addon.name} v16.4 as PREMIUM_DB (follower database, migrate its leader instead)`)
+      expect(list).to.contain(`⛁ ${privateDbAttachment.addon.name} v16.4 as PRIVATE_DB`)
+      expect(list).not.to.contain('PRIVATE_DB (')
+      expect(list).to.contain(`⛁ ${standardDbAttachment.addon.name} v16.4 as STANDARD_DB (already a source database for an active migration)`)
+    })
+
+    it('keeps a database selectable when the follower lookup fails', async function () {
+      mockApp(
+        [targetAdvancedDbAttachment, nonTargetAdvancedDbAttachment, standardDbAttachment, premiumDbAttachment],
+        [[standardDbAttachment, 200, leaderReply], [premiumDbAttachment, 500, {id: 'server_error', message: 'Something went wrong'}]],
+        2,
+        true,
+      )
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Configure a new database migration
+        '\u001B[A\n', // Select source database: > Go back
+        '\u001B[A\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      const list = sourceList(stdout)
+      expect(list).to.contain(`⛁ ${premiumDbAttachment.addon.name} as PREMIUM_DB`)
+      expect(list).not.to.contain('follower database')
+    })
+
+    it('disables configuring a migration and says what to do when the only classic database is a follower', async function () {
+      mockApp([nonTargetAdvancedDbAttachment, premiumDbAttachment], [[premiumDbAttachment, 200, followerReply]], 1, false)
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout.replaceAll(/\s+/g, ' ')).to.contain('Configure a new database migration (the classic Postgres database on ⬢ myapp is a follower. Migrate its leader from the leader\'s app, or run heroku pg:unfollow <database> first)')
+    })
+
+    it('uses the plural message when all the classic databases are followers', async function () {
+      mockApp([nonTargetAdvancedDbAttachment, premiumDbAttachment, standardDbAttachment], [[premiumDbAttachment, 200, followerReply], [standardDbAttachment, 200, followerReply]], 1, false)
+      mockedStdinInput = [
+        '\u001B[B\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout.replaceAll(/\s+/g, ' ')).to.contain('the classic Postgres databases on ⬢ myapp are followers. Migrate their leaders from the leaders\' apps, or run heroku pg:unfollow <database> first)')
+    })
+
+    it('mentions both causes when followers and databases with an active migration are mixed', async function () {
+      mockApp(
+        [targetAdvancedDbAttachment, nonTargetAdvancedDbAttachment, standardDbAttachment, premiumDbAttachment],
+        [[standardDbAttachment, 200, leaderReply], [premiumDbAttachment, 200, followerReply]],
+        1,
+        true,
+      )
+      mockedStdinInput = [
+        '\u001B[A\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout.replaceAll(/\s+/g, ' ')).to.contain('Configure a new database migration (the classic Postgres databases on ⬢ myapp are followers or have an active migration)')
+    })
+
+    it('still shows the name of a follower that is the source of a migration', async function () {
+      mockApp(
+        [targetAdvancedDbAttachment, nonTargetAdvancedDbAttachment, standardDbAttachment],
+        [[standardDbAttachment, 200, followerReply]],
+        1,
+        true,
+      )
+      mockedStdinInput = [
+        '\u001B[A\n', // Main menu: > Exit
+      ]
+
+      const {error, stdout} = await runCommand(DataPgMigrate, ['--app=myapp'])
+
+      expect(error).to.be.undefined
+      expect(stdout).to.match(new RegExp(`⛁ ${standardDbAttachment.addon.name}\\s+⛁ ${targetAdvancedDbAttachment.addon.name}`))
+      expect(stdout).to.contain(`Manage migration from ⛁ ${standardDbAttachment.addon.name} to ⛁ ${targetAdvancedDbAttachment.addon.name}`)
+    })
+  })
+
   describe('configure a database migration with a provisioning target database', function () {
     it('allows selecting a target database that is still provisioning', async function () {
       const provisioningAdvancedDbInfo = {...nonTargetAdvancedDbInfo, status: DatabaseStatus.PROVISIONING}

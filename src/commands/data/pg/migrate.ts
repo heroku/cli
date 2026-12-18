@@ -51,7 +51,7 @@ export default class DataPgMigrate extends BaseCommand {
   }
   private advancedDatabases: Array<pg.ExtendedAddonAttachment['addon'] & {attachment_names?: string[], info?: InfoResponse}> = []
   private appName: string | undefined
-  private classicDatabases: Array<pg.ExtendedAddonAttachment['addon'] & {attachment_names?: string[], status?: string, version?: string}> = []
+  private classicDatabases: Array<pg.ExtendedAddonAttachment['addon'] & {attachment_names?: string[], following?: string, status?: string, version?: string}> = []
   private extendedLevelsInfo: ExtendedPostgresLevelInfo[] | undefined
   private methodProvidedViaFlag = false
   private migrationTargets: Array<MigrationResponse> = []
@@ -112,6 +112,25 @@ export default class DataPgMigrate extends BaseCommand {
         }
       }
     } while (action !== '__exit')
+  }
+
+  private configureDisabledReason(app: string): string {
+    if (this.classicDatabases.length === 0) {
+      return `no classic Postgres databases on ${color.app(app)}`
+    }
+
+    if (this.migratableDatabases().length === 0) {
+      const unfollow = `run ${color.code('heroku pg:unfollow <database>')} first`
+      return this.classicDatabases.length === 1
+        ? `the classic Postgres database on ${color.app(app)} is a follower. Migrate its leader from the leader's app, or ${unfollow}`
+        : `the classic Postgres databases on ${color.app(app)} are followers. Migrate their leaders from the leaders' apps, or ${unfollow}`
+    }
+
+    if (this.classicDatabases.some(db => db.following)) {
+      return `the classic Postgres databases on ${color.app(app)} are followers or have an active migration`
+    }
+
+    return `all classic Postgres databases on ${color.app(app)} have an active migration`
   }
 
   // Returns the ID of the configured migration, or undefined if the user went back
@@ -179,7 +198,13 @@ export default class DataPgMigrate extends BaseCommand {
       for (const database of this.classicDatabases) {
         const name = `${color.datastore(database.name)}${this.versionLabel(database.version)} `
           + `as ${database.attachment_names!.map(name => color.attachment(name)).join(', ')}`
-        if (this.migrationTargets.some(migration => migration.source_id === database.id && this.isActiveMigration(migration))) {
+        if (database.following) {
+          choices.push({
+            disabled: 'follower database, migrate its leader instead',
+            name: color.gray(name),
+            value: database.id,
+          })
+        } else if (this.migrationTargets.some(migration => migration.source_id === database.id && this.isActiveMigration(migration))) {
           choices.push({
             disabled: 'already a source database for an active migration',
             name: color.gray(name),
@@ -471,10 +496,12 @@ export default class DataPgMigrate extends BaseCommand {
   private async getMigrationTargetsAndInfo(advancedDatabases = this.advancedDatabases, classicDatabases = this.classicDatabases): Promise<void> {
     const migrationPromises = Promise.allSettled(advancedDatabases.map(db => this.dataApi.get<MigrationResponse>(`/data/postgres/v1/${db.id}/migrations`)))
     const infoPromises = Promise.allSettled(advancedDatabases.map(db => this.dataApi.get<InfoResponse>(`/data/postgres/v1/${db.id}/info`)))
-    // The source database version and status are only informational, so failures fetching them are ignored
+    // The version and status are only informational. If this lookup fails we don't know whether the database is a
+    // follower, so it stays selectable as a source and the API rejects it when it is one.
     const sourceInfoPromises = Promise.allSettled(classicDatabases.map(async db => {
       const {body} = await this.dataApi.get<PgDatabaseService>(`/client/v11/databases/${db.id}`)
       db.version = body.postgres_version || undefined
+      db.following = body.following || undefined
       db.status = body.info?.find(info => info.name === 'Status')?.values[0]
     }))
     const [migrationResults, infoResults] = await Promise.all([migrationPromises, infoPromises, sourceInfoPromises])
@@ -527,7 +554,7 @@ export default class DataPgMigrate extends BaseCommand {
     // Update our database lists
     await this.refreshDatabasesAndMigrations()
 
-    const pendingMigrations = this.classicDatabases.filter(db => !this.migrationTargets.some(migration => migration.source_id === db.id && this.isActiveMigration(migration)))
+    const pendingMigrations = this.migratableDatabases().filter(db => !this.migrationTargets.some(migration => migration.source_id === db.id && this.isActiveMigration(migration)))
 
     hux.styledHeader('Configured Migrations')
 
@@ -569,9 +596,7 @@ export default class DataPgMigrate extends BaseCommand {
       })
     } else {
       choices.push({
-        disabled: this.classicDatabases.length === 0
-          ? `no classic Postgres databases on ${color.app(app)}`
-          : `all classic Postgres databases on ${color.app(app)} have an active migration`,
+        disabled: this.configureDisabledReason(app),
         name: color.gray('Configure a new database migration'),
         value: '__configure_migration',
       })
@@ -640,6 +665,11 @@ export default class DataPgMigrate extends BaseCommand {
 
   private methodLabel(migration: MigrationResponse): string | undefined {
     return migration.migration_strategy ? migrationMethodLabels[migration.migration_strategy] : undefined
+  }
+
+  // Followers can't be a migration source, the API rejects them. Their leader must be migrated instead.
+  private migratableDatabases(): typeof this.classicDatabases {
+    return this.classicDatabases.filter(db => !db.following)
   }
 
   private printMigrationDetails(migration: MigrationResponse): void {
