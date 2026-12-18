@@ -1,31 +1,24 @@
 import {runCommand} from '@heroku-cli/test-utils'
+import {HerokuApiClient} from '@heroku/heroku-fetch'
 import {expect} from 'chai'
-import nock from 'nock'
+import * as sinon from 'sinon'
 
 import Add from '../../../../src/commands/webhooks/add.js'
 import {unwrap} from '../../../helpers/utils/unwrap.js'
 
 describe('webhooks:add', function () {
-  let api: nock.Scope
+  let api: sinon.SinonStub
 
   beforeEach(function () {
-    api = nock('https://api.heroku.com')
+    api = sinon.stub(HerokuApiClient.prototype, 'post')
   })
 
   afterEach(function () {
-    api.done()
-    nock.cleanAll()
+    sinon.restore()
   })
 
   it('adds a specific app webhook', async function () {
-    api
-      .post('/apps/example-app/webhooks', {
-        include: ['foo', 'bar'],
-        level: 'notify',
-        secret: '1234',
-        url: 'http://foobar.com',
-      })
-      .reply(200, {})
+    api.resolves({headers: {get: () => null}, json: async () => ({})})
 
     const {stderr, stdout} = await runCommand(Add, [
       '--app',
@@ -42,17 +35,21 @@ describe('webhooks:add', function () {
 
     expect(stdout.trim()).to.equal('')
     expect(unwrap(stderr)).to.include('Adding webhook to ⬢ example-app... done')
-  })
-
-  it('adds a specific pipeline webhook', async function () {
-    api
-      .post('/pipelines/example-pipeline/webhooks', {
+    expect(api.calledOnceWithExactly(
+      '/apps/example-app/webhooks',
+      {
+        authorization: undefined,
         include: ['foo', 'bar'],
         level: 'notify',
         secret: '1234',
         url: 'http://foobar.com',
-      })
-      .reply(200, {})
+      },
+      {headers: {Accept: 'application/vnd.heroku+json; version=3.sdk'}},
+    )).to.equal(true)
+  })
+
+  it('adds a specific pipeline webhook', async function () {
+    api.resolves({headers: {get: () => null}, json: async () => ({})})
 
     const {stderr, stdout} = await runCommand(Add, [
       '--pipeline',
@@ -70,16 +67,21 @@ describe('webhooks:add', function () {
     expect(stdout).to.equal('')
     expect(unwrap(stderr)).to.include('Adding webhook to example-pipeline...')
     expect(unwrap(stderr)).to.include('done')
+    expect(api.calledOnceWithExactly(
+      '/pipelines/example-pipeline/webhooks',
+      {
+        authorization: undefined,
+        include: ['foo', 'bar'],
+        level: 'notify',
+        secret: '1234',
+        url: 'http://foobar.com',
+      },
+      {headers: {Accept: 'application/vnd.heroku+json; version=3.sdk'}},
+    )).to.equal(true)
   })
 
   it('adds a specific pipeline webhook with secret in header', async function () {
-    api
-      .post('/pipelines/example-pipeline/webhooks', {
-        include: ['foo', 'bar'],
-        level: 'notify',
-        url: 'http://foobar.com',
-      })
-      .reply(200, {}, {'heroku-webhook-secret': '1234'})
+    api.resolves({headers: {get: (name: string) => (name === 'heroku-webhook-secret' ? '1234' : null)}, json: async () => ({})})
 
     const {stderr, stdout} = await runCommand(Add, [
       '--pipeline',
