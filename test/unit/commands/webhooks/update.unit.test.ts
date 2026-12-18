@@ -1,31 +1,44 @@
 import {runCommand} from '@heroku-cli/test-utils'
+import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
-import nock from 'nock'
+import * as sinon from 'sinon'
 
 import Update from '../../../../src/commands/webhooks/update.js'
 import {unwrap} from '../../../helpers/utils/unwrap.js'
 
+type FakePlatform = {
+  appWebhook: {update: sinon.SinonStub}
+  pipelineWebhook: {update: sinon.SinonStub}
+}
+
+function buildFakePlatform(): FakePlatform {
+  return {
+    appWebhook: {update: sinon.stub()},
+    pipelineWebhook: {update: sinon.stub()},
+  }
+}
+
 describe('webhooks:update', function () {
-  let api: nock.Scope
+  let fakePlatform: FakePlatform
+
+  const body = {
+    include: ['foo', 'bar'],
+    level: 'notify',
+    secret: '1234',
+    url: 'http://foobar.com',
+  }
 
   beforeEach(function () {
-    api = nock('https://api.heroku.com')
+    fakePlatform = buildFakePlatform()
+    sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
   })
 
   afterEach(function () {
-    api.done()
-    nock.cleanAll()
+    sinon.restore()
   })
 
   it('updates app webhooks', async function () {
-    api
-      .patch('/apps/example-app/webhooks/99999999-9999-9999-9999-999999999999', {
-        include: ['foo', 'bar'],
-        level: 'notify',
-        secret: '1234',
-        url: 'http://foobar.com',
-      })
-      .reply(200, {})
+    fakePlatform.appWebhook.update.resolves({})
 
     const {stderr, stdout} = await runCommand(Update, [
       '--app',
@@ -45,17 +58,11 @@ describe('webhooks:update', function () {
     expect(unwrap(stderr)).to.include('Updating webhook 99999999-9999-9999-9999-999999999999 for')
     expect(unwrap(stderr)).to.include('example-app...')
     expect(unwrap(stderr)).to.include('done')
+    expect(fakePlatform.appWebhook.update.calledOnceWithExactly('example-app', '99999999-9999-9999-9999-999999999999', body)).to.equal(true)
   })
 
   it('updates pipelines webhooks', async function () {
-    api
-      .patch('/pipelines/example-pipeline/webhooks/99999999-9999-9999-9999-999999999999', {
-        include: ['foo', 'bar'],
-        level: 'notify',
-        secret: '1234',
-        url: 'http://foobar.com',
-      })
-      .reply(200, {})
+    fakePlatform.pipelineWebhook.update.resolves({})
 
     const {stderr, stdout} = await runCommand(Update, [
       '--pipeline',
@@ -75,5 +82,6 @@ describe('webhooks:update', function () {
     expect(unwrap(stderr)).to.include('Updating webhook 99999999-9999-9999-9999-999999999999 for')
     expect(unwrap(stderr)).to.include('example-pipeline...')
     expect(unwrap(stderr)).to.include('done')
+    expect(fakePlatform.pipelineWebhook.update.calledOnceWithExactly('example-pipeline', '99999999-9999-9999-9999-999999999999', body)).to.equal(true)
   })
 })

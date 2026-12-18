@@ -1,10 +1,11 @@
-import {flags} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import * as color from '@heroku/heroku-cli-util/color'
 import {Args, ux} from '@oclif/core'
 
-import BaseCommand from '../../lib/webhooks/base.js'
+import {createSDK} from '../../lib/sdk.js'
+import {getWebhookType} from '../../lib/webhooks/util.js'
 
-export default class WebhooksUpdate extends BaseCommand {
+export default class WebhooksUpdate extends Command {
   static args = {
     id: Args.string({description: 'ID of the webhook', required: true}),
   }
@@ -16,7 +17,9 @@ export default class WebhooksUpdate extends BaseCommand {
     app: flags.app(),
     authorization: flags.string({char: 't', description: 'authorization header to send with webhooks'}),
     include: flags.string({char: 'i', description: 'comma delimited event types your server will receive ', required: true}),
-    level: flags.string({char: 'l', description: 'notify does not retry, sync will retry until successful or timeout', required: true}),
+    level: flags.string({
+      char: 'l', description: 'notify does not retry, sync will retry until successful or timeout', options: ['notify', 'sync'], required: true,
+    }),
     pipeline: flags.pipeline({char: 'p', description: 'pipeline on which to list', hidden: true}),
     remote: flags.remote(),
     secret: flags.string({char: 's', description: 'value to sign delivery with in Heroku-Webhook-Hmac-SHA256 header'}),
@@ -25,19 +28,24 @@ export default class WebhooksUpdate extends BaseCommand {
 
   async run() {
     const {args, flags} = await this.parse(WebhooksUpdate)
-    const {display, path} = this.webhookType(flags)
+    const {display, identity, type} = getWebhookType(flags)
+    const {platform} = createSDK(this.heroku)
 
     ux.action.start(`Updating webhook ${args.id} for ${display}`)
 
-    await this.webhooksClient.patch(`${path}/webhooks/${args.id}`, {
-      body: {
-        include: flags.include && flags.include.split(',').map((s: string) => s.trim()),
-        level: flags.level,
-        secret: flags.secret,
-        url: flags.url,
-      },
-    })
+    const body = {
+      include: flags.include.split(',').map((s: string) => s.trim()),
+      level: flags.level as 'notify' | 'sync',
+      secret: flags.secret,
+      url: flags.url,
+    }
+
+    const webhook = type === 'pipeline'
+      ? await platform.pipelineWebhook.update(identity, args.id, body)
+      : await platform.appWebhook.update(identity, args.id, body)
 
     ux.action.stop()
+
+    return webhook
   }
 }

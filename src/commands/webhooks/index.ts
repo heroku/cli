@@ -1,10 +1,11 @@
-import {flags} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
 import {ux} from '@oclif/core/ux'
 
-import BaseCommand from '../../lib/webhooks/base.js'
+import {createSDK} from '../../lib/sdk.js'
+import {getWebhookType} from '../../lib/webhooks/util.js'
 
-export default class Webhooks extends BaseCommand {
+export default class Webhooks extends Command {
   static description = 'list webhooks on an app'
   static examples = [`${color.command('heroku webhooks')}`]
   static flags = {
@@ -20,16 +21,19 @@ export default class Webhooks extends BaseCommand {
 
   async run() {
     const {flags} = await this.parse(Webhooks)
-    const {display, path} = this.webhookType(flags)
+    const {display, identity, type} = getWebhookType(flags)
+    const {platform} = createSDK(this.heroku)
 
-    const {body: webhooks}: {body: any} = await this.webhooksClient.get(`${path}/webhooks`)
+    const webhooks = type === 'pipeline'
+      ? await platform.pipelineWebhook.list(identity)
+      : await platform.appWebhook.list(identity)
 
     if (webhooks.length === 0) {
       ux.stdout(`${display} has no webhooks\nUse ${color.command('heroku webhooks:add')} to add one.`)
-      return
+      return webhooks
     }
 
-    webhooks.sort((a: any, b: any) => Date.parse(a.created_at) - Date.parse(b.created_at))
+    webhooks.sort((a, b) => Date.parse(a.created_at!) - Date.parse(b.created_at!))
     /* eslint-disable perfectionist/sort-objects */
     this.log(hux.table(webhooks, {
       id: {
@@ -40,12 +44,14 @@ export default class Webhooks extends BaseCommand {
       },
       include: {
         header: 'Include',
-        get: (row: any) => row.include.join(','),
+        get: row => (row.include!).join(','),
       },
       level: {
         header: 'Level',
       },
     }))
     /* eslint-enable perfectionist/sort-objects */
+
+    return webhooks
   }
 }

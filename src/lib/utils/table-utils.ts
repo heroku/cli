@@ -2,6 +2,11 @@ import {ux} from '@oclif/core/ux'
 
 import parseKeyValue from './key-value-parser.js'
 
+// `hux.table`'s generic constraint requires an index signature, which a
+// declared `interface` doesn't structurally provide — this mapped type
+// produces a fresh object type that does.
+export type TableRow<T> = {[K in keyof T]: T[K]}
+
 export function huxTableNoWrapOptions(noWrap: boolean): {
   maxWidth: 'none' | undefined
   overflow: 'truncate' | 'wrap'

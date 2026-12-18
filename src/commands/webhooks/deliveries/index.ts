@@ -1,9 +1,14 @@
-import {flags} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
+import {AppWebhookDelivery} from '@heroku/types/3.sdk'
 
-import BaseCommand from '../../../lib/webhooks/base.js'
+import {createApiClient, createSDK} from '../../../lib/sdk.js'
+import {TableRow} from '../../../lib/utils/table-utils.js'
+import {getWebhookType} from '../../../lib/webhooks/util.js'
 
-export default class Deliveries extends BaseCommand {
+type Delivery = TableRow<AppWebhookDelivery>
+
+export default class Deliveries extends Command {
   static description = 'list webhook deliveries on an app'
   static examples = [
     `${color.command('heroku webhooks:deliveries')}`,
@@ -17,27 +22,33 @@ export default class Deliveries extends BaseCommand {
 
   async run() {
     const {flags} = await this.parse(Deliveries)
-    const webhookType = this.webhookType(flags)
-    let {path} = webhookType
-    const {display} = webhookType
+    const {basePath, display, identity, type} = getWebhookType(flags)
     const max = 1000
+    const range = `seq ..; order=desc,max=${max}`
 
-    path = `${path}/webhook-deliveries`
+    let deliveries: Delivery[]
     if (flags.status) {
-      path += `?eq[status]=${encodeURIComponent(flags.status)}`
+      // No route metadata exposes the `eq[status]` filter, so this call goes
+      // through the raw client rather than the typed resource method.
+      const client = createApiClient(this.heroku)
+      const response = await client.get(`${basePath}/webhook-deliveries?eq[status]=${encodeURIComponent(flags.status)}`, {
+        headers: {
+          Accept: 'application/vnd.heroku+json; version=3.sdk',
+          Range: range,
+        },
+      })
+      deliveries = await response.json() as Delivery[]
+    } else {
+      const {platform} = createSDK(this.heroku)
+      deliveries = type === 'pipeline'
+        ? await platform.withHeaders({Range: range}).pipelineWebhookDelivery.list(identity)
+        : await platform.withHeaders({Range: range}).appWebhookDelivery.list(identity)
     }
-
-    const {body: deliveries}: {body: any[]} = await this.webhooksClient.get(path, {
-      headers: {
-        Range: `seq ..; order=desc,max=${max}`,
-      },
-      partial: true,
-    })
 
     if (deliveries.length === 0) {
       this.log(`${display} has no deliveries`)
     } else {
-      const code = (w: any) => (w.last_attempt && w.last_attempt.code && String(w.last_attempt.code)) || ''
+      const code = (w: Delivery) => (w.last_attempt && w.last_attempt.code && String(w.last_attempt.code)) || ''
 
       deliveries.reverse()
 
@@ -52,31 +63,33 @@ export default class Deliveries extends BaseCommand {
           header: 'Delivery ID',
         },
         created_at: {
-          header: 'Created', get: (w: any) => w.created_at,
+          header: 'Created', get: (w: Delivery) => w.created_at,
         },
         status: {
-          header: 'Status', get: (w: any) => w.status,
+          header: 'Status', get: (w: Delivery) => w.status,
         },
         include: {
-          header: 'Include', get: (w: any) => w.event.include,
+          header: 'Include', get: (w: Delivery) => w.event.include,
         },
         level: {
-          header: 'Level', get: (w: any) => w.webhook.level,
+          header: 'Level', get: (w: Delivery) => w.webhook.level,
         },
         num_attempts: {
-          header: 'Attempts', get: (w: any) => String(w.num_attempts),
+          header: 'Attempts', get: (w: Delivery) => String(w.num_attempts),
         },
         last_code: {
           header: 'Code', get: code,
         },
         last_error: {
-          header: 'Error', get: (w: any) => (w.last_attempt && w.last_attempt.error_class) || '',
+          header: 'Error', get: (w: Delivery) => (w.last_attempt && w.last_attempt.error_class) || '',
         },
         next_attempt_at: {
-          header: 'Next Attempt', get: (w: any) => w.next_attempt_at || '',
+          header: 'Next Attempt', get: (w: Delivery) => w.next_attempt_at || '',
         },
       }))
       /* eslint-enable perfectionist/sort-objects */
     }
+
+    return deliveries
   }
 }
