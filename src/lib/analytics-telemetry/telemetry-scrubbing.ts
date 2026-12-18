@@ -51,6 +51,61 @@ function localPathRule(): TextRule {
   return localPaths.rule
 }
 
+let localNames: undefined | {key: string, patterns: Array<[RegExp, string]>}
+
+// The patterns for this machine's, domain's and user's names, in the order
+// they apply, compiled again only when one of those names or the platform
+// changes.
+function localNamePatterns(): Array<[RegExp, string]> {
+  const {env} = process
+  const hostname = safely(() => os.hostname())
+  const username = safely(() => os.userInfo().username)
+  const key = JSON.stringify([
+    process.platform, hostname, username, env.COMPUTERNAME, env.LOGONSERVER, env.USERDNSDOMAIN, env.USERDOMAIN, env.USERNAME, env.USER,
+  ])
+  if (localNames?.key === key) return localNames.patterns
+
+  const patterns: Array<[RegExp, string]> = []
+  const words: Array<[string[], string]> = [
+    [unique([hostname, hostname?.split('.')[0], env.COMPUTERNAME, env.LOGONSERVER?.replaceAll(/^\\+/g, '')], 3), '<host>'],
+    [unique([env.USERDNSDOMAIN, env.USERDOMAIN], 3), '<domain>'],
+  ]
+  for (const [values, replacement] of words) {
+    for (const value of values) {
+      // Not in the domain of an email address, so the address stays whole for
+      // the PII scrubber (`jane@contoso.com`, not `jane@<domain>.com`). Still
+      // after `@` when no email domain follows (`jane@JANE-PC`, as in ssh
+      // and git errors). A single label is also not matched after `.`, so a
+      // domain of `heroku` leaves `api.heroku.com` alone; a dotted name still
+      // is (`<host>.corp.example`).
+      const notAfter = value.includes('.') ? String.raw`(?<![\w-])` : String.raw`(?<![\w.-])`
+      const notEmail = String.raw`(?:(?<![\w.%+-]@)|(?!${EMAIL_DOMAIN_AHEAD}))`
+      patterns.push([new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement])
+    }
+  }
+
+  const flags = process.platform === 'win32' ? 'gi' : 'g'
+  for (const name of unique([username, env.USERNAME, env.USER], 3)) {
+    const user = escapeRegExp(name)
+    patterns.push(
+      [new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>'],
+      // The user at this machine or domain (`jane@<host>`, as in ssh errors).
+      [new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), '<user>'],
+    )
+  }
+
+  localNames = {key, patterns}
+  return patterns
+}
+
+type ReplaceWith = (match: string, replacement: string) => string
+
+const replaceAsIs: ReplaceWith = (_match, replacement) => replacement
+
+function redactLocalPaths(text: string, replaceWith: ReplaceWith): string {
+  return localPathRule().apply(text, match => match, replaceWith)
+}
+
 /**
  * Replace the user's home directory and name, and this machine's name, in
  * free text. Stack frames and file errors (ENOENT, EACCES) carry absolute
@@ -77,39 +132,10 @@ function localPathRule(): TextRule {
  * goes in its place. In a Scrubber it is js-blanket's, so the replacements
  * are counted and scrubText knows how much longer they made the text.
  */
-export function redactLocalDetails(
-  text: string,
-  replaceWith: (match: string, replacement: string) => string = (_match, replacement) => replacement,
-): string {
-  const {env} = process
-  const flags = process.platform === 'win32' ? 'gi' : 'g'
-  let result = localPathRule().apply(text, match => match, replaceWith)
-
-  const hostname = safely(() => os.hostname())
-  const words: Array<[string[], string]> = [
-    [unique([hostname, hostname?.split('.')[0], env.COMPUTERNAME, env.LOGONSERVER?.replaceAll(/^\\+/g, '')], 3), '<host>'],
-    [unique([env.USERDNSDOMAIN, env.USERDOMAIN], 3), '<domain>'],
-  ]
-  for (const [values, replacement] of words) {
-    for (const value of values) {
-      // Not in the domain of an email address, so the address stays whole for
-      // the PII scrubber (`jane@contoso.com`, not `jane@<domain>.com`). Still
-      // after `@` when no email domain follows (`jane@JANE-PC`, as in ssh
-      // and git errors). A single label is also not matched after `.`, so a
-      // domain of `heroku` leaves `api.heroku.com` alone; a dotted name still
-      // is (`<host>.corp.example`).
-      const notAfter = value.includes('.') ? String.raw`(?<![\w-])` : String.raw`(?<![\w.-])`
-      const notEmail = String.raw`(?:(?<![\w.%+-]@)|(?!${EMAIL_DOMAIN_AHEAD}))`
-      result = result.replaceAll(new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), match => replaceWith(match, replacement))
-    }
-  }
-
-  for (const name of unique([safely(() => os.userInfo().username), env.USERNAME, env.USER], 3)) {
-    const user = escapeRegExp(name)
-    result = result
-      .replaceAll(new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), match => replaceWith(match, '<user>'))
-      // The user at this machine or domain (`jane@<host>`, as in ssh errors).
-      .replaceAll(new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), match => replaceWith(match, '<user>'))
+export function redactLocalDetails(text: string, replaceWith: ReplaceWith = replaceAsIs): string {
+  let result = redactLocalPaths(text, replaceWith)
+  for (const [pattern, replacement] of localNamePatterns()) {
+    result = result.replaceAll(pattern, match => replaceWith(match, replacement))
   }
 
   return result
@@ -133,6 +159,17 @@ export const LOCAL_DETAILS_RULE: TextRule = {
 }
 
 /**
+ * Only the paths of {@link LOCAL_DETAILS_RULE}: home directories become `~`
+ * and UNC paths `<unc>`, and names elsewhere are left alone. For values that
+ * are names chosen by the CLI, such as a Sentry event's environment, where a
+ * machine named `production` would otherwise turn `production` into `<host>`.
+ */
+export const LOCAL_PATHS_RULE: TextRule = {
+  apply: (text, _replace, replaceWith) => redactLocalPaths(text, replaceWith),
+  name: 'local-paths',
+}
+
+/**
  * Replace credentials (tokens, Authorization headers, URL passwords, secret
  * query parameters, JWTs and similar) in free text or in a structure. Uses
  * only CREDENTIAL_PATTERNS: field-name matching is not applied, so ordinary
@@ -149,10 +186,8 @@ export function scrubCredentials<T>(value: T): T {
  * and personal data such as email addresses (the patterns the Sentry
  * scrubber applies, so Honeycomb gets them scrubbed too) first, then the
  * user's home directory and name and the machine's name. Text longer than
- * 64 KB is cut to at most 64 KB and ends ` [truncated]`: a little less when
- * scrubbing shortened it (js-blanket scans it again past an eighth short), and
- * never inside a replacement or a character. Text this already cut is not
- * cut again.
+ * 64 KB is cut to at most 64 KB and ends ` [truncated]`, never inside a
+ * replacement or a character. Text this already cut is not cut again.
  */
 export function scrubErrorText<T extends string | undefined>(text: T): T {
   if (typeof text !== 'string') return text

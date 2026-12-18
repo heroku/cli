@@ -150,6 +150,36 @@ describe('sentry options', function () {
       expect(event.contexts).to.deep.equal({app: {cwd: '~/apps/x'}})
     })
 
+    it('keeps the environment, release and tags on a machine named like them, and still replaces paths and credentials in them', function () {
+      sinon.restore()
+      onMachine({env: {COMPUTERNAME: 'production', USERDOMAIN: 'dev'}, homedir: '/Users/jane', hostname: 'production'})
+      const event = scrub(errorEvent('boom on production', {
+        environment: 'production',
+        extra: {machine: 'production'},
+        release: 'dev',
+        tags: {dir: '/Users/jane/x', env: 'production', token: FAKE_BEARER},
+      }))
+      expect(event.environment).to.equal('production')
+      expect(event.release).to.equal('dev')
+      expect(event.tags).to.deep.equal({dir: '~/x', env: 'production', token: '[SCRUBBED]'})
+      expect(event.extra).to.deep.equal({machine: '<host>'})
+      expect(event.message).to.equal('boom on <host>')
+    })
+
+    it('replaces values under the credential field names the CLI scrubbed before js-blanket 1.7.0', function () {
+      const names = ['apikey', 'accesstoken', 'clientsecret', 'database_url', 'logplexUrl', 'connection_string', 'x-addon-sso', 'www-sso-session']
+      const event = scrub(errorEvent('boom', {extra: Object.fromEntries(names.map(name => [name, 'opaque-credential']))}))
+      expect(event.extra).to.deep.equal(Object.fromEntries(names.map(name => [name, '[SCRUBBED]'])))
+    })
+
+    // TODO: unskip once a js-blanket release includes heroku/js-blanket#96, which reads run-together
+    // names as their spaced forms (`setcookie` as `set_cookie`), and bump @heroku/js-blanket to it.
+    it.skip('replaces values under run-together credential field names', function () {
+      const names = ['setcookie', 'sessioncookie', 'refreshtokens', 'clientsecrets', 'proxyauthorization', 'passwordhash']
+      const event = scrub(errorEvent('boom', {extra: Object.fromEntries(names.map(name => [name, 'opaque-credential']))}))
+      expect(event.extra).to.deep.equal(Object.fromEntries(names.map(name => [name, '[SCRUBBED]'])))
+    })
+
     it('replaces values by their key\'s words, not by substrings', function () {
       const event = scrub(errorEvent('boom', {
         extra: {

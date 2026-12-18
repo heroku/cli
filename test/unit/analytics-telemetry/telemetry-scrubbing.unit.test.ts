@@ -3,7 +3,9 @@ import {expect} from 'chai'
 import os from 'node:os'
 import sinon from 'sinon'
 
-import {LOCAL_DETAILS_RULE, redactLocalDetails, scrubErrorText} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {
+  LOCAL_DETAILS_RULE, LOCAL_PATHS_RULE, redactLocalDetails, scrubErrorText,
+} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 describe('local detail scrubbing', function () {
@@ -149,6 +151,14 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('not-janes-mbp and janes-mbp-2')).to.equal('not-janes-mbp and janes-mbp-2')
       })
 
+      it('uses the new names when the machine\'s or user\'s name changes', function () {
+        onMachine({hostname: 'janes-mbp', username: 'jane.doe'})
+        expect(redactLocalDetails('janes-mbp sams-pc /srv/jane.doe /srv/sam.roe')).to.equal('<host> sams-pc /srv/<user> /srv/sam.roe')
+        sinon.restore()
+        onMachine({hostname: 'sams-pc', username: 'sam.roe'})
+        expect(redactLocalDetails('janes-mbp sams-pc /srv/jane.doe /srv/sam.roe')).to.equal('janes-mbp <host> /srv/jane.doe /srv/<user>')
+      })
+
       it('matches the hostname literally, not as a pattern', function () {
         onMachine({hostname: 'jane+pc'})
         expect(redactLocalDetails('ping jane+pc failed, janeepc')).to.equal('ping <host> failed, janeepc')
@@ -292,6 +302,15 @@ describe('local detail scrubbing', function () {
       onMachine({homedir: '/srv/people/jane', hostname: 'abc'})
       const scrubber = new Scrubber({patterns: [LOCAL_DETAILS_RULE]})
       expect(scrubber.scrubText('open /srv/people/jane/x on abc')).to.deep.equal({count: 2, scrubbed: true, text: 'open ~/x on <host>'})
+    })
+
+    it('replaces only paths with LOCAL_PATHS_RULE, not the machine\'s, domain\'s or user\'s name', function () {
+      onMachine({
+        env: {USERDOMAIN: 'CONTOSO'}, homedir: '/srv/people/jane', hostname: 'production', username: 'jane.doe',
+      })
+      const scrubber = new Scrubber({patterns: [LOCAL_PATHS_RULE]})
+      expect(scrubber.scrubText('open /srv/people/jane/x on production in CONTOSO, /srv/jane.doe').text)
+        .to.equal('open ~/x on production in CONTOSO, /srv/jane.doe')
     })
 
     it('scrubs a code in a URL query, not a code in prose', function () {
