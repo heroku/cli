@@ -1,10 +1,17 @@
-import {flags} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
+import {AppWebhookEvent} from '@heroku/types/3.sdk'
 import {ux} from '@oclif/core/ux'
 
-import BaseCommand from '../../../lib/webhooks/base.js'
+import {createSDK} from '../../../lib/sdk.js'
+import {getWebhookType} from '../../../lib/webhooks/util.js'
 
-export default class EventsIndex extends BaseCommand {
+// `hux.table`'s generic constraint requires an index signature, which a
+// declared `interface` doesn't structurally provide — the mapped type
+// produces a fresh object type that does.
+type Event = {[K in keyof AppWebhookEvent]: AppWebhookEvent[K]}
+
+export default class EventsIndex extends Command {
   static description = 'list webhook events on an app'
   static examples = [
     `${color.command('heroku webhooks:events')}`,
@@ -17,16 +24,19 @@ export default class EventsIndex extends BaseCommand {
 
   async run() {
     const {flags} = await this.parse(EventsIndex)
-    const {display, path} = this.webhookType(flags)
+    const {display, identity, type} = getWebhookType(flags)
+    const {platform} = createSDK(this.heroku)
 
     ux.warn('heroku webhooks:event is deprecated, please use heroku webhooks:deliveries')
 
-    const {body: events}: {body: any} = await this.webhooksClient.get(`${path}/webhook-events`)
+    const events: Event[] = type === 'pipeline'
+      ? await platform.pipelineWebhookEvent.list(identity)
+      : await platform.appWebhookEvent.list(identity)
 
     if (events.length === 0) {
       this.log(`${display} has no events`)
     } else {
-      events.sort((a: any, b: any) => Date.parse(a.created_at) - Date.parse(b.created_at))
+      events.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
 
       /* eslint-disable perfectionist/sort-objects */
       this.log(hux.table(events, {
@@ -35,18 +45,22 @@ export default class EventsIndex extends BaseCommand {
         },
         resource: {
           header: 'Resource',
-          get: (w: any) => w.payload.resource,
+          get: (w: Event) => w.payload.resource,
         },
         action: {
           header: 'Action',
-          get: (w: any) => w.payload.action,
+          get: (w: Event) => w.payload.action,
         },
         published_at: {
           header: 'Published At',
-          get: (w: any) => w.payload.published_at,
+          // `published_at` is present on every event payload but missing from
+          // @heroku/types schema.
+          get: (w: Event) => (w.payload as typeof w.payload & {published_at?: string}).published_at,
         },
       }))
       /* eslint-enable perfectionist/sort-objects */
     }
+
+    return events
   }
 }

@@ -1,10 +1,11 @@
-import {flags} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
 import {Args, ux} from '@oclif/core'
 
-import BaseCommand from '../../../lib/webhooks/base.js'
+import {createSDK} from '../../../lib/sdk.js'
+import {getWebhookType} from '../../../lib/webhooks/util.js'
 
-export default class Info extends BaseCommand {
+export default class Info extends Command {
   static args = {
     id: Args.string({description: 'ID of the webhook event', required: true}),
   }
@@ -20,11 +21,14 @@ export default class Info extends BaseCommand {
 
   async run() {
     const {args, flags} = await this.parse(Info)
-    const {path} = this.webhookType(flags)
+    const {identity, type} = getWebhookType(flags)
+    const {platform} = createSDK(this.heroku)
 
     ux.warn('heroku webhooks:event:info is deprecated, please use heroku webhooks:deliveries:info')
 
-    const {body: webhookEvent}: {body: any} = await this.webhooksClient.get(`${path}/webhook-events/${args.id}`)
+    const webhookEvent = type === 'pipeline'
+      ? await platform.pipelineWebhookEvent.info(identity, args.id)
+      : await platform.appWebhookEvent.info(identity, args.id)
 
     const obj = {
       payload: JSON.stringify(webhookEvent.payload, null, 2),
@@ -32,5 +36,7 @@ export default class Info extends BaseCommand {
 
     this.log(hux.styledHeader(webhookEvent.id))
     this.log(hux.styledObject(obj))
+
+    return webhookEvent
   }
 }

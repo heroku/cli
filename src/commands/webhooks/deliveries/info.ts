@@ -1,10 +1,11 @@
-import {flags} from '@heroku-cli/command'
+import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
 import {Args, ux} from '@oclif/core'
 
-import BaseCommand from '../../../lib/webhooks/base.js'
+import {createSDK} from '../../../lib/sdk.js'
+import {getWebhookType} from '../../../lib/webhooks/util.js'
 
-export default class DeliveriesInfo extends BaseCommand {
+export default class DeliveriesInfo extends Command {
   static args = {
     id: Args.string({description: 'ID of the webhook event', required: true}),
   }
@@ -20,11 +21,17 @@ export default class DeliveriesInfo extends BaseCommand {
 
   async run() {
     const {args, flags} = await this.parse(DeliveriesInfo)
-    const {path} = this.webhookType(flags)
+    const {identity, type} = getWebhookType(flags)
+    const {platform} = createSDK(this.heroku)
 
-    const {body: delivery}: {body: any} = await this.webhooksClient.get(`${path}/webhook-deliveries/${args.id}`)
+    const delivery = type === 'pipeline'
+      ? await platform.pipelineWebhookDelivery.info(identity, args.id)
+      : await platform.appWebhookDelivery.info(identity, args.id)
 
-    const {body: event}: {body: any} = await this.webhooksClient.get(`${path}/webhook-events/${delivery.event.id}`)
+    const event = type === 'pipeline'
+      ? await platform.pipelineWebhookEvent.info(identity, delivery.event.id)
+      : await platform.appWebhookEvent.info(identity, delivery.event.id)
+
     /* eslint-disable perfectionist/sort-objects */
     const obj = {
       Created: delivery.created_at,
@@ -45,5 +52,7 @@ export default class DeliveriesInfo extends BaseCommand {
 
     this.log(hux.styledHeader('Event Payload'))
     this.log(ux.colorizeJson(event.payload))
+
+    return {delivery, event}
   }
 }
