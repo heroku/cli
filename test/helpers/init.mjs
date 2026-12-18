@@ -15,6 +15,14 @@ delete process.env.HEROKU_SKIP_ANALYTICS
 
 process.env.HEROKU_SKIP_NEW_VERSION_CHECK = 'true'
 
+// Once a test sets up the CLI's OpenTelemetry provider, it stays for the rest
+// of the run, and spans that no test flushes (Sentry's HTTP spans, say) would
+// go out on the batch timer during a later test. nock blocks that request, and
+// OTel retries it for up to 10 seconds, timing the retries with Date.now(), so
+// a test that fakes Date gets timers too long for Node and a
+// TimeoutOverflowWarning in its stderr. Spans still go when send() flushes.
+process.env.OTEL_BSP_SCHEDULE_DELAY = String((2 ** 31) - 1)
+
 // Provide a fake API key so @heroku/sdk's token provider doesn't throw
 // during tests (nock intercepts all HTTP calls regardless)
 process.env.HEROKU_API_KEY = process.env.HEROKU_API_KEY || 'test-fake-token'
