@@ -155,6 +155,21 @@ describe('run', function () {
       expect(fakePlatform.app.info.calledTwice).to.equal(true)
       expect(fakePlatform.dyno.run.firstCall.args[1]).to.equal(`false ; ${sentinel}`)
     })
+
+    it('still checks for the launcher when the app lookup fails', async function () {
+      fakePlatform.app.info.withArgs('myapp').rejects(new Error('Couldn\'t find that app.'))
+      // With no stack from the command, the launcher check looks the app up itself
+      const api = nock('https://api.heroku.com')
+        .get('/apps/myapp')
+        .reply(200, {name: 'myapp', stack: {name: 'cnb'}})
+
+      const {error} = await runWithCliArgv(['--app', 'myapp', '--exit-code', 'false'])
+
+      expect(error).to.be.undefined
+      api.done()
+      expect(fakePlatform.app.info.calledTwice).to.equal(true)
+      expect(fakePlatform.dyno.run.firstCall.args[1]).to.equal(`launcher false ; ${sentinel}`)
+    })
   })
 
   it('respects --no-launcher flag', async function () {
