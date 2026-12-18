@@ -163,9 +163,32 @@ describe('auth:login', function () {
     it('refuses --app or --device without a scope', async function () {
       const {error} = await runCommand(Login, ['--device'])
 
-      expect(error?.message).to.contain('need --scope or --template')
+      expect(error?.message).to.contain('need --scope, --template or --authorization')
       expect(loginStub.notCalled).to.be.true
     })
+
+    it('--authorization passes the name, with --device and --expires-in, no scope, and skips GET /account', async function () {
+      const {stdout} = await runCommand(Login, ['--authorization', 'deploy-bot', '--device', '--expires-in', '3600'])
+
+      const opts = loginStub.firstCall.args[0]
+      expect(opts.method).to.equal('device')
+      expect(opts.authorization).to.equal('deploy-bot')
+      expect(opts.scope).to.be.undefined
+      expect(opts.template).to.be.undefined
+      expect(opts.apps).to.be.undefined
+      expect(opts.device).to.be.true
+      expect(opts.expiresIn).to.equal(3600)
+      expect(stdout).to.contain('Logged in as deploy-bot')
+    })
+
+    for (const other of [['--scope', 'app:selected.write'], ['--template', 'scale'], ['-a', 'my-app'], ['-i']]) {
+      it(`refuses --authorization with ${other[0]}`, async function () {
+        const {error} = await runCommand(Login, ['--authorization', 'deploy-bot', ...other])
+
+        expect(error?.message).to.contain('cannot also be provided')
+        expect(loginStub.notCalled).to.be.true
+      })
+    }
 
     it('a plain login sends no scope, and still reads /account', async function () {
       api.get('/account').reply(200, {email: 'user@example.com'})
