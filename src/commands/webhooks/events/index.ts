@@ -1,15 +1,13 @@
 import {Command, flags} from '@heroku-cli/command'
 import {color, hux} from '@heroku/heroku-cli-util'
-import {AppWebhookEvent} from '@heroku/types/3.sdk'
 import {ux} from '@oclif/core/ux'
 
 import {createSDK} from '../../../lib/sdk.js'
+import {ExtendedAppWebhookEvent} from '../../../lib/types/webhook.js'
+import {TableRow} from '../../../lib/utils/table-utils.js'
 import {getWebhookType} from '../../../lib/webhooks/util.js'
 
-// `hux.table`'s generic constraint requires an index signature, which a
-// declared `interface` doesn't structurally provide — the mapped type
-// produces a fresh object type that does.
-type Event = {[K in keyof AppWebhookEvent]: AppWebhookEvent[K]}
+type Event = TableRow<ExtendedAppWebhookEvent>
 
 export default class EventsIndex extends Command {
   static description = 'list webhook events on an app'
@@ -53,9 +51,7 @@ export default class EventsIndex extends Command {
         },
         published_at: {
           header: 'Published At',
-          // `published_at` is present on every event payload but missing from
-          // @heroku/types schema.
-          get: (w: Event) => (w.payload as typeof w.payload & {published_at?: string}).published_at,
+          get: (w: Event) => w.payload.published_at,
         },
       }))
       /* eslint-enable perfectionist/sort-objects */

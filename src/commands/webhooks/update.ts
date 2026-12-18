@@ -17,7 +17,9 @@ export default class WebhooksUpdate extends Command {
     app: flags.app(),
     authorization: flags.string({char: 't', description: 'authorization header to send with webhooks'}),
     include: flags.string({char: 'i', description: 'comma delimited event types your server will receive ', required: true}),
-    level: flags.string({char: 'l', description: 'notify does not retry, sync will retry until successful or timeout', required: true}),
+    level: flags.string({
+      char: 'l', description: 'notify does not retry, sync will retry until successful or timeout', options: ['notify', 'sync'], required: true,
+    }),
     pipeline: flags.pipeline({char: 'p', description: 'pipeline on which to list', hidden: true}),
     remote: flags.remote(),
     secret: flags.string({char: 's', description: 'value to sign delivery with in Heroku-Webhook-Hmac-SHA256 header'}),

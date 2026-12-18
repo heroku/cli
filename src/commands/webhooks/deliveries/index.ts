@@ -3,12 +3,10 @@ import {color, hux} from '@heroku/heroku-cli-util'
 import {AppWebhookDelivery} from '@heroku/types/3.sdk'
 
 import {createApiClient, createSDK} from '../../../lib/sdk.js'
+import {TableRow} from '../../../lib/utils/table-utils.js'
 import {getWebhookType} from '../../../lib/webhooks/util.js'
 
-// `hux.table`'s generic constraint requires an index signature, which a
-// declared `interface` doesn't structurally provide — the mapped type
-// produces a fresh object type that does.
-type Delivery = {[K in keyof AppWebhookDelivery]: AppWebhookDelivery[K]}
+type Delivery = TableRow<AppWebhookDelivery>
 
 export default class Deliveries extends Command {
   static description = 'list webhook deliveries on an app'
@@ -24,7 +22,7 @@ export default class Deliveries extends Command {
 
   async run() {
     const {flags} = await this.parse(Deliveries)
-    const {display, identity, type} = getWebhookType(flags)
+    const {basePath, display, identity, type} = getWebhookType(flags)
     const max = 1000
     const range = `seq ..; order=desc,max=${max}`
 
@@ -32,11 +30,8 @@ export default class Deliveries extends Command {
     if (flags.status) {
       // No route metadata exposes the `eq[status]` filter, so this call goes
       // through the raw client rather than the typed resource method.
-      const basePath = type === 'pipeline'
-        ? `/pipelines/${identity}/webhook-deliveries`
-        : `/apps/${identity}/webhook-deliveries`
       const client = createApiClient(this.heroku)
-      const response = await client.get(`${basePath}?eq[status]=${encodeURIComponent(flags.status)}`, {
+      const response = await client.get(`${basePath}/webhook-deliveries?eq[status]=${encodeURIComponent(flags.status)}`, {
         headers: {
           Accept: 'application/vnd.heroku+json; version=3.sdk',
           Range: range,

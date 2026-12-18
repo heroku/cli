@@ -14,7 +14,9 @@ export default class WebhooksAdd extends Command {
     app: flags.app(),
     authorization: flags.string({char: 't', description: 'authorization header to send with webhooks'}),
     include: flags.string({char: 'i', description: 'comma delimited event types your server will receive ', required: true}),
-    level: flags.string({char: 'l', description: 'notify does not retry, sync will retry until successful or timeout', required: true}),
+    level: flags.string({
+      char: 'l', description: 'notify does not retry, sync will retry until successful or timeout', options: ['notify', 'sync'], required: true,
+    }),
     pipeline: flags.pipeline({char: 'p', description: 'pipeline on which to list', hidden: true}),
     remote: flags.remote(),
     secret: flags.string({char: 's', description: 'value to sign delivery with in Heroku-Webhook-Hmac-SHA256 header'}),
@@ -23,7 +25,7 @@ export default class WebhooksAdd extends Command {
 
   async run() {
     const {flags} = await this.parse(WebhooksAdd)
-    const {display, identity, type} = getWebhookType(flags)
+    const {basePath, display} = getWebhookType(flags)
     // The signing secret is only ever returned via the `Heroku-Webhook-Secret`
     // response header, never in the body — route dispatch discards headers, so
     // this call goes through the raw client to read it.
@@ -31,11 +33,7 @@ export default class WebhooksAdd extends Command {
 
     ux.action.start(`Adding webhook to ${display}`)
 
-    const path = type === 'pipeline'
-      ? `/pipelines/${identity}/webhooks`
-      : `/apps/${identity}/webhooks`
-
-    const response = await client.post(path, {
+    const response = await client.post(`${basePath}/webhooks`, {
       authorization: flags.authorization,
       include: flags.include.split(',').map((s: string) => s.trim()),
       level: flags.level,
