@@ -106,6 +106,20 @@ describe('auth:whoami', function () {
       expect(stderr).to.include('Scoped token "Heroku CLI: laptop.local", expires in 7h 59m\n')
     })
 
+    it('says which saved authorization a named login is from', async function () {
+      api.get('/oauth/authorizations/current').reply(200, {
+        ...current(['app:selected.dynos.write']),
+        parent: {id: 'p1', name: 'deploy-bot'},
+      })
+      api.get('/oauth/authorizations/current').reply(200, {...current(['app:selected.dynos.write']), parent: null})
+
+      const named = await runCommand(Whoami, [])
+      const plain = await runCommand(Whoami, [])
+
+      expect(named.stderr).to.match(/Scoped token ".*", expires in \d+h \d+m, from deploy-bot\n/)
+      expect(plain.stderr).not.to.include('from deploy-bot')
+    })
+
     it('without identity prints only the summary and does not call /account', async function () {
       api.get('/oauth/authorizations/current').reply(200, current(['app:a1.dynos.write']))
 

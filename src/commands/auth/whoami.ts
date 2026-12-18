@@ -17,6 +17,7 @@ interface CurrentAuthorization {
   description?: null | string
   expires_at?: null | string
   grants?: Grant[]
+  parent?: null | {id?: string; name?: null | string}
   scope?: string[]
 }
 
@@ -35,7 +36,8 @@ export function formatExpiry(expiresAt: null | string | undefined, now = Date.no
 // "my-app: Dynos: write, Logs: read", one line per app (or team), in the order first granted
 export function summarize(current: CurrentAuthorization): string[] {
   const name = current.description ? ` "${current.description}"` : ''
-  const lines = [`Scoped token${name}, ${formatExpiry(current.expires_at)}`]
+  const from = current.parent?.name ? `, from ${current.parent.name}` : ''
+  const lines = [`Scoped token${name}, ${formatExpiry(current.expires_at)}${from}`]
   const byTarget = new Map<string, string[]>()
   const add = (target: string, label: string) => {
     const labels = byTarget.get(target) ?? []
