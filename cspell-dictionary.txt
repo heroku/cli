@@ -4,6 +4,7 @@ aaab
 aabb
 aarch
 abcr
+accesstoken
 addonname
 advapi
 allkeys
@@ -55,6 +56,7 @@ chrono
 ckey
 clearsign
 clientsecret
+clientsecrets
 cnames
 collab
 commandsstop
@@ -276,6 +278,7 @@ otlpgrpc
 otlphttp
 papertrail
 passw
+passwordhash
 PATHEXT
 pcxid
 peerings
@@ -322,6 +325,7 @@ processname
 processtype
 procfile
 procs
+proxyauthorization
 psubscribe
 psut
 psql
@@ -336,6 +340,7 @@ recache
 redii
 redises
 rediss
+refreshtokens
 regionize
 rejairieja
 relid
@@ -363,11 +368,14 @@ rowcount
 ruleset
 runneradmin
 runtest
+sams
 schemaname
 searchpath
 secrettoken
 segv
 selfsigned
+sessioncookie
+setcookie
 setx
 sfdc
 shellescape
@@ -425,6 +433,7 @@ unref
 unschedules
 unscheduling
 unsetting
+unskip
 usename
 USERDNSDOMAIN
 USERDOMAIN

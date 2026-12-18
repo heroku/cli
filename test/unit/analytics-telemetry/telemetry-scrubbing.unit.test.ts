@@ -1,8 +1,11 @@
+import {Scrubber} from '@heroku/js-blanket'
 import {expect} from 'chai'
 import os from 'node:os'
 import sinon from 'sinon'
 
-import {redactLocalDetails, scrubErrorText} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
+import {
+  LOCAL_DETAILS_RULE, LOCAL_PATHS_RULE, redactLocalDetails, scrubErrorText,
+} from '../../../src/lib/analytics-telemetry/telemetry-scrubbing.js'
 import {onMachine, saveMachine} from '../../helpers/fake-machine.js'
 
 describe('local detail scrubbing', function () {
@@ -101,6 +104,7 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('/MNT/C/users/jane/x')).to.equal('~/x')
         expect(redactLocalDetails('/c/Users/jane/x')).to.equal('~/x')
         expect(redactLocalDetails('/cygdrive/d/Users/jane/x')).to.equal('~/x')
+        expect(redactLocalDetails('open /mnt/c/Users/Jane Doe/x failed')).to.equal('open ~/x failed')
       })
 
       it('replaces WSL homes seen from Windows', function () {
@@ -119,6 +123,8 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('smb://srv/share/jane/x')).to.equal('smb:<unc>')
         expect(redactLocalDetails(String.raw`{path: '\\\\srv\\share\\jane\\x'}`)).to.equal("{path: '<unc>'}")
         expect(redactLocalDetails(String.raw`\\srv/share/jane/x and //srv\share\jane`)).to.equal('<unc> and <unc>')
+        expect(redactLocalDetails(String.raw`open \\JANE-PC\share\jane doe\x failed`)).to.equal('open <unc> failed')
+        expect(redactLocalDetails(String.raw`open \\srv\My Share\jane\x failed`)).to.equal('open <unc> failed')
       })
 
       it('leaves URLs, device paths and paths outside a home alone', function () {
@@ -143,6 +149,14 @@ describe('local detail scrubbing', function () {
         expect(redactLocalDetails('connect to janes-mbp.corp.example failed on janes-mbp')).to.equal('connect to <host> failed on <host>')
         expect(redactLocalDetails('JANE-DESKTOP: jane-desktop')).to.equal('<host>: <host>')
         expect(redactLocalDetails('not-janes-mbp and janes-mbp-2')).to.equal('not-janes-mbp and janes-mbp-2')
+      })
+
+      it('uses the new names when the machine\'s or user\'s name changes', function () {
+        onMachine({hostname: 'janes-mbp', username: 'jane.doe'})
+        expect(redactLocalDetails('janes-mbp sams-pc /srv/jane.doe /srv/sam.roe')).to.equal('<host> sams-pc /srv/<user> /srv/sam.roe')
+        sinon.restore()
+        onMachine({hostname: 'sams-pc', username: 'sam.roe'})
+        expect(redactLocalDetails('janes-mbp sams-pc /srv/jane.doe /srv/sam.roe')).to.equal('janes-mbp <host> /srv/jane.doe /srv/<user>')
       })
 
       it('matches the hostname literally, not as a pattern', function () {
@@ -261,6 +275,59 @@ describe('local detail scrubbing', function () {
       expect(result).to.not.include('jane')
       expect(result.length).to.be.greaterThan(60_000)
       expect(result.startsWith('~/x ~/x ')).to.equal(true)
+    })
+
+    it('keeps most of 64 KB when redaction shortens a long text a little', function () {
+      onMachine({homedir: String.raw`C:\Users\Jane Doe`, platform: 'win32'})
+      const frame = String.raw`    at f (C:\Users\Jane Doe\AppData\Roaming\npm\node_modules\x\index.js:1:2)` + '\n'
+      const result = scrubErrorText(frame.repeat(3000))
+      expect(result).to.not.match(/jane|doe/i)
+      expect(result.length).to.be.greaterThan((64 * 1024 * 7) / 8)
+      expect(result.endsWith(' [truncated]')).to.equal(true)
+    })
+
+    it('replaces a credential at the cut in text full of the machine\'s name', function () {
+      onMachine({hostname: 'abc'})
+      const token = `HRKU-${'x'.repeat(10_000)}`
+      for (const before of [60_000, 64 * 1024, 70_000, 80_000]) {
+        const text = `${'abc '.repeat(before / 4)}Authorization: Bearer ${token} ${'b'.repeat(100_000)}`
+        const result = scrubErrorText(text)
+        expect(result).to.not.include('xxxx')
+        expect(result).to.not.match(/\babc\b/)
+        expect(result.length).to.be.at.most((64 * 1024) + ' [truncated]'.length)
+      }
+    })
+
+    it('reports its replacements to js-blanket, so scrubText counts them and places its cut with them', function () {
+      onMachine({homedir: '/srv/people/jane', hostname: 'abc'})
+      const scrubber = new Scrubber({patterns: [LOCAL_DETAILS_RULE]})
+      expect(scrubber.scrubText('open /srv/people/jane/x on abc')).to.deep.equal({count: 2, scrubbed: true, text: 'open ~/x on <host>'})
+    })
+
+    it('replaces only paths with LOCAL_PATHS_RULE, not the machine\'s, domain\'s or user\'s name', function () {
+      onMachine({
+        env: {USERDOMAIN: 'CONTOSO'}, homedir: '/srv/people/jane', hostname: 'production', username: 'jane.doe',
+      })
+      const scrubber = new Scrubber({patterns: [LOCAL_PATHS_RULE]})
+      expect(scrubber.scrubText('open /srv/people/jane/x on production in CONTOSO, /srv/jane.doe').text)
+        .to.equal('open ~/x on production in CONTOSO, /srv/jane.doe')
+    })
+
+    it('scrubs a code in a URL query, not a code in prose', function () {
+      expect(scrubErrorText('GET https://example.com/callback?state=1&code=abc123def failed with code=E_NOTFOUND'))
+        .to.equal('GET https://example.com/callback?state=1&code=[SCRUBBED] failed with code=E_NOTFOUND')
+    })
+
+    it('gives the same text when it scrubs its own output', function () {
+      for (const text of ['a@b.co '.repeat(20_000), `${'a'.repeat((64 * 1024) - 1)}\u{1F600}${'b'.repeat(100)}`]) {
+        const once = scrubErrorText(text)
+        expect(scrubErrorText(once)).to.equal(once)
+      }
+    })
+
+    it('does not cut a character in two at 64 KB', function () {
+      const result = scrubErrorText(`${'a'.repeat((64 * 1024) - 1)}\u{1F600}${'b'.repeat(100)}`)
+      expect(result).to.equal(`${'a'.repeat((64 * 1024) - 1)} [truncated]`)
     })
 
     it('does not mark text that fits once scrubbed', function () {

@@ -1,5 +1,5 @@
 import {
-  CREDENTIAL_PATTERNS, GDPR_FIELDS, HEROKU_FIELDS, PCI_FIELDS, PII_PATTERNS, Scrubber,
+  CREDENTIAL_PATTERNS, GDPR_FIELDS, isSensitiveName, PCI_FIELDS, PII_PATTERNS, Scrubber, type TextRule,
 } from '@heroku/js-blanket'
 import * as Sentry from '@sentry/node'
 
@@ -13,7 +13,7 @@ import {
   telemetryDebug,
 } from './telemetry-config.js'
 import {
-  cliFramePath, describeError, type FrameRoots, frameRoots, redactLocalDetails, scrubErrorText,
+  cliFramePath, describeError, type FrameRoots, frameRoots, LOCAL_DETAILS_RULE, LOCAL_PATHS_RULE, scrubErrorText,
 } from './telemetry-scrubbing.js'
 import {apiErrorId, errorStatusCode} from './worker-payload.js'
 
@@ -23,13 +23,43 @@ const SENTRY_DSN = 'https://76530569188e7ee2961373f37951d916@o4508609692368896.i
  * Scrubber applied to every event before it leaves the process. Field names
  * catch structured values; patterns catch credentials and PII embedded in free
  * text (messages, stack frames, URLs). Credential patterns go first so a token
- * is replaced before the broader PII patterns see it.
+ * is replaced before the broader PII patterns see it, and the user's home
+ * directory and name and the machine's name are replaced last, in every
+ * string of the event. Errors from the CLI have those removed before they
+ * reach the worker, but the SDK also captures the worker's own uncaught
+ * errors. `localRule` replaces the local details; pass LOCAL_PATHS_RULE to
+ * replace only paths.
  */
-export function createSentryScrubber(): Scrubber {
+export function createSentryScrubber(localRule: TextRule = LOCAL_DETAILS_RULE): Scrubber {
   return new Scrubber({
-    fields: [...HEROKU_FIELDS, ...GDPR_FIELDS, ...PCI_FIELDS],
-    patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS],
+    fields: [isSensitiveName, ...GDPR_FIELDS, ...PCI_FIELDS],
+    patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS, localRule],
   })
+}
+
+/**
+ * Event fields the CLI and the SDK set to fixed values, which Sentry groups
+ * and filters issues by. They get credentials, personal data and paths
+ * replaced, but not the machine's, domain's or user's name as a word: on a
+ * machine named `production`, `environment: 'production'` would become
+ * `<host>`.
+ */
+const FIXED_FIELDS = ['dist', 'environment', 'level', 'platform', 'release', 'sdk', 'tags'] as const
+
+let fixedFieldScrubber: Scrubber | undefined
+
+function scrubEvent(event: Sentry.ErrorEvent, scrubber: Scrubber): Sentry.ErrorEvent {
+  fixedFieldScrubber ??= createSentryScrubber(LOCAL_PATHS_RULE)
+  const rest: Partial<Sentry.ErrorEvent> = {...event}
+  const fixed: Partial<Sentry.ErrorEvent> = {}
+  for (const key of FIXED_FIELDS) {
+    if (key in rest) {
+      Object.assign(fixed, {[key]: rest[key]})
+      delete rest[key]
+    }
+  }
+
+  return {...scrubber.scrub(rest).data, ...fixedFieldScrubber.scrub(fixed).data} as Sentry.ErrorEvent
 }
 
 /** Where the frames {@link keepOnlyCliFrames} keeps are. */
@@ -51,10 +81,9 @@ export function buildSentryOptions(scrubber: Scrubber = createSentryScrubber(), 
       // contains the user's name. It is not needed to triage CLI errors.
       // includeServerName stops the SDK reading it; this is a second layer.
       delete event.server_name
-      redactLocalDetailsInEvent(event)
       keepOnlyCliFrames(event, frameRoots(directories.cliRoot ?? CLI_ROOT, directories.dataDir ?? getDataDir()))
       addErrorTags(event, hint.originalException)
-      return scrubber.scrub(event).data
+      return scrubEvent(event, scrubber)
     },
     dsn: SENTRY_DSN,
     environment: isDev ? 'development' : 'production',
@@ -79,18 +108,6 @@ function addErrorTags(event: Sentry.ErrorEvent, originalException: unknown): voi
   const id = apiErrorId(error)
   if (statusCode !== undefined) event.tags = {...event.tags, status_code: statusCode}
   if (id !== undefined) event.tags = {...event.tags, api_error_id: id}
-}
-
-/**
- * Replace the user's home directory and name, and the machine's name, in the
- * event's messages. Errors from the CLI have them removed before they reach
- * the worker, but the SDK also captures the worker's own uncaught errors.
- */
-function redactLocalDetailsInEvent(event: Sentry.ErrorEvent): void {
-  if (event.message) event.message = redactLocalDetails(event.message)
-  for (const exception of event.exception?.values ?? []) {
-    if (exception.value) exception.value = redactLocalDetails(exception.value)
-  }
 }
 
 // A frame's source lines and local variables, which the SDK adds by reading

@@ -1,51 +1,10 @@
-import {CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber} from '@heroku/js-blanket'
+import {
+  createLocalPathRule, CREDENTIAL_PATTERNS, PII_PATTERNS, Scrubber, type TextRule,
+} from '@heroku/js-blanket'
 import os from 'node:os'
 
 let credentialScrubber: Scrubber | undefined
 let errorTextScrubber: Scrubber | undefined
-
-// A character of a name in a path: anything but a separator, whitespace, a
-// quote, a bracket or `:`.
-const NAME_CHAR = String.raw`[^\\/\s"'` + '`' + String.raw`()<>[\]{}:]`
-const NAME = `${NAME_CHAR}{1,255}`
-// A Windows profile name may contain spaces (`C:\Users\jane doe`). A name
-// with spaces is only taken when a separator or closing quote follows, so a
-// bare `C:\Users\jane and more text` doesn't swallow the rest of the line.
-// A server or share name in a UNC path. Not `~`, which an earlier step left
-// for the home directory (`file://~/a.js`).
-const UNC_PART = String.raw`(?!~[\\/])[^\\/\s"'<>|*:]{1,255}`
-// A separator in a UNC path: either slash, doubled in inspected objects
-// (`'\\\\srv\\share'`).
-const UNC_SEP = String.raw`[\\/]{1,2}`
-const PROFILE_NAME = String.raw`(?:${NAME_CHAR}{1,64}(?: ${NAME_CHAR}{1,64}){1,4}(?=[\\/"'` + '`' + String.raw`])|${NAME})`
-
-// Paths that contain a user's name, with what each is replaced by.
-const LOCAL_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  // WSL from Windows: \\wsl$\Ubuntu\home\jane or \\wsl.localhost\Ubuntu\home\jane.
-  [new RegExp(String.raw`[\\/]{2}wsl(?:\$|\.localhost)[\\/][^\\/\s]{1,255}[\\/]home[\\/]${NAME}`, 'gi'), '~'],
-  // Other UNC paths, \\server\share\... and \\?\UNC\server\share\...,
-  // whole: a user's name can sit at any depth (\\srv\c$\Users\jane,
-  // \\srv\dfs\home\jane). Backslashes may be doubled and later separators
-  // may be forward slashes. Not \\?\C:\ or \\.\pipe, nor the rest of one
-  // (`\\pipe\\x` in `\\\\.\\pipe\\x`), nor a path with doubled backslashes
-  // (`C:\\Users`, `src\\lib`).
-  [new RegExp(String.raw`(?<![\w.?:\\])(?:\\\\){1,2}(?:\?${UNC_SEP}UNC${UNC_SEP})?(?![?.]\\)${UNC_PART}${UNC_SEP}${UNC_PART}(?:${UNC_SEP}${NAME})*`, 'gi'), '<unc>'],
-  // The same starting with forward slashes (//srv/share/..., file://srv/share/...,
-  // file:////srv/share/..., smb://srv/share/...). Not after another `:` or
-  // word character, so URLs (https://host/path) are left alone, and not
-  // `///`, the start of a local file URL.
-  [new RegExp(String.raw`(?:(?<=\bfile:)(?:\/\/)?|(?<=\bsmb:)|(?<![\w:/]))\/\/${UNC_PART}${UNC_SEP}${UNC_PART}(?:${UNC_SEP}${NAME})*`, 'gi'), '<unc>'],
-  // Windows profiles, with either slash (stack traces use file:///C:/Users/...),
-  // including the legacy location and \\?\C:\Users. Before the POSIX pattern,
-  // so `C:/Users/jane` is not matched as `/Users/jane`.
-  // Separators may be doubled, as in inspected objects (`'C:\\Users\\jane'`).
-  [new RegExp(String.raw`\b[A-Za-z]:(?:\\{1,2}|/)(?:Users|Documents and Settings)(?:\\{1,2}|/)${PROFILE_NAME}`, 'gi'), '~'],
-  // A Windows profile from WSL (/mnt/c/Users), Git Bash (/c/Users) or Cygwin
-  // (/cygdrive/c/Users).
-  [new RegExp(String.raw`(?<![\w.-])(?:\/mnt|\/cygdrive)?\/[A-Za-z]\/(?:Users|Documents and Settings)\/${NAME}`, 'gi'), '~'],
-  // macOS and Linux homes.
-  [new RegExp(String.raw`(?<![\w.-])\/(?:Users|home)\/${NAME}`, 'g'), '~'],
-]
 
 // Machine, domain and user names too generic to identify anyone. Replacing
 // them would only garble messages: a user named `node` or `app` (common in
@@ -82,57 +41,31 @@ function safely<T>(read: () => T): T | undefined {
   }
 }
 
-/**
- * The ways this user's home directory appears in text: as it is, with
- * forward slashes (file URLs on Windows), URL-encoded (`jane%20doe`), and
- * with doubled backslashes (inspected objects).
- */
-function homeDirForms(homedir: string): string[] {
-  const home = homedir.replace(/[\\/]+$/, '')
-  // Skip a root home (`/`, `C:\`), which would match every absolute path.
-  if (home.length <= 1 || /^[A-Za-z]:$/.test(home)) return []
-  const forward = home.replaceAll('\\', '/')
-  return unique([home, forward, encodeURI(forward), home.replaceAll('\\', '\\\\')], 2)
+let localPaths: undefined | {homedir: string | undefined, rule: TextRule}
+
+// js-blanket's rule for this user's home directory, built again only when the
+// home directory changes.
+function localPathRule(): TextRule {
+  const homedir = safely(() => os.homedir())
+  if (!localPaths || localPaths.homedir !== homedir) localPaths = {homedir, rule: createLocalPathRule({homedir})}
+  return localPaths.rule
 }
 
-/**
- * Replace the user's home directory and name, and this machine's name, in
- * free text. Stack frames and file errors (ENOENT, EACCES) carry absolute
- * paths, which usually contain the user's name, and system errors can name
- * the machine.
- *
- * In order:
- * 1. This user's home directory, in any of its forms, becomes `~`.
- *    Case-insensitive on Windows, where paths are.
- * 2. Paths under a standard home location become `~`, which covers other
- *    users' homes: macOS and Linux, Windows profiles (names may contain
- *    spaces), WSL, Git Bash and Cygwin. UNC paths become `<unc>`.
- * 3. This machine's hostname and `COMPUTERNAME` become `<host>` and
- *    `USERDOMAIN` becomes `<domain>`, as whole words, except in the domain
- *    of an email address or after `.` (`api.heroku.com`); names under 3
- *    characters and generic names (`localhost`, `WORKGROUP`) are left alone.
- * 4. The username becomes `<user>` where it is a whole path segment (for
- *    example `D:\work\jane\repo`) or before `@<host>` (`jane@JANE-PC`). Not
- *    elsewhere, because a username is often an ordinary word; names under 3
- *    characters and generic account names (`node`, `app`, `root`) are left
- *    alone.
- */
-export function redactLocalDetails(text: string): string {
+let localNames: undefined | {key: string, patterns: Array<[RegExp, string]>}
+
+// The patterns for this machine's, domain's and user's names, in the order
+// they apply, compiled again only when one of those names or the platform
+// changes.
+function localNamePatterns(): Array<[RegExp, string]> {
   const {env} = process
-  const flags = process.platform === 'win32' ? 'gi' : 'g'
-  let result = text
-
-  // Only up to a separator or the end of the name, so a home of /home/jane
-  // doesn't turn /home/janet into ~t.
-  for (const home of homeDirForms(safely(() => os.homedir()) ?? '')) {
-    result = result.replaceAll(new RegExp(`${escapeRegExp(home)}(?!${NAME_CHAR})`, flags), '~')
-  }
-
-  for (const [pattern, replacement] of LOCAL_PATH_PATTERNS) {
-    result = result.replaceAll(pattern, replacement)
-  }
-
   const hostname = safely(() => os.hostname())
+  const username = safely(() => os.userInfo().username)
+  const key = JSON.stringify([
+    process.platform, hostname, username, env.COMPUTERNAME, env.LOGONSERVER, env.USERDNSDOMAIN, env.USERDOMAIN, env.USERNAME, env.USER,
+  ])
+  if (localNames?.key === key) return localNames.patterns
+
+  const patterns: Array<[RegExp, string]> = []
   const words: Array<[string[], string]> = [
     [unique([hostname, hostname?.split('.')[0], env.COMPUTERNAME, env.LOGONSERVER?.replaceAll(/^\\+/g, '')], 3), '<host>'],
     [unique([env.USERDNSDOMAIN, env.USERDOMAIN], 3), '<domain>'],
@@ -147,31 +80,94 @@ export function redactLocalDetails(text: string): string {
       // is (`<host>.corp.example`).
       const notAfter = value.includes('.') ? String.raw`(?<![\w-])` : String.raw`(?<![\w.-])`
       const notEmail = String.raw`(?:(?<![\w.%+-]@)|(?!${EMAIL_DOMAIN_AHEAD}))`
-      result = result.replaceAll(new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement)
+      patterns.push([new RegExp(String.raw`${notAfter}${notEmail}${escapeRegExp(value)}(?![\w-])`, 'gi'), replacement])
     }
   }
 
-  for (const name of unique([safely(() => os.userInfo().username), env.USERNAME, env.USER], 3)) {
+  const flags = process.platform === 'win32' ? 'gi' : 'g'
+  for (const name of unique([username, env.USERNAME, env.USER], 3)) {
     const user = escapeRegExp(name)
-    result = result
-      .replaceAll(new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>')
+    patterns.push(
+      [new RegExp(String.raw`(?<=[\\/])${user}(?=[\\/]|$|[\s"'` + '`' + String.raw`:)\]])`, flags), '<user>'],
       // The user at this machine or domain (`jane@<host>`, as in ssh errors).
-      .replaceAll(new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), '<user>')
+      [new RegExp(String.raw`(?<![\w.%+-])${user}(?=@<(?:host|domain)>)`, flags), '<user>'],
+    )
+  }
+
+  localNames = {key, patterns}
+  return patterns
+}
+
+type ReplaceWith = (match: string, replacement: string) => string
+
+const replaceAsIs: ReplaceWith = (_match, replacement) => replacement
+
+function redactLocalPaths(text: string, replaceWith: ReplaceWith): string {
+  return localPathRule().apply(text, match => match, replaceWith)
+}
+
+/**
+ * Replace the user's home directory and name, and this machine's name, in
+ * free text. Stack frames and file errors (ENOENT, EACCES) carry absolute
+ * paths, which usually contain the user's name, and system errors can name
+ * the machine.
+ *
+ * In order:
+ * 1. Paths, with js-blanket's `createLocalPathRule`: this user's home
+ *    directory, in any of its forms, and paths under a standard home
+ *    location become `~`, which covers other users' homes (macOS and Linux,
+ *    Windows profiles, WSL, Git Bash and Cygwin); UNC paths become `<unc>`.
+ *    Names may contain spaces.
+ * 2. This machine's hostname and `COMPUTERNAME` become `<host>` and
+ *    `USERDOMAIN` becomes `<domain>`, as whole words, except in the domain
+ *    of an email address or after `.` (`api.heroku.com`); names under 3
+ *    characters and generic names (`localhost`, `WORKGROUP`) are left alone.
+ * 3. The username becomes `<user>` where it is a whole path segment (for
+ *    example `D:\work\jane\repo`) or before `@<host>` (`jane@JANE-PC`). Not
+ *    elsewhere, because a username is often an ordinary word; names under 3
+ *    characters and generic account names (`node`, `app`, `root`) are left
+ *    alone.
+ *
+ * `replaceWith` is given each match and what replaces it, and returns what
+ * goes in its place. In a Scrubber it is js-blanket's, so the replacements
+ * are counted and scrubText knows how much longer they made the text.
+ */
+export function redactLocalDetails(text: string, replaceWith: ReplaceWith = replaceAsIs): string {
+  let result = redactLocalPaths(text, replaceWith)
+  for (const [pattern, replacement] of localNamePatterns()) {
+    result = result.replaceAll(pattern, match => replaceWith(match, replacement))
   }
 
   return result
 }
 
 // Error text is scrubbed in the command's process before the worker is
-// spawned, and scrubbing time grows with length (about 130 ms per MB), so
-// longer text is cut. A credential that crosses the cut no longer matches its
-// pattern and would be sent partly in the clear, so the scrubbed window is
-// longer than what is kept by more than the longest credential the patterns
-// match (16 KB). Redaction can shorten the text a lot (every home path becomes
-// `~`), so when too little is left a window of MAX_SCRUB_WINDOW is scrubbed.
+// spawned, and scrubbing time grows with the length scanned, so longer text
+// is cut. js-blanket's scrubText scans past the cut, so a credential that
+// crosses it is still replaced whole.
 const MAX_ERROR_TEXT_LENGTH = 64 * 1024
-const SCRUB_MARGIN = 16 * 1024
-const MAX_SCRUB_WINDOW = 2 * (MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN)
+
+/**
+ * The user's home directory and name and the machine's name, replaced with
+ * `~`, `<host>` and so on (see {@link redactLocalDetails}) rather than the
+ * scrubber's marker. Put it after the credential and PII patterns, so a token
+ * or an email address is replaced whole before a name inside it is.
+ */
+export const LOCAL_DETAILS_RULE: TextRule = {
+  apply: (text, _replace, replaceWith) => redactLocalDetails(text, replaceWith),
+  name: 'local-details',
+}
+
+/**
+ * Only the paths of {@link LOCAL_DETAILS_RULE}: home directories become `~`
+ * and UNC paths `<unc>`, and names elsewhere are left alone. For values that
+ * are names chosen by the CLI, such as a Sentry event's environment, where a
+ * machine named `production` would otherwise turn `production` into `<host>`.
+ */
+export const LOCAL_PATHS_RULE: TextRule = {
+  apply: (text, _replace, replaceWith) => redactLocalPaths(text, replaceWith),
+  name: 'local-paths',
+}
 
 /**
  * Replace credentials (tokens, Authorization headers, URL passwords, secret
@@ -185,43 +181,18 @@ export function scrubCredentials<T>(value: T): T {
   return credentialScrubber.scrub(value).data
 }
 
-// Credentials and personal data (email addresses, phone numbers), the same
-// patterns the Sentry scrubber applies, so Honeycomb gets them scrubbed too.
-function scrubSensitiveText(text: string): string {
-  errorTextScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS]})
-  return redactLocalDetails(errorTextScrubber.scrub(text).data)
-}
-
 /**
  * Scrub free text from an error before it leaves the process: credentials
- * and personal data such as email addresses first, then the user's home
- * directory and name and the machine's name. Text longer than 64 KB after
- * scrubbing is cut to its first 64 KB.
+ * and personal data such as email addresses (the patterns the Sentry
+ * scrubber applies, so Honeycomb gets them scrubbed too) first, then the
+ * user's home directory and name and the machine's name. Text longer than
+ * 64 KB is cut to at most 64 KB and ends ` [truncated]`, never inside a
+ * replacement or a character. Text this already cut is not cut again.
  */
 export function scrubErrorText<T extends string | undefined>(text: T): T {
   if (typeof text !== 'string') return text
-  if (text.length <= MAX_ERROR_TEXT_LENGTH) return scrubSensitiveText(text) as T
-
-  let end = MAX_ERROR_TEXT_LENGTH + SCRUB_MARGIN
-  let scrubbed = scrubSensitiveText(text.slice(0, end))
-  // Redaction shortened the text so much that too little would be kept:
-  // scrub a longer window.
-  if (end < text.length && scrubbed.length - SCRUB_MARGIN < MAX_ERROR_TEXT_LENGTH) {
-    end = Math.min(text.length, MAX_SCRUB_WINDOW)
-    scrubbed = scrubSensitiveText(text.slice(0, end))
-  }
-
-  // All of the text was scrubbed, so any cut is safe.
-  if (end >= text.length) {
-    return (scrubbed.length <= MAX_ERROR_TEXT_LENGTH ? scrubbed : `${scrubbed.slice(0, MAX_ERROR_TEXT_LENGTH)} [truncated]`) as T
-  }
-
-  // Otherwise only a credential cut at the window's end can escape scrubbing.
-  // It starts at most SCRUB_MARGIN before that end, and nothing in it is
-  // redacted (tokens hold no paths or names), so it lies within the last
-  // SCRUB_MARGIN of the scrubbed text, which is dropped.
-  const keep = Math.max(0, Math.min(MAX_ERROR_TEXT_LENGTH, scrubbed.length - SCRUB_MARGIN))
-  return `${scrubbed.slice(0, keep)} [truncated]` as T
+  errorTextScrubber ??= new Scrubber({patterns: [...CREDENTIAL_PATTERNS, ...PII_PATTERNS, LOCAL_DETAILS_RULE]})
+  return errorTextScrubber.scrubText(text, {maxLength: MAX_ERROR_TEXT_LENGTH}).text as T
 }
 
 /**
