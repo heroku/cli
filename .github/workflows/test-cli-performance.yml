@@ -1,0 +1,424 @@
+name: Test CLI performance
+
+# cspell:ignore notacommand
+
+# Times `version` and `plugins`, each in its own job, on Windows and Linux,
+# and reports two things:
+# - how much telemetry adds: telemetry forced on against forced off;
+# - how fast the CLI is: on a PR, this build against the PR's base, both with
+#   telemetry off, built and timed in the same job.
+#
+# - source times a source build of a commit: the PR's, or a ref given to
+#   workflow_dispatch, against a base build (the PR's base, or the base
+#   input).
+# - published times the release tarball on a channel, on its bundled Node,
+#   which is what users run. It has no base build to compare against.
+#
+# `version` runs only the init hooks and the beforeExit telemetry worker;
+# `plugins` runs the whole command lifecycle, so it spawns a Herokulytics
+# worker in prerun and an OTel worker in postrun. published also times an
+# unknown command, the error path: the CLI exits with 127 and the finally
+# hook spawns an error worker, which sends to Honeycomb only. None makes API
+# calls.
+#
+# Nothing reaches a live telemetry service. Herokulytics goes to the timing
+# script's local sink, and block-telemetry-hosts.sh points the OTel and
+# Sentry hosts (production and staging) at 127.0.0.1 before anything runs.
+#
+# Windows jobs turn Defender real-time protection on, since the installer
+# adds no Defender exclusion for real users. Hosted runners ship with it off
+# and C:\ and D:\ excluded. The source job turns it on after building, so
+# npm ci isn't scanned; published turns it on before extracting the tarball.
+#
+# What runs:
+# - a PR that changes this workflow or scripts/perf: both jobs;
+# - a PR that changes the CLI's code or dependencies: source only;
+# - workflow_dispatch: published, plus source unless turned off;
+# - workflow_call: published only.
+#
+# A PR times 10 runs per cell after 2 warm-up runs, to finish sooner. Manual
+# and called runs time 15 (or the runs input) after 4.
+#
+# Report only: a job fails only if a build, download, telemetry check or CLI
+# run fails. When a run goes over a budget below, the job posts a warning
+# annotation instead. Numbers are in the step summary and the JSON artifacts.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/test-cli-performance.yml
+      - scripts/perf/**
+      - src/**
+      - bin/**
+      - package.json
+      - package-lock.json
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Also time a source build of ref
+        type: boolean
+        default: true
+      ref:
+        description: Branch, tag or SHA to build from source and time
+        type: string
+        default: main
+      base:
+        description: Branch, tag or SHA to compare the source build against (empty to skip)
+        type: string
+        default: main
+      channel:
+        description: Channel of the published tarball to time
+        type: choice
+        options: [stable, beta]
+        default: stable
+      runs:
+        description: Timed runs per cell
+        type: string
+        default: '15'
+  workflow_call:
+    inputs:
+      channel:
+        description: Channel of the published tarball to time (stable or beta)
+        type: string
+        default: stable
+      runs:
+        description: Timed runs per cell
+        type: string
+        default: '15'
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels that PR's run in progress. Other runs never
+# share a group. The prefix is fixed because in a called workflow
+# github.workflow is the caller's name.
+concurrency:
+  group: test-cli-performance-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  TIMED_RUNS: ${{ inputs.runs || (github.event_name == 'pull_request' && '10' || '15') }}
+  WARMUP_RUNS: ${{ github.event_name == 'pull_request' && '2' || '4' }}
+  # Most that telemetry may add to a run (the median of the paired on − off
+  # differences) before a job warns. Each is above the most any job measured
+  # when these were set, with room for noise; #4140 has the numbers. Windows
+  # `plugins` is higher because its Herokulytics worker loads the CLI's
+  # config while the command runs; lower it once that worker is lighter.
+  TELEMETRY_BUDGET_WINDOWS_MS: 100
+  TELEMETRY_BUDGET_WINDOWS_PLUGINS_MS: 400
+  TELEMETRY_BUDGET_OTHER_MS: 50
+  # Most that the source build may be slower than the base build (the median
+  # of the paired off − base differences, as a share of the base's median),
+  # with telemetry off, before a job warns. Each is about twice the most that
+  # builds with the same startup code differed when these were set (#4140).
+  SLOWER_BUDGET_WINDOWS_PCT: 10
+  SLOWER_BUDGET_OTHER_PCT: 5
+
+jobs:
+  scope:
+    name: pick jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      source: ${{ steps.scope.outputs.source }}
+      published: ${{ steps.scope.outputs.published }}
+    steps:
+      # On a PR this is the merge commit, so its first parent is the base and
+      # the diff between them is the PR's change. (The heroku org's IP allow
+      # list blocks the REST API from hosted runners.)
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          sparse-checkout: .github
+      # In a called workflow, github.event_name is the caller's event and
+      # inputs.source isn't defined, so a call times the published build only.
+      - name: Pick the jobs to run
+        id: scope
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+            echo "Changed files:"; echo "$files"
+            source=true
+            if grep -qE '^(\.github/workflows/test-cli-performance\.yml|scripts/perf/)' <<<"$files"; then
+              published=true
+            else
+              published=false
+            fi
+          else
+            if [ "$SOURCE" = true ]; then source=true; else source=false; fi
+            published=true
+          fi
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+          echo "Source build: $source. Published build: $published."
+
+  source:
+    name: source / ${{ matrix.os }} / ${{ matrix.command }}
+    needs: scope
+    if: needs.scope.outputs.source == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        command: [version, plugins]
+    env:
+      # The PR's base commit, or the base input. Empty skips the comparison.
+      BASE_REF: ${{ github.event.pull_request.base.sha || inputs.base }}
+      BASE_NAME: ${{ github.base_ref || inputs.base }}
+    steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: harness
+          sparse-checkout: scripts/perf
+
+      - name: Block the telemetry services
+        shell: bash
+        run: ./harness/scripts/perf/block-telemetry-hosts.sh
+
+      - name: Check out the CLI to time
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: cli
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+
+      - name: Build
+        working-directory: cli
+        run: |
+          npm ci
+          npm run build
+
+      - name: Check out the base to compare against
+        if: env.BASE_REF != ''
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: base
+          ref: ${{ env.BASE_REF }}
+
+      # Most PRs don't change dependencies. When the base's lockfile is the
+      # same, it reuses this build's node_modules (a junction on Windows)
+      # instead of installing them again, so both builds also run on the
+      # same dependency files.
+      - name: Build the base
+        if: env.BASE_REF != ''
+        working-directory: base
+        shell: bash
+        run: |
+          if cmp -s package-lock.json ../cli/package-lock.json; then
+            echo "Same package-lock.json as the build being timed: reusing its node_modules."
+            node -e "require('fs').symlinkSync(require('path').resolve('../cli/node_modules'), 'node_modules', 'junction')"
+          else
+            echo "package-lock.json differs from the build being timed: installing."
+            npm ci
+          fi
+          npm run build
+
+      # After the builds, so npm ci doesn't run under real-time scanning.
+      # The CLI's files are then scanned when they're first read, so the
+      # first run of each build pays for that; the medians don't.
+      - name: Turn on Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./harness/scripts/perf/enable-defender.ps1
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./harness/scripts/perf/defender-status.ps1
+
+      # Inputs reach the shell only through env, never through ${{ }} in run.
+      - name: Time ${{ matrix.command }}
+        working-directory: cli
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          COMMAND: ${{ matrix.command }}
+          REF: ${{ inputs.ref || github.sha }}
+          BUDGET_MS: ${{ runner.os != 'Windows' && env.TELEMETRY_BUDGET_OTHER_MS || matrix.command == 'plugins' && env.TELEMETRY_BUDGET_WINDOWS_PLUGINS_MS || env.TELEMETRY_BUDGET_WINDOWS_MS }}
+          SLOWER_PCT: ${{ runner.os == 'Windows' && env.SLOWER_BUDGET_WINDOWS_PCT || env.SLOWER_BUDGET_OTHER_PCT }}
+        run: |
+          base=()
+          if [ -n "$BASE_REF" ]; then
+            base=(
+              --base-entry ../base/bin/run.js
+              --base-label "$BASE_NAME @ $(git -C ../base rev-parse --short HEAD)"
+              --warn-slower-pct "$SLOWER_PCT"
+            )
+          fi
+          node ../harness/scripts/perf/time-cli-command.mjs \
+            --label "source, $OS ($REF @ $(git rev-parse --short HEAD))" \
+            --runs "$TIMED_RUNS" \
+            --warmup "$WARMUP_RUNS" \
+            --json "../timing-source-$OS-$COMMAND.json" \
+            --verify-telemetry \
+            --warn-delta-ms "$BUDGET_MS" \
+            "${base[@]}" \
+            -- "$COMMAND"
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-source-${{ matrix.os }}-${{ matrix.command }}
+          path: timing-source-${{ matrix.os }}-${{ matrix.command }}.json
+          if-no-files-found: ignore
+
+  published:
+    name: published / ${{ matrix.os }} / ${{ matrix.command }} / ${{ inputs.channel || 'stable' }}
+    needs: scope
+    if: needs.scope.outputs.published == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        command: [version, plugins, unknown-command]
+        include:
+          - {os: windows-latest, target: win32-x64}
+          - {os: ubuntu-latest, target: linux-x64}
+    steps:
+      - name: Check out the timing scripts
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/perf
+
+      - name: Block the telemetry services
+        shell: bash
+        run: ./scripts/perf/block-telemetry-hosts.sh
+
+      # Before the download, so files are scanned as they're extracted, as on
+      # a real machine.
+      - name: Turn on Windows Defender
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/perf/enable-defender.ps1
+
+      - name: Report Windows Defender status
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/perf/defender-status.ps1
+
+      # The harness runs on setup-node's Node; the CLI runs on its bundled Node.
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.x
+
+      # The channel's build manifest names the versioned tarball, its
+      # version and its checksum.
+      - name: Download, check and extract the tarball
+        id: tarball
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+        run: |
+          case "$CHANNEL" in stable|beta) ;; *) echo "::error::Unknown channel: $CHANNEL"; exit 1 ;; esac
+          manifest_url="https://cli-assets.heroku.com/channels/$CHANNEL/heroku-$TARGET-buildmanifest"
+          curl -fsSL --retry 3 -o manifest.json "$manifest_url"
+          field() { node -p "require('./manifest.json')['$1'] ?? ''"; }
+          version=$(field version)
+          url=$(field gz)
+          expected=$(field sha256gz)
+          # Checked before use: version goes into GITHUB_OUTPUT and url into
+          # curl.
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::$manifest_url has no valid version: '$version'"
+            exit 1
+          fi
+          if [[ $url != https://cli-assets.heroku.com/* ]]; then
+            echo "::error::$manifest_url points gz at '$url', not cli-assets.heroku.com"
+            exit 1
+          fi
+          if ! [[ $expected =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::$manifest_url has no valid sha256gz: '$expected'"
+            exit 1
+          fi
+
+          echo "Downloading $url"
+          curl -fsSL --retry 3 -o heroku.tar.gz "$url"
+          actual=$(node -e "process.stdout.write(require('crypto').createHash('sha256').update(require('fs').readFileSync('heroku.tar.gz')).digest('hex'))")
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::heroku.tar.gz has SHA-256 $actual, but $manifest_url says $expected"
+            exit 1
+          fi
+          echo "SHA-256 matches the manifest: $actual"
+
+          mkdir tarball
+          tar -xzf heroku.tar.gz -C tarball
+          root=tarball/heroku
+          # Read from package.json, so nothing runs the CLI before the first
+          # timed run.
+          packaged=$(node -p "require('./$root/package.json').version")
+          if [ "$packaged" != "$version" ]; then
+            echo "::error::The tarball is version $packaged, but the manifest says $version"
+            exit 1
+          fi
+          echo "Timing heroku $packaged ($TARGET)"
+
+          node="$root/bin/node"
+          [ -f "$node.exe" ] && node="$node.exe"
+          ls "$root/bin"
+          {
+            echo "entry=$root/bin/run.js"
+            echo "node=$node"
+            echo "version=$packaged"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Time ${{ matrix.command }}
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+          COMMAND: ${{ matrix.command }}
+          CHANNEL: ${{ inputs.channel || 'stable' }}
+          ENTRY: ${{ steps.tarball.outputs.entry }}
+          NODE: ${{ steps.tarball.outputs.node }}
+          VERSION: ${{ steps.tarball.outputs.version }}
+          BUDGET_MS: ${{ runner.os != 'Windows' && env.TELEMETRY_BUDGET_OTHER_MS || matrix.command == 'plugins' && env.TELEMETRY_BUDGET_WINDOWS_PLUGINS_MS || env.TELEMETRY_BUDGET_WINDOWS_MS }}
+        run: |
+          # An unknown command exits with 127.
+          case "$COMMAND" in
+            unknown-command) args=(notacommand); expect_exit=127 ;;
+            *) args=("$COMMAND"); expect_exit=0 ;;
+          esac
+          node scripts/perf/time-cli-command.mjs \
+            --label "published, $OS ($VERSION, $CHANNEL channel)" \
+            --entry "$ENTRY" \
+            --node "$NODE" \
+            --runs "$TIMED_RUNS" \
+            --warmup "$WARMUP_RUNS" \
+            --expect-exit "$expect_exit" \
+            --json "timing-published-$OS-$COMMAND.json" \
+            --verify-telemetry \
+            --warn-delta-ms "$BUDGET_MS" \
+            -- "${args[@]}"
+
+      - name: Upload raw timings
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timing-published-${{ matrix.os }}-${{ matrix.command }}
+          path: timing-published-${{ matrix.os }}-${{ matrix.command }}.json
+          if-no-files-found: ignore

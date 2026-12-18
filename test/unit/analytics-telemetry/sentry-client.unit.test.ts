@@ -1,7 +1,7 @@
 import {expect} from 'chai'
 
 import SentryClient from '../../../src/lib/analytics-telemetry/sentry-client.js'
-import {CLIError} from '../../../src/lib/analytics-telemetry/telemetry-utils.js'
+import {CLIError} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 
 describe('sentry-client', function () {
   let client: SentryClient

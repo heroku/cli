@@ -5,6 +5,7 @@ import {syncBuiltinESMExports} from 'node:module'
 import * as sinon from 'sinon'
 
 import {setupTelemetryHandlers} from '../../../src/lib/analytics-telemetry/worker-client.js'
+import {PAYLOAD_ENV} from '../../../src/lib/analytics-telemetry/worker-handoff.js'
 import {registerShutdownParticipant, type ShutdownSignal} from '../../../src/lib/process-shutdown.js'
 
 const shutdownSignals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
@@ -95,22 +96,22 @@ describe('telemetry worker client', function () {
   }
 
   function stubWorkerSpawn(order: string[] = []) {
-    const write = sandbox.stub()
-    const end = sandbox.stub()
+    // The payloads handed to each worker in its environment.
+    const payloads: string[] = []
     const unref = sandbox.stub()
-    const fakeSpawn = (() => {
+    const fakeSpawn = ((_command: string, _args: string[], options: childProcess.SpawnOptions) => {
       order.push('spawn')
-      return {stdin: {end, write}, unref} as unknown as ReturnType<typeof childProcess.spawn>
-    }) as typeof childProcess.spawn
+      payloads.push(options.env?.[PAYLOAD_ENV] ?? '')
+      return {on: sandbox.stub(), unref} as unknown as ReturnType<typeof childProcess.spawn>
+    }) as unknown as typeof childProcess.spawn
     const spawn = sandbox.stub(childProcess, 'spawn').callsFake(fakeSpawn)
     syncBuiltinESMExports()
 
     return {
-      end,
       order,
+      payloads,
       spawn,
       unref,
-      write,
     }
   }
 
@@ -145,8 +146,8 @@ describe('telemetry worker client', function () {
     await exited.promise
 
     expect(worker.spawn.calledOnce).to.be.true
-    expect(worker.write.calledOnce).to.be.true
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    expect(worker.payloads).to.have.length(1)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload).to.include({
       _type: 'error',
       cliRunDuration: 37,
@@ -187,10 +188,10 @@ describe('telemetry worker client', function () {
     await waitForImmediate()
 
     expect(worker.spawn.calledOnce).to.be.true
-    expect(worker.write.calledOnce).to.be.true
+    expect(worker.payloads).to.have.length(1)
     expect(exit.calledOnceWith(1)).to.be.true
     expect(order).to.deep.equal(['spawn', 'exit'])
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload.message).to.equal('Received SIGINT')
   })
 
@@ -225,6 +226,29 @@ describe('telemetry worker client', function () {
     expect(order).to.deep.equal(['spawn', 'replay:SIGHUP', 'exit'])
   })
 
+  it('records a SIGINT from a non-interactive stdin as isTTY false', async function () {
+    const worker = stubWorkerSpawn()
+    const exited = deferred<void>()
+    sandbox.stub(process, 'exit').callsFake((() => {
+      exited.resolve()
+      return undefined as never
+    }) as typeof process.exit)
+    // Node leaves isTTY undefined, not false, when stdin is piped.
+    Object.defineProperty(process.stdin, 'isTTY', {configurable: true, value: undefined})
+
+    setupTelemetryHandlers({
+      cliStartTime: 0,
+      computeDuration: () => 5,
+      enableTelemetry: true,
+    })
+
+    process.emit('SIGINT')
+    await exited.promise
+
+    const envelope = JSON.parse(worker.payloads[0])
+    expect(envelope.payload.context).to.deep.equal({isTTY: false})
+  })
+
   it('sends signal telemetry when no shutdown participant is registered', async function () {
     const worker = stubWorkerSpawn()
     const exited = deferred<void>()
@@ -243,9 +267,9 @@ describe('telemetry worker client', function () {
     await exited.promise
 
     expect(worker.spawn.calledOnce).to.be.true
-    expect(worker.write.calledOnce).to.be.true
+    expect(worker.payloads).to.have.length(1)
     expect(exit.calledOnceWith(1)).to.be.true
-    const envelope = JSON.parse(worker.write.firstCall.args[0] as string)
+    const envelope = JSON.parse(worker.payloads[0])
     expect(envelope.payload).to.include({
       _type: 'error',
       cliRunDuration: 24,

@@ -16,7 +16,8 @@ import {
   Telemetry,
   TelemetryData,
   telemetryDebug,
-} from './telemetry-utils.js'
+} from './telemetry-config.js'
+import {scrubCredentials} from './telemetry-scrubbing.js'
 
 /**
  * Options passed to telemetry setup (from oclif hooks)
@@ -79,10 +80,14 @@ class TelemetryManager {
       const skipSentry = isExpectedError(telemetry)
 
       if (skipSentry) {
-        telemetryDebug('Sending error to Honeycomb only (excluded from Sentry): %s', telemetry.message)
+        telemetryDebug('Sending error to Honeycomb only (excluded from Sentry): %s', scrubCredentials(telemetry.message))
         await backboardOtelClient.send(telemetry)
       } else {
-        telemetryDebug('Sending error to Honeycomb and Sentry: %s', telemetry.message)
+        telemetryDebug('Sending error to Honeycomb and Sentry: %s', scrubCredentials(telemetry.message))
+        // Read the login before Sentry starts. If the credential store fails,
+        // @heroku-cli/command reports that through whichever Sentry client is
+        // running, then closes it, so it mustn't find the CLI's.
+        await backboardOtelClient.initialize()
         await Promise.all([
           backboardOtelClient.send(telemetry),
           sentryClient.send(telemetry),

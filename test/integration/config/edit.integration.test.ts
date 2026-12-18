@@ -274,16 +274,14 @@ const originalSpawn = childProcess.spawn
 const guardedSpawn = function (command, args, options) {
   const argv = Array.isArray(args) ? args : []
   if (argv.some(isTelemetryWorker)) {
-    let payload = ''
+    // The payload is handed over in the worker's environment.
+    const payload = options?.env?.HEROKU_TELEMETRY_PAYLOAD
+    appendRecord({kind: 'telemetry-worker-spawn', command: String(command), args: argv.map(String), payload, ...editorShutdownState()})
+    // Shaped like the ChildProcess the telemetry hook uses: it registers an
+    // error handler on the child, then calls unref().
     return {
-      stdin: {
-        write(chunk) {
-          payload += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
-          return true
-        },
-        end() {
-          appendRecord({kind: 'telemetry-worker-spawn', command: String(command), args: argv.map(String), payload, ...editorShutdownState()})
-        },
+      on() {
+        return this
       },
       unref() {},
     }

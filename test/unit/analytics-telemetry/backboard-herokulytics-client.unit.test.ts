@@ -1,10 +1,15 @@
+import {APIClient} from '@heroku-cli/command'
 import {Config} from '@oclif/core'
 import {expect} from 'chai'
 import nock from 'nock'
+import {mkdtempSync, rmSync} from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import * as sinon from 'sinon'
 
-import AnalyticsCommand, {AnalyticsInterface} from '../../../src/lib/analytics-telemetry/backboard-herokulytics-client.js'
+import AnalyticsCommand, {AnalyticsInterface, apiClientConfig} from '../../../src/lib/analytics-telemetry/backboard-herokulytics-client.js'
 import HerokulyticsConfig from '../../../src/lib/analytics-telemetry/herokulytics-config.js'
+import {type HerokulyticsConfigFields} from '../../../src/lib/analytics-telemetry/telemetry-config.js'
 import {stubCredentialManager} from '../../helpers/credential-manager-stub.js'
 
 const mockCommand = {
@@ -48,7 +53,7 @@ async function runAnalyticsTest(expectedCbk: (data: AnalyticsInterface) => any, 
 
   const backboard = createBackboardMock(expectedCbk, actual)
   await analytics.send({
-    argv: ['foo', 'bar'], Command: mockCommand as any,
+    Command: mockCommand as any,
   })
   backboard.done()
 }
@@ -90,7 +95,7 @@ describe('analytics (error handling)', function () {
 
     try {
       await analytics.send({
-        argv: ['foo', 'bar'], Command: mockCommand as any,
+        Command: mockCommand as any,
       })
     } catch {
       throw new Error('Expected analytics.send to catch error')
@@ -126,7 +131,7 @@ describe('analytics (error handling)', function () {
 
     try {
       await analytics.send({
-        argv: ['foo', 'bar'], Command: mockCommand as any,
+        Command: mockCommand as any,
       })
     } catch {
       throw new Error('Expected analytics.send to catch error')
@@ -148,7 +153,7 @@ describe('analytics (error handling)', function () {
 
     try {
       await analytics.send({
-        argv: ['foo', 'bar'], Command: mockInvalidCommand as any,
+        Command: mockInvalidCommand as any,
       })
     } catch {
       throw new Error('Expected analytics.send to catch error')
@@ -235,5 +240,96 @@ describe('analytics', function () {
       process.env.HEROKU_MCP_MODE = originalMcpMode
       process.env.HEROKU_MCP_SERVER_VERSION = originalMcpVersion
     }
+  })
+})
+
+describe('analytics without a loaded config', function () {
+  let tmpDir: string
+  let fields: HerokulyticsConfigFields
+  let savedApiKey: string | undefined
+
+  beforeEach(function () {
+    tmpDir = mkdtempSync(path.join(os.tmpdir(), 'herokulytics-client-test-'))
+    // What the prerun hook sends the worker, with directories of its own.
+    fields = {
+      cacheDir: path.join(tmpDir, 'cache'),
+      configDir: path.join(tmpDir, 'config'),
+      dataDir: tmpDir,
+      name: 'heroku',
+      platform: 'linux',
+      shell: 'bash',
+      skipAnalyticsEnv: undefined,
+      userAgent: 'heroku/1.0.0 linux-x64 node-v22.0.0',
+      version: '1.0.0',
+    }
+    savedApiKey = process.env.HEROKU_API_KEY
+    // Otherwise APIClient takes the token from it, not the stored login.
+    delete process.env.HEROKU_API_KEY
+  })
+
+  afterEach(function () {
+    if (savedApiKey === undefined) delete process.env.HEROKU_API_KEY
+    else process.env.HEROKU_API_KEY = savedApiKey
+    nock.cleanAll()
+    rmSync(tmpDir, {force: true, recursive: true})
+  })
+
+  it('gives APIClient every config field it reads to find the stored login', async function () {
+    // The worker builds APIClient from a few fields, not a loaded Config. A
+    // @heroku-cli/command upgrade that reads another field would get
+    // undefined, and could quietly stop finding the login.
+    const credentialManagerStub = stubCredentialManager({
+      getAuth: () => Promise.resolve({account: 'test@example.com', token: 'test-token'}),
+    })
+    const given = apiClientConfig(fields)
+    const read = new Set<string>()
+    const recorder = new Proxy(given, {
+      get(target, key, receiver) {
+        if (typeof key === 'string') read.add(key)
+        return Reflect.get(target, key, receiver)
+      },
+    })
+
+    try {
+      const heroku = new APIClient(recorder)
+      await heroku.getAuth()
+      expect(heroku.auth).to.equal('test-token')
+    } finally {
+      credentialManagerStub.restore()
+    }
+
+    expect([...read].filter(key => !Object.hasOwn(given, key)), 'fields APIClient read but was not given').to.deep.equal([])
+  })
+
+  it('sends the token from the stored login', async function () {
+    const credentialManagerStub = stubCredentialManager({
+      getAuth: () => Promise.resolve({account: 'test@example.com', token: 'test-token'}),
+    })
+    const backboard = nock('https://backboard.heroku.com/', {reqheaders: {authorization: 'Bearer test-token'}})
+      .get('/hamurai')
+      .query(() => true)
+      .reply(200)
+
+    try {
+      await new AnalyticsCommand(fields).send({Command: mockCommand})
+      backboard.done()
+    } finally {
+      credentialManagerStub.restore()
+    }
+  })
+
+  it('does not read the login when the user opted out', async function () {
+    const getAuth = sinon.stub().resolves({account: 'test@example.com', token: 'test-token'})
+    const credentialManagerStub = stubCredentialManager({getAuth})
+    const backboard = nock('https://backboard.heroku.com/').get('/hamurai').query(() => true).reply(200)
+
+    try {
+      await new AnalyticsCommand({...fields, skipAnalyticsEnv: '1'}).send({Command: mockCommand})
+    } finally {
+      credentialManagerStub.restore()
+    }
+
+    expect(getAuth.called, 'login read').to.be.false
+    expect(backboard.isDone(), 'event sent').to.be.false
   })
 })

@@ -339,14 +339,40 @@ describe('Dyno', function () {
   })
 
   describe('_doStart', function () {
-    let runStub: sinon.SinonStub
+    const sentinel = 'echo "\uFFFF heroku-command-exit-status: $?"'
+    let appInfoStub: sinon.SinonStub
     let attachStub: sinon.SinonStub
+    let formationListStub: sinon.SinonStub
+    let runStub: sinon.SinonStub
+
+    function stubStack(stack: string, processTypes: string[] = []) {
+      appInfoStub.withArgs('my-app').resolves({stack: {name: stack}})
+      formationListStub.withArgs('my-app').resolves(processTypes.map(type => ({type})))
+    }
+
+    async function startDyno(command: string, opts: Partial<DynoOpts> = {}) {
+      await new Dyno({
+        app: 'my-app',
+        attach: false,
+        command,
+        'exit-code': true,
+        heroku: mockHeroku,
+        showStatus: false,
+        ...opts,
+      })._doStart()
+      return runStub.firstCall.args[1]
+    }
 
     beforeEach(function () {
-      runStub = sandbox.stub()
+      appInfoStub = sandbox.stub()
+      formationListStub = sandbox.stub()
+      runStub = sandbox.stub().resolves({name: 'run.1234'})
       const fakePlatform = {
+        app: {info: appInfoStub},
         dyno: {run: runStub, waitForInfo: sandbox.stub()},
+        formation: {list: formationListStub},
       }
+      stubStack('heroku-24')
       sandbox.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
       // The attach path opens a real socket; stub it so the test never
       // dials a network endpoint.
@@ -379,9 +405,10 @@ describe('Dyno', function () {
       const [appId, command, options] = runStub.firstCall.args
       expect(appId).to.equal('my-app')
       expect(command).to.equal('bash ; echo "\uFFFF heroku-command-exit-status: $?"')
+      // The CLI appends the exit-status echo itself, so the SDK mustn't append another.
+      expect(options).not.to.have.property('exitCode')
       expect(options).to.include({
         attach: true,
-        exitCode: true,
         forceNoTTY: true,
         size: 'Standard-1X',
         type: 'run',
@@ -543,6 +570,73 @@ describe('Dyno', function () {
       await dyno._doStart()
 
       expect(runStub.firstCall.args[1]).to.equal('web')
+      expect(appInfoStub.called).to.equal(false)
+    })
+
+    it('does not look up the formation on non-container apps', async function () {
+      expect(await startDyno('echo hello')).to.equal(`echo hello ; ${sentinel}`)
+      expect(formationListStub.called).to.equal(false)
+    })
+
+    it('runs the command under sh -c on container apps', async function () {
+      stubStack('container', ['web', 'worker'])
+      expect(await startDyno('echo hello')).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+    })
+
+    it('escapes single quotes in the command on container apps', async function () {
+      stubStack('container', ['web'])
+      expect(await startDyno("echo 'hi'")).to.equal(`sh -c 'echo '\\''hi'\\'' ; ${sentinel}'`)
+    })
+
+    it('leaves a process type as the first word on container apps', async function () {
+      stubStack('container', ['web', 'worker'])
+      expect(await startDyno('worker --verbose')).to.equal(`worker --verbose ; ${sentinel}`)
+    })
+
+    it('uses the stack passed in opts without looking up the app', async function () {
+      stubStack('heroku-24', ['web'])
+      expect(await startDyno('echo hello', {stack: 'container'})).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+      expect(appInfoStub.called).to.equal(false)
+    })
+
+    it('sends the command unwrapped when the app lookup fails', async function () {
+      appInfoStub.withArgs('my-app').rejects(new Error('lookup failed'))
+      expect(await startDyno('echo hello')).to.equal(`echo hello ; ${sentinel}`)
+      expect(formationListStub.called).to.equal(false)
+    })
+
+    it('sends the command unwrapped when the formation lookup fails on container apps', async function () {
+      stubStack('container')
+      formationListStub.withArgs('my-app').rejects(new Error('lookup failed'))
+      expect(await startDyno('echo hello')).to.equal(`echo hello ; ${sentinel}`)
+    })
+
+    it('leaves a process type unwrapped when the formation lookup fails on container apps', async function () {
+      stubStack('container')
+      formationListStub.withArgs('my-app').rejects(new Error('lookup failed'))
+      expect(await startDyno('worker --verbose')).to.equal(`worker --verbose ; ${sentinel}`)
+    })
+
+    it('wraps the command on container apps with no process types', async function () {
+      stubStack('container', [])
+      expect(await startDyno('echo hello')).to.equal(`sh -c 'echo hello ; ${sentinel}'`)
+    })
+
+    it('does not wrap the command when the app has no stack', async function () {
+      appInfoStub.withArgs('my-app').resolves({})
+      expect(await startDyno('echo hello')).to.equal(`echo hello ; ${sentinel}`)
+      expect(formationListStub.called).to.equal(false)
+    })
+
+    it('ignores leading spaces when matching a process type', async function () {
+      stubStack('container', ['worker'])
+      expect(await startDyno('  worker --verbose')).to.equal(`  worker --verbose ; ${sentinel}`)
+    })
+
+    it('does not look up the app when running inside an existing dyno', async function () {
+      runStub.resolves({name: 'web.1'})
+      expect(await startDyno('echo hello', {dyno: 'web.1'})).to.equal(`echo hello ; ${sentinel}`)
+      expect(appInfoStub.called).to.equal(false)
     })
   })
 

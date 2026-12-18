@@ -3,7 +3,6 @@ import type {OauthAuthorization} from '@heroku/types/3.sdk'
 import {runCommand} from '@heroku-cli/test-utils'
 import {HerokuSDK} from '@heroku/sdk'
 import {expect} from 'chai'
-import {formatDistanceToNow} from 'date-fns'
 import * as sinon from 'sinon'
 
 import AuthorizationsInfo from '../../../../src/commands/authorizations/info.js'
@@ -21,14 +20,17 @@ function buildFakePlatform(): FakePlatform {
 }
 
 describe('authorizations:info', function () {
+  let clock: sinon.SinonFakeTimers
   let fakePlatform: FakePlatform
 
   beforeEach(function () {
     fakePlatform = buildFakePlatform()
     sinon.stub(HerokuSDK.prototype, 'platform').get(() => fakePlatform)
+    clock = sinon.useFakeTimers({now: new Date('2026-01-01T00:00:00Z'), toFake: ['Date']})
   })
 
   afterEach(function () {
+    clock.restore()
     sinon.restore()
   })
 
@@ -38,7 +40,7 @@ describe('authorizations:info', function () {
     description: 'desc',
     id: authorizationID,
     scope: ['global'],
-    updated_at: new Date(0),
+    updated_at: '2025-12-28T20:15:00Z',
   }
   const authorizationWithExpiration = {
     ...authorization,
@@ -55,7 +57,7 @@ describe('authorizations:info', function () {
       + 'Description: desc\n'
       + 'Scope:       global\n'
       + 'Token:       secrettoken\n'
-      + `Updated at:  ${new Date(0)} (${formatDistanceToNow(new Date(0))} ago)\n`)
+      + 'Updated at:  2025-12-28 20:15 UTC (3 days ago)\n')
     expect(fakePlatform.oauthAuthorization.info.calledOnceWithExactly(authorizationID)).to.equal(true)
   })
 
@@ -64,7 +66,7 @@ describe('authorizations:info', function () {
 
     const {stdout} = await runCommand(AuthorizationsInfo, [authorizationID])
 
-    expect(stdout).to.contain('(in 1 day)')
+    expect(stdout).to.contain('Expires at:  2026-01-02 03:46 UTC (in 1 day)\n')
   })
 
   describe('--json', function () {
