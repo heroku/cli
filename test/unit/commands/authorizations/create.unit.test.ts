@@ -28,6 +28,16 @@ describe('authorizations:create', function () {
     expect(stdout).to.contain('Token:  secrettoken\n')
   })
 
+  it('sends --name', async function () {
+    api
+      .post('/oauth/authorizations', {name: 'deploy-bot', scope: ['app:selected.dynos.write']})
+      .reply(201, {access_token: {token: 'secrettoken'}, name: 'deploy-bot', scope: ['app:selected.dynos.write']})
+
+    const {stdout} = await runCommand(AuthorizationsCreate, ['--name', 'deploy-bot', '--scope', 'app:selected.dynos.write'])
+
+    expect(stdout).to.contain('Name:   deploy-bot\n')
+  })
+
   context('with short flag', function () {
     it('only prints token', async function () {
       api

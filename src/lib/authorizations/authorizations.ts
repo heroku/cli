@@ -2,12 +2,22 @@ import * as Heroku from '@heroku-cli/schema'
 import {hux} from '@heroku/heroku-cli-util'
 import {addSeconds, formatDistanceToNow} from 'date-fns'
 
-export function display(auth: Heroku.OAuthAuthorization) {
+// Fields newer api versions add; an older api sends none of them.
+type NamedAuthorization = Heroku.OAuthAuthorization & {
+  logins?: Array<{created_at?: string; description?: string; expires_at?: null | string; id?: string}> | null
+  name?: null | string
+  parent?: null | {id?: string; name?: null | string}
+}
+
+export function display(auth: NamedAuthorization) {
   interface StyledObject {
     Client?: string;
     Description: string | undefined;
     'Expires at'?: string;
     ID: string | undefined;
+    'Login from'?: string;
+    Logins?: string[];
+    Name?: string;
     'Redirect URI'?: string;
     Scope: string | undefined;
     Token?: string;
@@ -21,6 +31,12 @@ export function display(auth: Heroku.OAuthAuthorization) {
     Scope: auth.scope ? auth.scope.join(',') : undefined,
   }
   /* eslint-enable perfectionist/sort-objects */
+  if (auth.name) obj.Name = auth.name
+  if (auth.parent?.name) obj['Login from'] = auth.parent.name
+  if (Array.isArray(auth.logins) && auth.logins.length > 0) {
+    obj.Logins = auth.logins.map(l => `${l.description ?? l.id} (${l.expires_at ? `expires ${l.expires_at}` : 'does not expire'})`)
+  }
+
   if (auth.client) {
     obj.Client = auth.client.name
     obj['Redirect URI'] = auth.client.redirect_uri
@@ -43,7 +59,10 @@ export function display(auth: Heroku.OAuthAuthorization) {
     'Redirect URI',
     'ID',
     'Description',
+    'Name',
+    'Login from',
     'Scope',
+    'Logins',
     'Token',
     'Expires at',
     'Updated at',

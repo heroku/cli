@@ -13,6 +13,7 @@ export default class AuthorizationsUpdate extends Command {
     'client-id': flags.string({dependsOn: ['client-secret'], description: 'identifier of OAuth client to set'}),
     'client-secret': flags.string({dependsOn: ['client-id'], description: 'secret of OAuth client to set'}),
     description: flags.string({char: 'd', description: 'set a custom authorization description'}),
+    name: flags.string({description: 'set the authorization\'s name (an empty string clears it)'}),
   }
 
   async run() {
@@ -34,6 +35,7 @@ export default class AuthorizationsUpdate extends Command {
         body: {
           client,
           description: flags.description,
+          name: flags.name === '' ? null : flags.name,
         },
       },
     )

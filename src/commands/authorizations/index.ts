@@ -31,9 +31,13 @@ export default class AuthorizationsIndex extends Command {
     } else if (authorizations.length === 0) {
       ux.stdout('No OAuth authorizations.')
     } else {
+      // Newer api: a saved authorization may have a name. The column appears only when one does, so output
+      // against an older api (or with no names) is unchanged.
+      const named = authorizations.some((v: any) => v.name)
       hux.table(authorizations, {
         Description: {get: (v: any) => color.name(v.description)},
         ID: {get: (v: any) => v.id},
+        ...(named ? {Name: {get: (v: any) => v.name ?? ''}} : {}),
         Scope: {get: (v: any) => v.scope.join(',')},
       }, {sort: 'Description'})
     }

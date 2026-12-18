@@ -42,6 +42,27 @@ describe('authorizations', function () {
     expect(actual).to.include(expected)
   })
 
+  it('adds a Name column only when an authorization has a name', async function () {
+    api
+      .get('/oauth/authorizations')
+      .reply(200, [{...exampleAuthorization1, name: 'deploy-bot', parent: null}, {...exampleAuthorization2, name: null, parent: null}])
+
+    const {stdout} = await runCommand(Authorizations, [])
+
+    expect(stdout).to.match(/Description\s+ID\s+Name\s+Scope/)
+    expect(removeAllWhitespace(stdout)).to.include(removeAllWhitespace('b description aBcD1234-129f-42d2-854b-dEf123abc123 deploy-bot global'))
+  })
+
+  it('has no Name column when no authorization has a name', async function () {
+    api
+      .get('/oauth/authorizations')
+      .reply(200, [{...exampleAuthorization1, name: null, parent: null}])
+
+    const {stdout} = await runCommand(Authorizations, [])
+
+    expect(stdout).not.to.contain('Name')
+  })
+
   context('with json flag', function () {
     it('lists the authorizations alphabetically as json', async function () {
       api

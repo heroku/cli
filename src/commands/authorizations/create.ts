@@ -17,6 +17,7 @@ export default class AuthorizationsCreate extends Command {
     description: flags.string({char: 'd', description: 'set a custom authorization'}),
     'expires-in': flags.string({char: 'e', description: 'set expiration in seconds (default no expiration)'}),
     json: flags.boolean({char: 'j', description: 'output in json format'}),
+    name: flags.string({description: 'name the authorization so `heroku login --authorization <name>` can log in from it (lowercase letters, digits and -, up to 40)'}),
     scope: flags.string({char: 's', completion: ScopeCompletion, description: 'set custom OAuth scopes'}),
     short: flags.boolean({char: 'S', description: 'only output token'}),
     team: flags.team({description: 'team to create OAuth authorization on'}),
@@ -35,6 +36,7 @@ export default class AuthorizationsCreate extends Command {
       body: {
         description: flags.description,
         expires_in: flags['expires-in'],
+        name: flags.name,
         scope: flags.scope ? flags.scope.split(',') : undefined,
       },
       ...(flags.team ? {headers: {Accept: SDK_HEADER}} : {}),

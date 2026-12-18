@@ -41,4 +41,19 @@ describe('authorizations:update', function () {
       + 'Scope:       global\n'
       + 'Token:       secrettoken\n')
   })
+
+  it('sends --name, and null for an empty --name', async function () {
+    api
+      .patch(`/oauth/authorizations/${authorizationID}`, {name: 'deploy-bot'})
+      .reply(200, {description: 'd', id: '100', name: 'deploy-bot', scope: ['app:selected.dynos.write']})
+    api
+      .patch(`/oauth/authorizations/${authorizationID}`, {name: null})
+      .reply(200, {description: 'd', id: '100', name: null, scope: ['app:selected.dynos.write']})
+
+    const named = await runCommand(AuthorizationsUpdate, [authorizationID, '--name', 'deploy-bot'])
+    const cleared = await runCommand(AuthorizationsUpdate, [authorizationID, '--name', ''])
+
+    expect(named.stdout).to.contain('Name:        deploy-bot\n')
+    expect(cleared.stdout).not.to.contain('Name:')
+  })
 })
