@@ -35,8 +35,14 @@ export function formatExpiry(expiresAt: null | string | undefined, now = Date.no
 
 // "my-app: Dynos: write, Logs: read", one line per app (or team), in the order first granted
 export function summarize(current: CurrentAuthorization): string[] {
-  const name = current.description ? ` "${current.description}"` : ''
-  const from = current.parent?.name ? `, from ${current.parent.name}` : ''
+  const parent = current.parent?.name
+  // api ends a named login's description with "(<name>)", for lists that show no parent; "from <name>" says it once
+  const suffix = parent ? ` (${parent})` : ''
+  const description = suffix && current.description?.endsWith(suffix)
+    ? current.description.slice(0, -suffix.length)
+    : current.description
+  const name = description ? ` "${description}"` : ''
+  const from = parent ? `, from ${parent}` : ''
   const lines = [`Scoped token${name}, ${formatExpiry(current.expires_at)}${from}`]
   const byTarget = new Map<string, string[]>()
   const add = (target: string, label: string) => {

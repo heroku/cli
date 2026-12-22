@@ -120,6 +120,25 @@ describe('auth:whoami', function () {
       expect(plain.stderr).not.to.include('from deploy-bot')
     })
 
+    it('names the saved authorization once, though api\'s description ends with it', async function () {
+      api.get('/oauth/authorizations/current').reply(200, {
+        ...current(['app:selected.dynos.write']),
+        description: 'Heroku CLI: laptop.local (deploy-bot)',
+        parent: {id: 'p1', name: 'deploy-bot'},
+      })
+      api.get('/oauth/authorizations/current').reply(200, {
+        ...current(['app:selected.dynos.write']),
+        description: 'my (deploy-bot) notes',
+        parent: {id: 'p1', name: 'deploy-bot'},
+      })
+
+      const login = await runCommand(Whoami, [])
+      const other = await runCommand(Whoami, [])
+
+      expect(login.stderr).to.match(/Scoped token "Heroku CLI: laptop\.local", expires in \d+h \d+m, from deploy-bot\n/)
+      expect(other.stderr).to.include('"my (deploy-bot) notes"')
+    })
+
     it('without identity prints only the summary and does not call /account', async function () {
       api.get('/oauth/authorizations/current').reply(200, current(['app:a1.dynos.write']))
 
