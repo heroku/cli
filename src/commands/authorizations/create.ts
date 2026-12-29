@@ -1,7 +1,7 @@
 import {Command, flags} from '@heroku-cli/command'
 import {HerokuAPIError} from '@heroku-cli/command/lib/api-client.js'
 import {ScopeCompletion} from '@heroku-cli/command/lib/completions.js'
-import {LOGIN_TEMPLATES, templateScopes} from '@heroku-cli/command/lib/login-templates.js'
+import {LOGIN_TEMPLATES} from '@heroku-cli/command/lib/login-templates.js'
 import * as Heroku from '@heroku-cli/schema'
 import {hux} from '@heroku/heroku-cli-util'
 import * as color from '@heroku/heroku-cli-util/color'
@@ -9,8 +9,7 @@ import {ux} from '@oclif/core/ux'
 
 import {SDK_HEADER} from '../../lib/api.js'
 import {display} from '../../lib/authorizations/authorizations.js'
-
-const SELECTED = 'app:selected'
+import {appIds, scopeFrom} from '../../lib/authorizations/scopes.js'
 
 export default class AuthorizationsCreate extends Command {
   static description = `create a new OAuth authorization
@@ -40,8 +39,8 @@ A token can be limited to apps: use --template (or a granular --scope) with --ap
   async run(): Promise<void> {
     const {flags} = await this.parse(AuthorizationsCreate)
 
-    const scope = this.scopeFrom(flags.scope, flags.template, flags.app)
-    const apps = await this.appIds(flags.app)
+    const scope = scopeFrom(flags.scope, flags.template, flags.app)
+    const apps = await appIds(this.heroku, flags.app)
 
     ux.action.start('Creating OAuth Authorization')
 
@@ -80,30 +79,6 @@ A token can be limited to apps: use --template (or a granular --scope) with --ap
     } else {
       display(auth)
     }
-  }
-
-  // api takes the apps' ids
-  private async appIds(names?: string[]): Promise<string[] | undefined> {
-    if (!names?.length) return undefined
-    return Promise.all(names.map(async name => {
-      const {body} = await this.heroku.get<Heroku.App>(`/apps/${encodeURIComponent(name)}`)
-      return body.id!
-    }))
-  }
-
-  private scopeFrom(scopeFlag?: string, template?: string, apps?: string[]): string[] | undefined {
-    let scope = scopeFlag ? scopeFlag.split(',') : undefined
-    if (template) {
-      scope = templateScopes(template)
-      if (!scope) this.error(`Unknown template "${template}". Templates: ${LOGIN_TEMPLATES.join(', ')}`)
-      if (!apps?.length) this.error('--template needs --app: a template\'s scopes are over the apps you name')
-    }
-
-    if (apps?.length && !scope?.some(s => s.startsWith(SELECTED))) {
-      this.error(`--app needs --template or a granular --scope (${SELECTED}.…)`)
-    }
-
-    return scope
   }
 }
 

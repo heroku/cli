@@ -76,7 +76,7 @@ export default class AuthWhoami extends Command {
 
   async run() {
     const {flags} = await this.parse(AuthWhoami)
-    if (process.env.HEROKU_API_KEY) this.warn('HEROKU_API_KEY is set')
+    if (process.env.HEROKU_API_KEY !== undefined) this.warn('HEROKU_API_KEY is set')
     if (!this.heroku.auth) this.notloggedin()
 
     // Older api, or a flag off: any failure means today's behavior.
