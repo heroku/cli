@@ -4,6 +4,7 @@ import {addSeconds, formatDistanceToNow} from 'date-fns'
 
 // Fields newer api versions add; an older api sends none of them.
 type NamedAuthorization = Heroku.OAuthAuthorization & {
+  apps?: Array<{id?: string; name?: string}> | null
   logins?: Array<{created_at?: string; description?: string; expires_at?: null | string; id?: string}> | null
   name?: null | string
   parent?: null | {id?: string; name?: null | string}
@@ -11,6 +12,7 @@ type NamedAuthorization = Heroku.OAuthAuthorization & {
 
 export function display(auth: NamedAuthorization) {
   interface StyledObject {
+    Apps?: string;
     Client?: string;
     Description: string | undefined;
     'Expires at'?: string;
@@ -32,6 +34,7 @@ export function display(auth: NamedAuthorization) {
   }
   /* eslint-enable perfectionist/sort-objects */
   if (auth.name) obj.Name = auth.name
+  if (Array.isArray(auth.apps) && auth.apps.length > 0) obj.Apps = auth.apps.map(a => a.name ?? a.id).join(', ')
   if (auth.parent?.name) obj['Login from'] = auth.parent.name
   if (Array.isArray(auth.logins) && auth.logins.length > 0) {
     obj.Logins = auth.logins.map(l => `${l.description ?? l.id} (${l.expires_at ? `expires ${l.expires_at}` : 'does not expire'})`)
@@ -62,6 +65,7 @@ export function display(auth: NamedAuthorization) {
     'Name',
     'Login from',
     'Scope',
+    'Apps',
     'Logins',
     'Token',
     'Expires at',
