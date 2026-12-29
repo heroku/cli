@@ -6,6 +6,7 @@ import * as os from 'node:os'
 import path from 'node:path'
 
 import Agent from '../../../src/commands/agent.js'
+import {awaitProcessShutdown} from '../../../src/lib/process-shutdown.js'
 
 const DEPLOY = ['app:selected.info.read', 'app:selected.code.write', 'app:selected.dynos.write', 'app:selected.config-vars.write', 'app:selected.logs.read', 'app:selected.addons.read']
 
@@ -93,6 +94,42 @@ describe('agent', function () {
     const {error} = await runCommand(Agent, ['--template', 'deploy', '--app', 'my-app', '--', ...child(0, 'SIGTERM')])
 
     expect(error?.oclif?.exit).to.equal(143)
+  })
+
+  it('passes a SIGTERM to heroku agent on to the command, and revokes before the CLI exits', async function () {
+    derive()
+    api.delete('/oauth/authorizations/child-id').reply(200, {})
+    const got = path.join(dir, 'got')
+    const waiting = [
+      process.execPath,
+      '-e',
+      `require('fs').writeFileSync(${JSON.stringify(out)}, '{}');`
+        + `process.on('SIGTERM', () => { require('fs').writeFileSync(${JSON.stringify(got)}, 'SIGTERM'); process.exit(0) });`
+        + 'setTimeout(() => {}, 10000)',
+    ]
+    // Stands in for the CLI's own handler (telemetry's, in bin/run.js): it waits for the shutdown, then exits the
+    // process. By then the token must be revoked.
+    let revokedAtExit: Promise<boolean> | undefined
+    const owner = () => {
+      revokedAtExit = awaitProcessShutdown('SIGTERM').then(() => api.isDone())
+    }
+
+    process.on('SIGTERM', owner)
+    try {
+      const running = runCommand(Agent, ['--template', 'deploy', '--app', 'my-app', '--', ...waiting])
+      // eslint-disable-next-line no-await-in-loop -- wait for the command to start
+      for (let i = 0; i < 100 && !fs.existsSync(out); i++) await new Promise(r => {
+        setTimeout(r, 50)
+      })
+      process.emit('SIGTERM', 'SIGTERM')
+      const {stderr} = await running
+
+      expect(await revokedAtExit).to.equal(true)
+      expect(fs.readFileSync(got, 'utf8')).to.equal('SIGTERM')
+      expect(stderr).to.contain('token revoked')
+    } finally {
+      process.off('SIGTERM', owner)
+    }
   })
 
   it('revokes when the command can\'t start', async function () {

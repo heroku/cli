@@ -6,10 +6,10 @@ import {spawn} from 'node:child_process'
 import {basename} from 'node:path'
 
 import {appIds, scopeFrom} from '../lib/authorizations/scopes.js'
+import {registerShutdownParticipant, type ShutdownSignal} from '../lib/process-shutdown.js'
 
-// The signals passed on to the command: the parent waits for it, then revokes the token. SIGKILL can't be caught,
-// and then the token lives until it expires.
-const FORWARDED: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP']
+// After a signal to heroku agent, how long the command has to exit before the token is revoked anyway
+const GRACE_MS = 10_000
 const SIGNAL_NUMBERS: Partial<Record<NodeJS.Signals, number>> = {SIGHUP: 1, SIGINT: 2, SIGTERM: 15}
 
 type DerivedAuthorization = Heroku.OAuthAuthorization & {apps?: Array<{id?: string; name?: string}> | null}
@@ -61,11 +61,19 @@ This isn't a sandbox: the command runs as you, so it can still read your login (
     const expires = auth.access_token?.expires_in ? `${auth.access_token.expires_in}s` : 'never'
     this.logToStderr(`heroku agent: a token for ${reach} (expires in ${expires}), revoked when ${basename(command[0])} exits`)
 
+    // Once: on the command's exit, or from the CLI's shutdown after a signal
+    const {id} = auth
+    let revoking: Promise<void> | undefined
+    const revoke = () => {
+      revoking ??= this.revoke(id)
+      return revoking
+    }
+
     let code: number
     try {
-      code = await runWithToken(command, token)
+      code = await runWithToken(command, token, revoke)
     } finally {
-      await this.revoke(auth.id)
+      await revoke()
     }
 
     if (code !== 0) this.exit(code)
@@ -84,26 +92,35 @@ This isn't a sandbox: the command runs as you, so it can still read your login (
   }
 }
 
-// Runs the command with the token, passes signals on, and resolves with its exit code (128 + the signal's number
-// when a signal ended it, as a shell reports it)
-function runWithToken(command: string[], token: string): Promise<number> {
+// Runs the command with the token and resolves with its exit code (128 + the signal's number when a signal ended it,
+// as a shell reports it). A signal to heroku agent (a kill, a closed terminal) goes on to the command; the CLI's
+// shutdown, which ends the process after a signal, waits while the command exits (up to GRACE_MS) and the token is
+// revoked. At a terminal, Ctrl-C reaches the command already, so SIGINT isn't sent twice. SIGKILL can't be caught:
+// then the token lives until it expires.
+function runWithToken(command: string[], token: string, revoke: () => Promise<void>): Promise<number> {
   const env: NodeJS.ProcessEnv = {...process.env, HEROKU_API_KEY: token}
   delete env.HEROKU_API_TOKEN
 
   return new Promise<number>((resolve, reject) => {
     const child = spawn(command[0], command.slice(1), {env, stdio: 'inherit'})
-    const forward = (signal: NodeJS.Signals) => child.kill(signal)
-    for (const signal of FORWARDED) process.on(signal, forward)
-    const done = () => {
-      for (const signal of FORWARDED) process.off(signal, forward)
-    }
+    const ended = new Promise<void>(done => {
+      child.once('exit', () => done())
+      child.once('error', () => done())
+    })
+    const unregister = registerShutdownParticipant(async (signal: ShutdownSignal) => {
+      if (signal !== 'SIGINT' || !process.stdin.isTTY) child.kill(signal)
+      await Promise.race([ended, new Promise<void>(done => {
+        setTimeout(done, GRACE_MS).unref()
+      })])
+      await revoke()
+    })
 
-    child.on('error', (error: Error) => {
-      done()
+    child.once('error', (error: Error) => {
+      unregister()
       reject(error)
     })
-    child.on('exit', (code: null | number, signal: NodeJS.Signals | null) => {
-      done()
+    child.once('exit', (code: null | number, signal: NodeJS.Signals | null) => {
+      unregister()
       resolve(code ?? 128 + (signal ? SIGNAL_NUMBERS[signal] ?? 0 : 0))
     })
   })
