@@ -7,13 +7,24 @@ import nock from 'nock'
 import {SinonStub, stub} from 'sinon'
 import tsheredoc from 'tsheredoc'
 
-import {LogDisplayer} from '../../../../src/lib/run/log-displayer.js'
+import {LogDisplayer, logLineWithinSince} from '../../../../src/lib/run/log-displayer.js'
 import {cedarApp, firApp} from '../../../fixtures/apps/fixtures.js'
 
 type CLIError = Errors.CLIError
 const heredoc = tsheredoc
 
 describe('logDisplayer', function () {
+  describe('logLineWithinSince', function () {
+    const since = new Date('2024-10-17T22:00:00.000Z')
+
+    it('keeps lines at or after since and lines without a timestamp', function () {
+      expect(logLineWithinSince('2024-10-17T22:00:00.000000+00:00 app[web.1]: boundary', since)).to.be.true
+      expect(logLineWithinSince('2024-10-17T22:30:00.000000+00:00 app[web.1]: recent', since)).to.be.true
+      expect(logLineWithinSince('2024-10-17T21:59:59.000000+00:00 app[web.1]: too old', since)).to.be.false
+      expect(logLineWithinSince('not a timestamped line', since)).to.be.true
+    })
+  })
+
   let api: nock.Scope
   let heroku: APIClient
   let env: NodeJS.ProcessEnv
@@ -50,6 +61,32 @@ describe('logDisplayer', function () {
 
         // Simulate connection attempt
         const timeout1 = setTimeout(() => {
+          if (this.url.includes('time-filter=1')) {
+            if (this.onmessage) {
+              this.onmessage({
+                data: [
+                  '2024-10-17T21:00:00.000000+00:00 app[web.1]: too old',
+                  '2024-10-17T22:00:00.000000+00:00 app[web.1]: boundary',
+                  '2024-10-17T22:30:00.000000+00:00 app[web.1]: recent',
+                  'not a timestamped line',
+                ].join('\n'),
+                type: 'message',
+              })
+            }
+
+            const timeout2 = setTimeout(() => {
+              this.close()
+              if (this.onerror) {
+                this.onerror({
+                  code: undefined,
+                  type: 'error',
+                })
+              }
+            }, 20)
+            this.timeouts.push(timeout2)
+            return
+          }
+
           // Check if this is the test that expects success (specific URL pattern for non-tail mode)
           const isSuccessTest = this.url.includes('logs.heroku.com') && this.url.includes('tail=false')
 
@@ -379,6 +416,37 @@ describe('logDisplayer', function () {
           expect(oclif.exit).to.eq(1)
         }
       })
+    })
+  })
+
+  context('with a Cedar app and a since option', function () {
+    beforeEach(function () {
+      api = nock('https://api.heroku.com', {
+        reqheaders: {Accept: 'application/vnd.heroku+json; version=3.sdk'},
+      }).get('/apps/my-cedar-app')
+        .reply(200, cedarApp)
+        .post('/apps/my-cedar-app/log-sessions', {tail: false})
+        .reply(200, {logplex_url: 'https://logs.heroku.com/stream?tail=false&time-filter=1&token=s3kr3t'})
+    })
+
+    afterEach(function () {
+      api.done()
+    })
+
+    it('drops log lines older than since and keeps lines without a timestamp', async function () {
+      const {stdout} = await captureOutput(async () => {
+        await displayer.display({
+          app: 'my-cedar-app',
+          since: new Date('2024-10-17T22:00:00.000Z'),
+          tail: false,
+        })
+      })
+
+      expect(stdout).to.eq(heredoc`
+        2024-10-17T22:00:00.000000+00:00 app[web.1]: boundary
+        2024-10-17T22:30:00.000000+00:00 app[web.1]: recent
+        not a timestamped line
+      `)
     })
   })
 

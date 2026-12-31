@@ -1,12 +1,27 @@
 import {runCommand} from '@heroku-cli/test-utils'
 import {expect} from 'chai'
-import {restore, SinonStub, stub} from 'sinon'
+import {
+  restore, SinonStub, stub, useFakeTimers,
+} from 'sinon'
 
 import Cmd from '../../../src/commands/logs.js'
 import {LogDisplayer} from '../../../src/lib/run/log-displayer.js'
 
 describe('logs', function () {
   let logDisplayerStub: SinonStub
+
+  function expectDisplay(expected: Record<string, unknown>) {
+    expect(logDisplayerStub.called).to.be.true
+    expect(logDisplayerStub.getCall(0).args[0]).to.deep.equal({
+      app: 'my-app',
+      dyno: undefined,
+      lines: 1500,
+      source: undefined,
+      tail: false,
+      type: undefined,
+      ...expected,
+    })
+  }
 
   beforeEach(async function () {
     // Stub only the display method
@@ -250,6 +265,81 @@ describe('logs', function () {
         tail: false,
         type: undefined,
       })
+    })
+  })
+
+  context('with time filters', function () {
+    const now = new Date('2024-10-17T22:00:00.000Z')
+
+    it('filters to the past N hours with --hour', async function () {
+      const clock = useFakeTimers({now, toFake: ['Date']})
+      try {
+        await runCommand(Cmd, [
+          '--app=my-app',
+          '--hour=2',
+        ])
+        expectDisplay({since: new Date('2024-10-17T20:00:00.000Z')})
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('filters to the past N minutes with --minutes', async function () {
+      const clock = useFakeTimers({now, toFake: ['Date']})
+      try {
+        await runCommand(Cmd, [
+          '--app=my-app',
+          '--minutes=30',
+        ])
+        expectDisplay({since: new Date('2024-10-17T21:30:00.000Z')})
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('filters to the past N seconds with --seconds', async function () {
+      const clock = useFakeTimers({now, toFake: ['Date']})
+      try {
+        await runCommand(Cmd, [
+          '--app=my-app',
+          '--seconds=10',
+        ])
+        expectDisplay({since: new Date('2024-10-17T21:59:50.000Z')})
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('adds --hour, --minutes, and --seconds into one window', async function () {
+      const clock = useFakeTimers({now, toFake: ['Date']})
+      try {
+        await runCommand(Cmd, [
+          '--app=my-app',
+          '--hour=1',
+          '--minutes=1',
+          '--seconds=1',
+        ])
+        expectDisplay({since: new Date('2024-10-17T20:58:59.000Z')})
+      } finally {
+        clock.restore()
+      }
+    })
+
+    it('keeps an explicit --num as the fetch size when a time filter is set', async function () {
+      const clock = useFakeTimers({now, toFake: ['Date']})
+      try {
+        await runCommand(Cmd, [
+          '--app=my-app',
+          '--hour=1',
+          '--num=20',
+        ])
+        expectDisplay({
+          lines: 20,
+          since: new Date('2024-10-17T21:00:00.000Z'),
+        })
+      } finally {
+        clock.restore()
+      }
     })
   })
 
