@@ -12,9 +12,24 @@ interface LogDisplayerOptions {
   app: string,
   dyno?: string
   lines?: number
+  since?: Date
   source?: string
   tail: boolean
   type?: string
+}
+
+// Heroku log lines start with an RFC3339 timestamp, for example
+// 2024-10-17T22:23:22.209776+00:00 app[web.1]: message
+const logTimestampPattern = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/
+
+export function logLineWithinSince(line: string, since: Date): boolean {
+  const match = logTimestampPattern.exec(line)
+  if (!match) return true
+
+  const timestamp = Date.parse(match[1])
+  if (Number.isNaN(timestamp)) return true
+
+  return timestamp >= since.getTime()
 }
 
 export class LogDisplayer {
@@ -45,6 +60,7 @@ export class LogDisplayer {
           logSession.logplex_url,
           isTail,
           firApp ? Number(process.env.HEROKU_LOG_STREAM_TIMEOUT || '15') * 60 * 1000 : undefined,
+          options.since,
         )
       } catch (error: unknown) {
         const {message} = error as Error
@@ -91,7 +107,7 @@ export class LogDisplayer {
     return generation || ''
   }
 
-  private readLogs(logplexURL: string, isTail: boolean, recreateSessionTimeout?: number): Promise<void> {
+  private readLogs(logplexURL: string, isTail: boolean, recreateSessionTimeout?: number, since?: Date): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const userAgent = process.env.HEROKU_DEBUG_USER_AGENT || 'heroku-run'
       const proxy = process.env.https_proxy || process.env.HTTPS_PROXY
@@ -141,9 +157,11 @@ export class LogDisplayer {
       })
 
       es.addEventListener('message', (e: MessageEvent) => {
-        e.data.trim().split(/\n+/).forEach((line: string) => {
+        for (const line of e.data.trim().split(/\n+/)) {
+          // Keep lines with no timestamp so partial or non-syslog lines are not dropped.
+          if (since && !logLineWithinSince(line, since)) continue
           ux.stdout(colorize(line))
-        })
+        }
       })
 
       if (isTail && recreateSessionTimeout) {
